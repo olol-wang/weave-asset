@@ -48,7 +48,9 @@
 ### 3.2 `derivative_failed` 不能回滚原图
 
 原图已写入、元数据已入库 ⇒ **不能回滚**（否则用户白传一次）。
-正确行为：资产 `state=ready`（原图可用），`derivatives` 缺失，`detail` 里带 `derivative_failed`，并允许重试派生图。
+正确行为：资产 `state=ready`（原图可用），`derivatives` 缺失，
+**`derivative_error` 里带 `derivative_failed`**（⚠️ 是资产上的**字段**，不是响应体的 `detail` —— 上传本身已经 201 成功了），
+并允许重试派生图（幂等：覆盖同名的派生图文件；v1 不为此新增端点，见 `derivatives.md` §7）。
 
 ### 3.3 HTTP 状态码只是粗分类
 

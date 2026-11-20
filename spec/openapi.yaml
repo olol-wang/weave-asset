@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: weave-asset API
-  version: 0.1.0
+  version: 0.2.0
   summary: 资产库（素材库）服务契约 —— 语言无关
   description: |
     **这份 OpenAPI 是契约，不是实现文档。**
@@ -103,8 +103,13 @@ paths:
                 derivatives:
                   type: string
                   enum: [sync, async]
-                  default: sync
-                  description: 派生图生成时机（derivatives.md §3）
+                  default: async
+                  description: |
+                    派生图生成时机（derivatives.md §4）。
+
+                    ⚠️ **v0.2.0 起默认是 `async`**（v0.1.0 是 `sync`）：
+                    目标机 2 核 2G，同步生成三档会把上传延迟拉长。
+                    两种模式产出的文件名与档位完全相同 ⇒ 切换模式不会让已发布内容裂图。
       responses:
         '201':
           description: 已入库
@@ -284,12 +289,20 @@ components:
           type: string
           enum: [pending, ready, failed]
           description: |
-            `ready` = 原图可用。⚠️ `ready` **不代表派生图已就绪** ——
-            `derivatives` 可能为空（异步模式或 `derivative_failed`）。
+            `pending` = 原图已入库、派生图还没就绪（仅 async 模式）。
+            `ready` = 派生图已就绪，**或**已判定不需要，**或**派生图失败但原图可用。
+            ⚠️ `ready` **不代表**派生图已就绪** ——
+            看 `derivatives` 数组与 `derivative_error`（derivatives.md §4）。
         derivatives:
           type: array
           items:
             $ref: '#/components/schemas/Derivative'
+        derivative_error:
+          allOf:
+            - $ref: '#/components/schemas/Error'
+          description: |
+            派生图失败时才有（errors.md §3.2）。
+            ⚠️ 原图**照常入库**（`state=ready`），不允许因为派生图失败而回滚原图。
         created_at:
           type: string
           format: date-time

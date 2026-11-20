@@ -1,6 +1,7 @@
 # weave-asset 契约包（spec）
 
-> **状态：草案 v0.1.0** —— 工作名 `weave-asset` 尚未最终确定（仓库路径、npm 包名、Go module path 待定）。
+> **状态：v0.2.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
+> npm 包名与仓库地址待定（只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
 
 ## 1. 这份 spec 是什么
@@ -29,27 +30,37 @@
 
 **消费方的三条纪律**：
 
-1. **先读 `rules.md`，再写代码** —— 规则带编号（R1…R12），实现里若与 spec 不一致，必须是「spec 错了」，不能是「实现不一样」。
+1. **先读 `rules.md`，再写代码** —— 规则带编号（R1…R12，派生图另有 D1–D2），实现里若与 spec 不一致，必须是「spec 错了」，不能是「实现不一样」。
 2. **必须跑 `testdata/cases.json`** —— 用例里每条都标了 `covers`（它守哪条规则）与 `decider`（**哪条规则决定了这个结果**）。⚠️ 若一条用例的 `decider` 规则被实现里删掉，用例仍通过 ⇒ **这条规则从未被证伪** ⇒ 必须为每条规则配一条只可能命中它的用例。
 3. **不得私自加规则** —— 需要新规则 ⇒ 改 spec（升版本）＋ 加对应向量。
+4. **与 cms-kny 的差异必须显式登记** —— 见 [`provenance.md`](provenance.md)。差异不是 bug，但**没登记的差异就是 bug**。
 
 ## 3. 与 cms-kny 现有实现的关系
 
-本 spec 的规则**不是新设计**，是从 `cms-kny` 已上线的实现里**原样搬出来的规格**（`internal/http/admin_media.go` / `internal/store/queries/*/admin_media.sql`）：
+本 spec 的规则**以 cms-kny 已上线的实现为原型**（`internal/http/admin_media.go` / `internal/store/queries/*/admin_media.sql`）。
 
-| spec 规则 | cms-kny 出处 |
-| --- | --- |
-| R1 落盘名 ULID + `YYYY/MM` | `admin_media.go:54-56` |
-| R3 类型从 mime 推导 | `admin_media.sql:15-17` |
-| R5 魔数 + 二次解码 | `admin_media.go:594-660`、`743-770` |
-| R6 体积上限 | `ContentEditor.vue:83-86`（20 MB） |
-| R7 EXIF 剥离 | `admin_media.go:593-660` |
-| R9 文件名清洗（仅展示） | `admin_media.go:914-935` |
-| R10 权限 0640 / 0750 | `admin_media.go:953-956` |
-| R11 关键词扫 filename + alt | `admin_media.sql:28-40` |
-| 派生图 320 / 768 / 1600 | `admin_media.go:113-116` |
+⚠️ **但它不是「原样搬出」**：2026-11-20 逐条核对后发现 **15 处出入**，其中 3 处高危
+（R7 的「字节一个都不改」在 cms-kny 上只对 WebP 成立、mime 判定口径不同、错误码未细分）。
+**逐条差异与裁定见 [`provenance.md`](provenance.md)** —— 那是本节的真相源。
 
-⇒ 抽取时**行为必须字节级一致**：cms-kny 现有的 `internal/http/admin_media_test.go`（35 KB）继续全绿，是「抽出来没改坏」的硬证据。
+| spec 规则 | cms-kny 出处 | 是否有出入 |
+| --- | --- | --- |
+| R1 落盘名 ULID + `YYYY/MM` | `admin_media.go:54-56` | 相符（另：`.jpeg`→`.jpg` 归一亦相符） |
+| R2 展示名与寻址分离 | 结构上成立（URL 恒为 ULID 派生） | ⚠️ cms-kny **没有改名接口**，无用例 |
+| R3 类型从 mime 推导 | `admin_media.sql:15-17` | ⚠️ cms-kny 只有**两值**，spec 是三值 |
+| R4 白名单 / R5 判定 | `admin_media.go:594-660`、`743-770` | ⚠️ mime 来源、错误码细分均不同 |
+| R6 体积上限 | `ContentEditor.vue:83-86`（20 MB） | 相符 |
+| R7 EXIF 剥离 | `admin_media.go:593-660` | ⚠️ **高危**：cms-kny 对 JPEG/PNG/GIF 是**重编码** |
+| R8 sha256 | — | 相符 |
+| R9 文件名清洗（仅展示） | `admin_media.go:914-935` | ⚠️ cms-kny 不去零宽字符、不去首尾的点 |
+| R10 权限 0640 / 0750、目录 404 | `admin_media.go:953-956`、`media.go:220` | 相符 |
+| R11 关键词扫 filename + alt | `admin_media.sql:28-40` | 相符 |
+| 派生图 320 / 768 / 1600 | `admin_media.go:113-116` | 档位/命名相符；**缩放算法不写进契约** |
+
+⇒ 抽取时的硬证据是：**cms-kny 现有的 `internal/http/admin_media_test.go`（35 KB）继续全绿**
+（weave-asset 不改 cms-kny 的任何文件）。
+⚠️ 「与 cms-kny **字节级一致**」这个说法在 v0.2.0 已被**撤回**（R7 口径不同 ⇒ JPEG/PNG/GIF 必然不同），
+改为「**有意差异已登记**（`provenance.md`）＋ cms-kny 测试继续全绿」。
 
 ## 4. 三份交付物的关系
 
@@ -66,19 +77,34 @@
 - **单仓单版本**：spec / 面板 / 服务共用一个版本号 ⇒ 不会出现「服务 0.2 对 spec 0.1」的错配。
 - 语义化版本：
   - **patch**：措辞澄清、注释修正（不改行为）。
-  - **minor**：新增**可选**端点 / 新增错误码 / 新增规则（向后兼容）。
+  - **minor**：新增**可选**端点 / 新增错误码 / 新增规则 / **改可选参数的默认值**（向后兼容）。
   - **major**：删端点、改字段含义、改规则语义、**改派生图档位或命名**（⚠️ 这会打破已发布内容里已写死的图片地址）。
 - 端点路径带 `/api/v1` ⇒ 破坏性变更走 v2，不在 v1 里改语义。
+
+### 5.1 判例（v0.2.0 补）
+
+| 情形 | 判级 | 依据 |
+| --- | --- | --- |
+| 改**可选参数的默认值**（如 `derivatives` 默认 `sync`→`async`） | **minor** | 参数本身可选、两种取值都合法、**产出的文件名与档位完全相同** ⇒ 已发布内容不裂图。⚠️ 但必须在变更记录里写明「老客户端不传参数时行为会变」。 |
+| 改**规则的判定顺序**（如把体积检查挪到解码之前） | **major** | 同一份输入可能得到不同错误码 ⇒ 跨语言实现会分叉。 |
+| 新增**带编号**的规则（如 D1 / D2） | **minor** | 规则编号只增不改，旧实现缺一条会被向量判红，但不影响已发布内容的寻址与档位。 |
+| 收紧一条规则的判定（如错误码细分） | **major** | 同一输入的**结果**变了（错误码不同）⇒ 客户端行为会变。 |
+
+⚠️ **「minor 必须向后兼容」这句话有例外**：改默认值算 minor，但它是**行为不兼容**的 ——
+所以规则必须配一条判例，而不是靠直觉。
 
 ## 6. 本版未决项（要拍板）
 
 | # | 未决 | 现状 | 影响 |
 | --- | --- | --- | --- |
-| 1 | 仓库名 / 路径 / npm 包名 / Go module path | `weave-asset` 为工作名 | 只影响发布，不影响规则 |
-| 2 | 派生图生成时机 | spec 允许 `sync` / `async`，cms-kny 现为 `sync` | 2C2G 机器上 `sync` 会让上传变慢 |
-| 3 | 存储选型 | 接口留 `localdisk` / `s3` 两个驱动 | 影响部署形态（自建 MinIO vs 阿里云 OSS） |
-| 4 | 对象存储是否需要「不可变 key」 | R1 已定：ULID 命名 ⇒ 天然不可变 | — |
-| 5 | 文档类型的深层校验 | v1 **只验魔数**（见 `rules.md` 覆盖边界） | 伪 OLE2/ZIP 会被放过 |
+| 1 | 仓库名 / 路径 / npm 包名 / Go module path | ✅ **Go module path 已定**：`gitee.com/juzee_admin/weave-asset/server`；npm 包名与仓库地址待定 | 只影响发布，不影响规则 |
+| 2 | 派生图生成时机 | ✅ **已定**：默认 **`async`**（v0.2.0 改；理由见 `derivatives.md` §4） | 2C2G 机器上上传不再被三档派生图拖住 |
+| 3 | 存储选型 | ✅ **已定**：v1 只做 `localdisk`，接口留 `s3` 口子（Store / Driver 两个接口） | 影响部署形态（自建 MinIO vs 阿里云 OSS） |
+| 4 | 对象存储是否需要「不可变 key」 | ✅ R1 已定：ULID 命名 ⇒ 天然不可变 | — |
+| 5 | 文档类型的深层校验 | ⬜ v1 **只验魔数**（见 `rules.md` R5.3 覆盖边界） | 伪 OLE2/ZIP 会被放过 |
+| 6 | 派生图的**重试**端点 | ⬜ v1 **不加端点**（重试由实现内部触发，见 `derivatives.md` §7） | 想手动重试的宿主暂时没有入口 |
+| 7 | WebP 派生图是否要保持 WebP | ⬜ v1 只能出 PNG（纯 Go 无 WebP 编码器）⇒ 体积可能变大 | 将来能编 WebP 时可改（走 minor ＋ 补向量） |
+| 8 | 契约向量格式的扩展（跨语言复用） | ⬜ 当前向量格式由 Go 实现自己解释（`cmd/contract`） | 别的语言要复用得照抄这套形状 |
 
 ## 7. 目录
 
@@ -87,8 +113,9 @@ spec/
 ├─ README.md        ← 本文
 ├─ rules.md         ← 校验与存储口径（R1…R12）
 ├─ errors.md        ← 错误码表 + 响应形状
-├─ derivatives.md   ← 派生图规格 + 覆盖边界
+├─ derivatives.md   ← 派生图规格 + 覆盖边界（D1–D2）
 ├─ auth.md          ← 令牌 / scope / 部署拓扑 / URL 与公开读
+├─ provenance.md    ← 与 cms-kny 的逐条差异（哪些是有意收紧/新增）
 ├─ openapi.yaml     ← OpenAPI 3.1
 └─ testdata/
    ├─ cases.json    ← 契约测试向量（带 covers / decider）

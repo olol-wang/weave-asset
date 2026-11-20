@@ -34,6 +34,13 @@ func main() {
 	check("ok.jpg 是合法 JPEG", err == nil)
 	check("ok.jpg 尺寸 8×8", err == nil && jcfg.Width == 8 && jcfg.Height == 8)
 
+	// 2b. wide.png：必须是 400×300 的合法 PNG（派生图探针的源图；
+	//     宽度必须大于 320 档位，否则「只缩小不放大」会让它一档都不生成）
+	wcfg, err := png.DecodeConfig(bytes.NewReader(mustRead(dir, "wide.png")))
+	check("wide.png 是合法 PNG", err == nil)
+	check("wide.png 尺寸 400×300", err == nil && wcfg.Width == 400 && wcfg.Height == 300)
+	check("wide.png 宽度大于 320 档位", err == nil && wcfg.Width > 320)
+
 	// 3. exif-gps.jpg：既能解码，又**确实带 EXIF 且带 GPS**
 	exifBytes := mustRead(dir, "exif-gps.jpg")
 	_, err = jpeg.DecodeConfig(bytes.NewReader(exifBytes))

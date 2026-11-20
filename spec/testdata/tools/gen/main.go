@@ -44,6 +44,20 @@ func main() {
 	}
 	write(dir, "ok.png", pngBuf.Bytes())
 
+	// 宽图样本（400×300）：派生图探针需要它 ——
+	// 源图宽度必须**大于** 320 档位，否则「只缩小不放大」会让 320 档也不生成。
+	wide := image.NewRGBA(image.Rect(0, 0, 400, 300))
+	for y := 0; y < 300; y++ {
+		for x := 0; x < 400; x++ {
+			wide.Set(x, y, color.RGBA{R: uint8(x % 256), G: uint8(y % 256), B: 90, A: 255})
+		}
+	}
+	var wideBuf bytes.Buffer
+	if err := png.Encode(&wideBuf, wide); err != nil {
+		panic(err)
+	}
+	write(dir, "wide.png", wideBuf.Bytes())
+
 	var jpgBuf bytes.Buffer
 	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 85}); err != nil {
 		panic(err)
