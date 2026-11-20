@@ -155,27 +155,29 @@ func stripWebPEXIF(data []byte) ([]byte, error) {
 	for pos+8 <= end {
 		chunkType := string(data[pos : pos+4])
 		chunkSize := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
-		next := pos + 8 + chunkSize
-		if chunkSize < 0 || next > end {
+		if chunkSize < 0 || pos+8+chunkSize > end {
+			// 容器已损坏 ⇒ 原样收尾。
 			out = append(out, data[pos:end]...)
-			pos = end
 			break
 		}
-		padded := chunkSize + chunkSize%2 // chunk 按偶数字节对齐
-		if pos+8+padded > end {
-			padded = chunkSize
-			next = pos + 8 + padded
+		chunkEnd := pos + 8 + chunkSize
+		blockEnd := chunkEnd
+		if chunkSize%2 == 1 && chunkEnd+1 <= end {
+			// RIFF 的 chunk 按**偶数字节**对齐：奇数长度的载荷后面有 1 个 pad 字节。
+			blockEnd = chunkEnd + 1
 		}
 		if chunkType != "EXIF" {
-			chunk := make([]byte, 8+padded)
-			copy(chunk, data[pos:next])
+			// 头部 ＋ 载荷原样搬运（pad 字节也原样带上）。
+			out = append(out, data[pos:chunkEnd]...)
 			if chunkType == "VP8X" && chunkSize >= 1 {
 				// 清掉 VP8X 的 EXIF 标志位（bit 3）。
-				chunk[8] &^= 0x08
+				out[len(out)-chunkSize] &^= 0x08
 			}
-			out = append(out, chunk...)
+			if blockEnd > chunkEnd {
+				out = append(out, data[chunkEnd:blockEnd]...)
+			}
 		}
-		pos = next
+		pos = blockEnd
 	}
 	if pos < end {
 		out = append(out, data[pos:end]...)
