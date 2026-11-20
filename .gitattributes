@@ -1,0 +1,11 @@
+# ⚠️ 钩子必须是 LF —— CRLF 会让 `sh` 报 "bad interpreter: /bin/sh^M"，
+#    钩子**静默失效**（推的时候什么都没跑，而看起来一切正常）。
+.githooks/* text eol=lf
+
+# ⚠️ 契约测试样本是**字节级固定**的：生成器产出 LF，换行符一变哈希就变，
+#    「重跑 gen 后哈希不变」这条可复现性断言就废了 ⇒ 整个 testdata 目录按二进制处理。
+spec/testdata/*.png binary
+spec/testdata/*.jpg binary
+spec/testdata/*.pdf binary
+spec/testdata/*.doc binary
+spec/testdata/*.svg binary

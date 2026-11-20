@@ -1,0 +1,129 @@
+// 独立验证：确认生成的样本**真的**具备 spec 期望的性质。
+//
+// ��法：go run ./verify <样本目录>
+//
+// ⚠️ 这一步是必要的：样本是自己造的，若不验，就只是「造了几个文件」，
+// 而「造出来的文件确实能区分各条规则」才是契约测试的前提。
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
+)
+
+var failed bool
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "用法: go run ./verify <样本目录>")
+		os.Exit(2)
+	}
+	dir := os.Args[1]
+
+	// 1. ok.png 必须能被 PNG 解码器解开，且是 8×8
+	cfg, err := png.DecodeConfig(bytes.NewReader(mustRead(dir, "ok.png")))
+	check("ok.png 是合法 PNG", err == nil)
+	check("ok.png 尺寸 8×8", err == nil && cfg.Width == 8 && cfg.Height == 8)
+
+	// 2. ok.jpg 必须能被 JPEG 解码器解开
+	jcfg, err := jpeg.DecodeConfig(bytes.NewReader(mustRead(dir, "ok.jpg")))
+	check("ok.jpg 是合法 JPEG", err == nil)
+	check("ok.jpg 尺寸 8×8", err == nil && jcfg.Width == 8 && jcfg.Height == 8)
+
+	// 3. exif-gps.jpg：既能解码，又**确实带 EXIF 且带 GPS**
+	exifBytes := mustRead(dir, "exif-gps.jpg")
+	_, err = jpeg.DecodeConfig(bytes.NewReader(exifBytes))
+	check("exif-gps.jpg 仍是合法 JPEG", err == nil)
+	check("exif-gps.jpg 含 Exif\\0\\0 头", bytes.Contains(exifBytes, []byte("Exif\x00\x00")))
+	// GPSInfoIFD 标签 0x8825，小端存储为 25 88
+	check("exif-gps.jpg 含 GPS IFD 指针(0x8825)", bytes.Contains(exifBytes, []byte{0x25, 0x88}))
+	// GPSLatitudeRef = "N"
+	check("exif-gps.jpg 含 GPS 纬度参考 N", bytes.Contains(exifBytes, []byte{'N', 0x00}))
+
+	// 4. fake.png：**没有** PNG 魔数 ⇒ 魔数检查就能拒
+	fake := mustRead(dir, "fake.png")
+	check("fake.png 无 PNG 魔数", !bytes.HasPrefix(fake, []byte{0x89, 'P', 'N', 'G'}))
+	_, err = png.Decode(bytes.NewReader(fake))
+	check("fake.png 解不开", err != nil)
+
+	// 5. polyglot.png：**有** PNG 魔数、但没有 IHDR ⇒ 只能靠二次解码拒
+	poly := mustRead(dir, "polyglot.png")
+	check("polyglot.png 有 PNG 魔数（过魔数检查）", bytes.HasPrefix(poly, []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}))
+	_, err = png.Decode(bytes.NewReader(poly))
+	check("polyglot.png 解不开（被二次解码拒）", err != nil)
+
+	// 6. evil.svg 含脚本
+	svg := mustRead(dir, "evil.svg")
+	check("evil.svg 含 <script>", bytes.Contains(svg, []byte("<script>")))
+
+	// 7. empty.png 是 0 字节
+	check("empty.png 是 0 字节", len(mustRead(dir, "empty.png")) == 0)
+
+	// 8. 伪 PDF / 伪 DOC 不带正确魔数
+	check("fake.pdf 无 %PDF- 魔数", !bytes.HasPrefix(mustRead(dir, "fake.pdf"), []byte("%PDF-")))
+	check("fake.doc 无 OLE2 魔数", !bytes.HasPrefix(mustRead(dir, "fake.doc"),
+		[]byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}))
+
+	// 9. ok.pdf 必须是**结构合法**的 PDF（xref 偏移对得上），不是只带魔数
+	pdf := mustRead(dir, "ok.pdf")
+	check("ok.pdf 以 %PDF- 开头", bytes.HasPrefix(pdf, []byte("%PDF-")))
+	check("ok.pdf 有 trailer/xref/EOF", bytes.Contains(pdf, []byte("xref")) &&
+		bytes.Contains(pdf, []byte("trailer")) && bytes.HasSuffix(pdf, []byte("%%EOF\n")))
+	check("ok.pdf 的 startxref 指向 xref 关键字", startxrefPointsAtXref(pdf))
+
+	fmt.Println()
+	if failed {
+		fmt.Println("结果：有断言未通过 ❌")
+		os.Exit(1)
+	}
+	fmt.Println("结果：全部断言通过 ✅")
+}
+
+// startxrefPointsAtXref 读 PDF 尾部的 startxref，核对它指的正是 "xref" 关键字的位置。
+// （只信魔数的话，一份坏 PDF 也能过；这条断言保证样本本身是结构合法的。）
+func startxrefPointsAtXref(pdf []byte) bool {
+	idx := bytes.LastIndex(pdf, []byte("startxref"))
+	if idx < 0 {
+		return false
+	}
+	rest := pdf[idx+len("startxref"):]
+	num := 0
+	seen := false
+	for _, c := range rest {
+		if c >= '0' && c <= '9' {
+			num = num*10 + int(c-'0')
+			seen = true
+			continue
+		}
+		if seen {
+			break
+		}
+		if c != ' ' && c != '\r' && c != '\n' {
+			return false
+		}
+	}
+	if !seen || num < 0 || num+4 > len(pdf) {
+		return false
+	}
+	return bytes.HasPrefix(pdf[num:], []byte("xref"))
+}
+
+func mustRead(dir, name string) []byte {	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
+func check(label string, ok bool) {
+	if ok {
+		fmt.Printf("  ✅ %s\n", label)
+		return
+	}
+	failed = true
+	fmt.Printf("  ❌ %s\n", label)
+}

@@ -1,0 +1,50 @@
+# AGENTS.md
+
+面向 AI 编码代理的仓库说明。
+
+## 定位
+
+**weave-asset** —— 资产库（素材库）的**通用库**：一份语言无关的契约（`spec/`）＋ 一个框架无关的选择器面板 ＋ 一个 Go 参考实现。
+
+⚠️ **当前仓库只有 `spec/`** —— 面板与服务尚未实现。动手前先确认目标是否已存在。
+
+## 先读什么
+
+| 你要做的事 | 先读 |
+| --- | --- |
+| 写任何语言的实现 | `spec/rules.md`（校验与存储口径，R1–R12） |
+| 写 HTTP 层 | `spec/openapi.yaml` ＋ `spec/errors.md` |
+| 写前端面板 | `spec/openapi.yaml` ＋ `spec/errors.md`（面板只依赖这两份） |
+| 改派生图行为 | `spec/derivatives.md` |
+| 接鉴权 / 部署 | `spec/auth.md` |
+| 知道整体怎么用、版本怎么管 | `spec/README.md` |
+
+## 铁律
+
+1. **spec 是真相源** —— 实现与 spec 冲突时，**先改 spec（升版本）＋ 补契约测试向量**，不要改实现去迁就。
+2. **契约测试向量必须跑** —— `spec/testdata/cases.json`；**每个用例在干净环境（空库 + 空存储）里独立跑**。
+3. **反向控制** —— 删掉某条规则后，**恰好**只有以它为 `decider` 的用例会红。
+   若删掉某条规则却没有用例变红 ⇒ 那条规则**从未被证伪** ⇒ 探针失效，必须补。
+4. **不得私自加规则** —— 新规则 = 改 spec ＋ 加向量。
+5. **不得私自改档位 / 派生图命名** —— 它们已写进已发布内容，改动属 major 变更（`spec/README.md` §5）。
+
+## 命令
+
+| 命令 | 说明 |
+| --- | --- |
+| `cd spec/testdata/tools && go run ./gen ../` | 生成契约测试样本（可复现：重跑哈希不变） |
+| `cd spec/testdata/tools && go run ./verify ../` | 验样本本身具备期望性质（20 条断言） |
+
+⚠️ 改样本 ⇒ 必须重跑 `gen` ＋ `verify`；改了 `cases.json` ⇒ 要同步 `spec/rules.md` 的对照表（**文档与向量不许脱节**）。
+
+## 提交规范
+
+- 中文 conventional commits：`feat: …` / `fix: …` / `docs: …` / `refactor: …` / `chore: …`。
+- **改 spec ⇒ 版本号按 `spec/README.md` §5 的语义化规则处理**（patch / minor / major 各有明确含义）。
+- 行尾跟仓库一致（CRLF），提交信息用 `git commit -F <文件>`（避免 PowerShell 的 BOM 问题）。
+
+## 边界
+
+- **服务端不知道宿主有哪些用户**（`spec/auth.md` §1）—— 角色语义由宿主在签发令牌时收口。
+- **引用检查不属于服务**（`spec/auth.md` §6）—— 宿主在调用 DELETE 之前自己查。
+- **面板不依赖 weave-editor** —— 两者之间只有宿主那一层胶水。

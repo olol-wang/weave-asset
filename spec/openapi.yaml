@@ -1,0 +1,425 @@
+openapi: 3.1.0
+info:
+  title: weave-asset API
+  version: 0.1.0
+  summary: 资产库（素材库）服务契约 —— 语言无关
+  description: |
+    **这份 OpenAPI 是契约，不是实现文档。**
+    任何语言的实现都必须与 `spec/rules.md`（校验与存储口径）、`spec/errors.md`（错误码）、
+    `spec/derivatives.md`（派生图）、`spec/auth.md`（鉴权）一起遵守。
+
+    ⚠️ 三条硬约定：
+    1. **前端按 `code` 判断业务含义**，不按 HTTP 状态码（见 errors.md §3.3）。
+    2. **URL 一律相对路径**（R12）：资产记录里不存域名，服务换域名不影响已发布内容。
+    3. **删除前查引用由宿主负责**：服务不提供 `/references` 端点，也不接受 `force`（见 auth.md §6）。
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /api/v1
+    description: 与资产服务同源（宿主代理拓扑下由宿主转发）
+security:
+  - bearerAuth: []
+tags:
+  - name: assets
+    description: 资产的增删查改
+  - name: upload
+    description: 上传（multipart 中转 / 直传两段式）
+
+paths:
+  /assets:
+    get:
+      tags: [assets]
+      summary: 资产列表
+      description: |
+        按类型 / 关键词 / 目录前缀筛选，按创建时间倒序。
+        关键词扫 `filename` 与 `alt` 两列，大小写不敏感，不归一化（R11）。
+      parameters:
+        - name: kind
+          in: query
+          description: 不传 = 不限（R3）
+          schema:
+            type: string
+            enum: [image, document, other]
+        - name: q
+          in: query
+          description: 关键词
+          schema:
+            type: string
+        - name: prefix
+          in: query
+          description: 目录前缀过滤，如 `2026/11`
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 200
+        - name: cursor
+          in: query
+          description: 上一页返回的 `next_cursor`；首页不传
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [upload]
+      summary: 上传资产（multipart 中转）
+      description: |
+        服务端收下整个文件并落盘，返回资产。
+        校验顺序固定（rules.md R5）：**魔数 → 二次解码 → 体积 → EXIF 剥离 → 派生图**。
+        ⚠️ 大文件建议改用直传（`/assets/{id}/upload-url`），避免占满宿主带宽。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                alt:
+                  type: string
+                  description: 替代文本
+                filename:
+                  type: string
+                  description: 展示名（会被清洗 R9；**不参与寻址** R2）
+                derivatives:
+                  type: string
+                  enum: [sync, async]
+                  default: sync
+                  description: 派生图生成时机（derivatives.md §3）
+      responses:
+        '201':
+          description: 已入库
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedType'
+        '422':
+          $ref: '#/components/responses/CorruptImage'
+        '500':
+          $ref: '#/components/responses/StorageError'
+
+  /assets/{id}:
+    parameters:
+      - $ref: '#/components/parameters/AssetId'
+    get:
+      tags: [assets]
+      summary: 取资产详情
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [assets]
+      summary: 改展示名 / 替代文本
+      description: |
+        ⚠️ **不改寻址**：改 `filename` 不会让已发布内容里的 URL 失效（R2）。
+        ⚠️ v1 **不支持移动目录**（会改 `storage_path`）—— 那是 major 变更。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                filename:
+                  type: string
+                alt:
+                  type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [assets]
+      summary: 删除资产
+      description: |
+        删除原图**并一并收掉派生图**（同一套命名规则，derivatives.md §2）。
+        ⚠️ **调用方必须自己先查引用**（auth.md §6）：有引用就不要调用本端点。
+        ⚠️ 本端点**不接受** `force` 参数。
+      responses:
+        '204':
+          description: 已删除
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/StorageError'
+
+  /assets/{id}/upload-url:
+    parameters:
+      - $ref: '#/components/parameters/AssetId'
+    post:
+      tags: [upload]
+      summary: 取直传 URL（两段式上传）
+      description: |
+        直传流程：
+        1. `POST /assets`（multipart 带上文件，但服务端**只登记元数据**）—— ⚠️ 见下方说明。
+
+        ⚠️ **本版的直传是 v1 简化形态**：服务端先按 multipart 收到文件并落盘，
+        再返回「已就绪」；`upload-url` 用于**替换**该文件（宿主已有大文件在客户端时）。
+        纯直传（不经服务端中转）留待 v2，见 spec/README.md §6。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadTarget'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 宿主签发的 HS256 JWT（auth.md §2）。写操作需 `asset:write`。
+
+  parameters:
+    AssetId:
+      name: id
+      in: path
+      required: true
+      description: 26 位 ULID
+      schema:
+        type: string
+        pattern: '^[0-9A-HJKMNP-TV-Z]{26}$'
+
+  schemas:
+    Asset:
+      type: object
+      required: [id, url, filename, kind, state, created_at]
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9A-HJKMNP-TV-Z]{26}$'
+          description: ULID，主键
+        url:
+          type: string
+          description: |
+            **相对路径**（如 `/media/2026/11/01J8ZQ....jpg`）—— R12。
+            ⚠️ 不得是绝对地址。
+          examples: ['/media/2026/11/01J8ZQ3K7YB2M4N6P8R0T2V4X6.jpg']
+        base_url:
+          type: string
+          description: 可选。服务侧的公开前缀；缺省时由调用方决定
+        filename:
+          type: string
+          description: 展示名（清洗后，R9）；**不参与寻址**
+        mime:
+          type: string
+          description: 由**判定结果**得出（R5），不是客户端声明
+        kind:
+          type: string
+          enum: [image, document, other]
+          description: 由 mime 推导（R3）
+        byte_size:
+          type: integer
+          format: int64
+        width:
+          type: [integer, 'null']
+        height:
+          type: [integer, 'null']
+        sha256:
+          type: [string, 'null']
+          description: 剥离 EXIF 后、生成派生图前的原始字节（R8）
+        alt:
+          type: [string, 'null']
+        state:
+          type: string
+          enum: [pending, ready, failed]
+          description: |
+            `ready` = 原图可用。⚠️ `ready` **不代表派生图已就绪** ——
+            `derivatives` 可能为空（异步模式或 `derivative_failed`）。
+        derivatives:
+          type: array
+          items:
+            $ref: '#/components/schemas/Derivative'
+        created_at:
+          type: string
+          format: date-time
+
+    Derivative:
+      type: object
+      required: [width, url]
+      properties:
+        width:
+          type: integer
+          enum: [320, 768, 1600]
+        url:
+          type: string
+          description: 相对路径
+        mime:
+          type: string
+        byte_size:
+          type: integer
+          format: int64
+
+    AssetList:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Asset'
+        total:
+          type: integer
+          description: 同一组筛选下的总条数
+        next_cursor:
+          type: [string, 'null']
+          description: 下一页游标；没有下一页时为 null
+
+    UploadTarget:
+      type: object
+      required: [url, expires_at]
+      properties:
+        url:
+          type: string
+          description: 预签名直传地址（有效期有限）
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: 直传时必须带上的请求头（如 Content-Type）
+        expires_at:
+          type: string
+          format: date-time
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - invalid_request
+            - unauthenticated
+            - forbidden
+            - not_found
+            - name_taken
+            - unsupported_type
+            - svg_not_allowed
+            - too_large
+            - corrupt_image
+            - storage_error
+            - derivative_failed
+          description: 稳定错误码（errors.md）
+        message:
+          type: string
+          description: 服务端默认中文文案；前端应优先按 code 决定显示
+        detail:
+          type: object
+          additionalProperties: true
+          description: 可选上下文；**不得含绝对路径或凭据**
+
+  responses:
+    BadRequest:
+      description: 参数 / 表单不合法
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthenticated:
+      description: 令牌缺失 / 过期 / 签名错
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: scope 不足 / 目录无权
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: 资产不存在或已删除
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: 冲突（如同名）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: 超体积上限（R6）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedType:
+      description: 类型不在白名单 / 魔数不匹配（R4、R5.1、R5.3）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CorruptImage:
+      description: 二次解码失败（R5.2）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    StorageError:
+      description: 存储写失败
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

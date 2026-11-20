@@ -1,0 +1,88 @@
+# weave-asset
+
+**资产库（素材库）的通用库** —— 一份**语言无关的契约** ＋ 一个**框架无关的选择器面板** ＋ 一个 Go 参考实现（可独立跑成服务）。
+
+> ⚠️ **当前状态：只有契约（`spec/`）。** 面板与服务尚未实现。
+
+## 为什么是「库」而不是「某个项目的功能」
+
+素材库要被**多个项目**引用（CMS、门户、内部工具……），而这些项目的后端语言未必相同。
+⇒ 所以边界不在代码层，在**协议层**：
+
+| 交付物 | 位置 | 语言 | 依赖 |
+| --- | --- | --- | --- |
+| **契约包** | `spec/` | 无（纯文本） | —— 它就是真相源 |
+| **选择器面板** | `web/`（规划中） | TypeScript | 只依赖 HTTP API ⇒ **与后端语言无关** |
+| **参考实现 / 独立服务** | `server/`（规划中） | Go | 实现 `spec/` ＋ `openapi.yaml` |
+
+其它语言（.NET / Java / Node…）来了，是**照 spec 写一份**，不是等 Go 那边支持。
+⇒ 长期看，**`spec/` 才是通用资产，Go 实现只是第一个参考实现**。
+
+## 消费方怎么用
+
+| 你是… | 怎么用 |
+| --- | --- |
+| Go 项目 | `go get gitee.com/<账号>/weave-asset/server@v0.1.0` |
+| Vue 项目 | `npm i @juzee/weave-asset-picker`（面板与内核、与后端都解耦） |
+| 其它语言 | 读 `spec/openapi.yaml` 实现，**并用 `spec/testdata/cases.json` 自证一致** |
+
+⚠️ 账号与路径**待定**（见 `spec/README.md` §6）。
+
+## 与 weave-editor 的关系
+
+- **面板不依赖内核**（它只说 HTTP）⇒ 任何后端语言都能用。
+- 内核侧只需**一个注入点**：`AssetPickerHandler` / `pickAsset` prop（该改动在 weave-editor 仓，不在本仓）。
+- 面板对宿主只暴露一个形状：`pick(): Promise<Asset | null>`。
+
+## 与 cms-kny 的关系
+
+- **规格来源**：本仓 `spec/` 的规则是从 `cms-kny` 已上线的媒体库实现里**原样搬出来的**（不是新设计）。
+- **第一个消费方**：cms-kny 保留存量媒体不动，新接入走本库。
+- ⚠️ 抽取时行为必须**字节级一致** —— cms-kny 现有的 `admin_media_test.go` 继续全绿，是「没改坏」的硬证据。
+
+## 目录
+
+```
+weave-asset/
+├─ spec/                     ← 契约（真相源）
+│  ├─ README.md              整体说明 / 版本策略 / 未决项
+│  ├─ rules.md               校验与存储口径（R1–R12）
+│  ├─ errors.md              错误码表
+│  ├─ derivatives.md         派生图规格
+│  ├─ auth.md                鉴权与权限
+│  ├─ openapi.yaml           OpenAPI 3.1
+│  └─ testdata/
+│     ├─ cases.json          契约测试向量（带 covers / decider）
+│     ├─ *.png|jpg|pdf|svg|doc  样本文件
+│     └─ tools/              样本生成器 + 验证器（Go）
+├─ web/                      规划中：选择器面板
+├─ server/                   规划中：Go 实现 / 独立服务
+└─ AGENTS.md
+```
+
+## 路线
+
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| **S0** | `spec/` 契约包 | ✅ 完成 |
+| **S1** | Go 实现（对照 spec 写，跑 testdata 自证） | ⬜ |
+| **S2** | 选择器面板 | ⬜ |
+| **S3** | weave-editor 加 `pickAsset` prop（另一个仓） | ⬜ |
+| **S4** | cms-kny 接入（第一个消费方） | ⬜ |
+
+## 样本从哪来
+
+`spec/testdata/` 里的样本是**生成**的，不是手搓的：
+
+```bash
+cd spec/testdata/tools
+go run ./gen   ../          # 生成样本（可复现：重跑哈希不变）
+go run ./verify ../        # 验样本本身具备期望性质（20 条断言）
+```
+
+⚠️ `verify` 不是装饰 —— 它保证「造出来的文件确实能区分各条规则」
+（例如 polyglot 样本**必须**有 PNG 魔数、**必须**解不开，否则它就测不到二次解码那条规则）。
+
+## License
+
+MIT —— 见 [LICENSE](./LICENSE)。
