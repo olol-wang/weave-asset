@@ -66,6 +66,14 @@ const picker = useTemplateRef<{
 | `reload()` | `Promise<void>` | 重新拉第一页 |
 | `ready`（getter） | `Promise<void>` | 等当前这一轮加载结束（⚠️ 只等 `updateComplete` 会拿到空列表） |
 
+## 媒体地址（R12 的落点）
+
+- 资产的 `url` 是**相对路径**（如 `/media/2026/11/x.png`）。
+- 面板显示图片时会**按 `base-url` 的源解析**后再塞进 `<img src>`
+  —— 否则浏览器按**页面**的源去取，跨源部署（拓扑 A）时缩略图会全裂（真机踩到过）。
+- ⚠️ 但 `pick` 事件回传的**仍是相对路径**：拼成什么域名由宿主决定
+  （部署方换域名 / 换 CDN 时，面板不该替它记着）。
+
 ## 事件
 
 | 事件 | `detail` | 说明 |
