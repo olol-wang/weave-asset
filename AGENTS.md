@@ -49,3 +49,17 @@
 - **服务端不知道宿主有哪些用户**（`spec/auth.md` §1）—— 角色语义由宿主在签发令牌时收口。
 - **引用检查不属于服务**（`spec/auth.md` §6）—— 宿主在调用 DELETE 之前自己查。
 - **面板不依赖 weave-editor** —— 两者之间只有宿主那一层胶水。
+
+## Agent skills
+
+### Issue tracker
+
+Issues 以本地 markdown 文件存放在 `.scratch/<feature-slug>/`（不入库、不跨机同步）。见 `docs/agents/issue-tracker.md`。
+
+### Triage labels
+
+沿用五个 canonical triage roles 的同名标签：`needs-triage` / `needs-info` / `ready-for-agent` / `ready-for-human` / `wontfix`，记录在 issue 文件的 `Status:` 行。见 `docs/agents/triage-labels.md`。
+
+### Domain docs
+
+single-context —— 全 repo 一份根目录 `GLOSSARY.md` ＋ `docs/adr/`。见 `docs/agents/domain.md`。
