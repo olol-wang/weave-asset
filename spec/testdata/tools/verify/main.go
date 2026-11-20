@@ -8,6 +8,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image/jpeg"
 	"image/png"
@@ -82,6 +83,30 @@ func main() {
 		bytes.Contains(pdf, []byte("trailer")) && bytes.HasSuffix(pdf, []byte("%%EOF\n")))
 	check("ok.pdf 的 startxref 指向 xref 关键字", startxrefPointsAtXref(pdf))
 
+	// 10. WebP 样本：容器结构、EXIF 块的有无、以及「图像块一个字节没动」
+	webpPlain := mustRead(dir, "webp.webp")
+	webpExif := mustRead(dir, "webp-exif.webp")
+	check("webp.webp 是 RIFF/WEBP 容器", isWebPContainer(webpPlain))
+	check("webp.webp 有 VP8 图像块", hasChunk(webpPlain, "VP8 "))
+	check("webp.webp 没有 EXIF 块", !hasChunk(webpPlain, "EXIF"))
+	check("webp.webp 没有 VP8X 块", !hasChunk(webpPlain, "VP8X"))
+	w, h, ok := webpLossySize(chunkPayload(webpPlain, "VP8 "))
+	check("webp.webp 尺寸 1700×80", ok && w == 1700 && h == 80)
+
+	check("webp-exif.webp 是 RIFF/WEBP 容器", isWebPContainer(webpExif))
+	check("webp-exif.webp 有 EXIF 块", hasChunk(webpExif, "EXIF"))
+	check("webp-exif.webp 有 VP8X 块", hasChunk(webpExif, "VP8X"))
+	check("webp-exif.webp 有 VP8 图像块", hasChunk(webpExif, "VP8 "))
+	check("webp-exif.webp 的 EXIF 载荷以 Exif\\0\\0 开头",
+		bytes.HasPrefix(chunkPayload(webpExif, "EXIF"), []byte("Exif\x00\x00")))
+	vp8x := chunkPayload(webpExif, "VP8X")
+	check("webp-exif.webp 的 VP8X 置了 EXIF 标志位(bit3)", len(vp8x) >= 1 && vp8x[0]&(1<<3) != 0)
+	ew, eh, eok := webpLossySize(chunkPayload(webpExif, "VP8 "))
+	check("webp-exif.webp 尺寸 1700×80", eok && ew == 1700 && eh == 80)
+	// ⚠️ 关键：加 EXIF 前后，**VP8 图像块一个字节都不许变**（R7 的核心断言）。
+	check("webp-exif.webp 的 VP8 图像块与原样夹具逐字节相同",
+		bytes.Equal(chunkPayload(webpExif, "VP8 "), chunkPayload(webpPlain, "VP8 ")))
+
 	fmt.Println()
 	if failed {
 		fmt.Println("结果：有断言未通过 ❌")
@@ -124,6 +149,54 @@ func mustRead(dir, name string) []byte {	data, err := os.ReadFile(filepath.Join(
 		panic(err)
 	}
 	return data
+}
+
+// isWebPContainer 判断是不是 RIFF/WEBP 容器。
+func isWebPContainer(data []byte) bool {
+	return len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP"
+}
+
+// webpChunk 解析 WebP 容器，返回「块名 → 载荷」。
+func webpChunk(data []byte) map[string][]byte {
+	out := map[string][]byte{}
+	if !isWebPContainer(data) {
+		return out
+	}
+	off := 12
+	for off+8 <= len(data) {
+		id := string(data[off : off+4])
+		size := int(binary.LittleEndian.Uint32(data[off+4 : off+8]))
+		if off+8+size > len(data) {
+			return out
+		}
+		out[id] = data[off+8 : off+8+size]
+		off += 8 + size
+		if size%2 == 1 {
+			off++
+		}
+	}
+	return out
+}
+
+// hasChunk 判断容器里有没有某个块。
+func hasChunk(data []byte, id string) bool {
+	_, ok := webpChunk(data)[id]
+	return ok
+}
+
+// chunkPayload 取某个块的载荷（没有则返回 nil）。
+func chunkPayload(data []byte, id string) []byte {
+	return webpChunk(data)[id]
+}
+
+// webpLossySize 从 VP8 有损关键帧头里读出宽高（14 位各一个，小端）。
+func webpLossySize(vp8 []byte) (int, int, bool) {
+	if len(vp8) < 10 || vp8[3] != 0x9D || vp8[4] != 0x01 || vp8[5] != 0x2A {
+		return 0, 0, false
+	}
+	w := int(vp8[6]) | int(vp8[7])<<8
+	h := int(vp8[8]) | int(vp8[9])<<8
+	return w & 0x3FFF, h & 0x3FFF, true
 }
 
 func check(label string, ok bool) {

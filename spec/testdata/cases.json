@@ -1,5 +1,5 @@
 {
-  "spec_version": "0.1.0",
+  "spec_version": "0.3.0",
   "isolation": "each-case",
   "note": [
     "每个用例必须在**干净环境**（空库 + 空存储）里独立跑 —— 否则 total 之类的断言会互相污染。",
@@ -356,6 +356,72 @@
           "submitted_filename": "small.png",
           "derivatives": "sync",
           "expect": { "accepted": true, "derivative_count": 0 }
+        }
+      ]
+    },
+  {
+      "id": "webp-no-exif-kept",
+      "covers": ["R7", "R5.1", "R5.2"],
+      "decider": "R7",
+      "why": "⚠️ **R7 的另一半**：文件本来就没有 EXIF ⇒ **原样返回**（不重新编码、不改一个字节）。",
+      "uploads": [
+        {
+          "file": "webp.webp",
+          "submitted_filename": "photo.webp",
+          "expect": {
+            "accepted": true,
+            "kind": "image",
+            "mime": "image/webp",
+            "width": 1700,
+            "height": 80,
+            "exif_present_after": false,
+            "decodable_after": true,
+            "pixel_bytes_identical": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "webp-exif-stripped",
+      "covers": ["R7", "R5.1", "R5.2"],
+      "decider": "R7",
+      "why": "⚠️ **WebP 的 R7 探针**：EXIF 在 RIFF 的 `EXIF` 块里 ⇒ 剥掉它，但 **VP8 图像块一个字节都不许变**。",
+      "uploads": [
+        {
+          "file": "webp-exif.webp",
+          "submitted_filename": "photo.webp",
+          "expect": {
+            "accepted": true,
+            "kind": "image",
+            "mime": "image/webp",
+            "width": 1700,
+            "height": 80,
+            "exif_present_after": false,
+            "gps_absent": true,
+            "decodable_after": true,
+            "pixel_bytes_identical": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "webp-derivatives-are-png",
+      "covers": ["D3", "D1"],
+      "decider": "D3",
+      "why": "**转码例外**：原图是 WebP ⇒ 派生图输出 **PNG**（纯 Go 编不出 WebP）。源图 1700px 宽 ⇒ 三档都生成。",
+      "uploads": [
+        {
+          "file": "webp-exif.webp",
+          "submitted_filename": "photo.webp",
+          "derivatives": "sync",
+          "expect": {
+            "accepted": true,
+            "derivatives": [
+              { "width": 320, "url_pattern": "_320\\.png$" },
+              { "width": 768, "url_pattern": "_768\\.png$" },
+              { "width": 1600, "url_pattern": "_1600\\.png$" }
+            ]
+          }
         }
       ]
     }

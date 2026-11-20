@@ -10,6 +10,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -84,7 +85,117 @@ func main() {
 	write(dir, "fake.pdf", []byte("plain text pretending to be a pdf\n"))
 	write(dir, "fake.doc", []byte("plain text pretending to be an OLE2 doc\n"))
 
+	// WebP 样本（两份）：没有 EXIF 的 ＋ 带 EXIF 的。
+	write(dir, "webp.webp", webpFixtureBytes)
+	write(dir, "webp-exif.webp", webpWithEXIF(webpFixtureBytes))
+
 	fmt.Println("样本已生成:", dir)
+}
+
+// webpFixtureBase64 是一份 1700×80 的 WebP 夹具（只有 VP8 图像块，没有 VP8X、没有 EXIF）。
+//
+// 为什么嵌字节：**纯 Go 没有 WebP 编码器**，样本没法现造 WebP。
+// 这份夹具是**静态**的 —— 生成过程不依赖任何外部工具 ⇒ 重跑哈希不变。
+//
+// 来源：cms-kny 的测试夹具（同一作者的项目），搬过来是为了让两侧用同一份字节。
+const webpFixtureBase64 = "UklGRqYBAABXRUJQVlA4IJoBAABQKwCdASqkBlAAPp1KoEulpCMhpmgAsBOJZW7hd2Ef0r/APxA0wH4qgDT/IJjbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbYbbDbO7EjaQerO4gZACW9sPVncQMgBLe2HqzuIGQAlvbD1Z3EDIAS3th6s7iBkAJb2w9WdxAyAEt7YerO4gZACW9sPVncQMgBLe2HqzuIGQAlvbD1Z3EDIAS3th6s7iBkAJb2w9WdxAyAEt7YerO4gZACXDv9+bGO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO5kvzYx3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x3GO4x2+AAP7/oMXk06tZzK/gchAHxUpgAAAAAAV3+on//8wPLdX+nc1Jf4egAAEcBAqCgAAJlkjoAAAAAA=="
+
+// webpFixtureBytes 是解出来的夹具字节。
+var webpFixtureBytes = mustDecodeBase64(webpFixtureBase64)
+
+// mustDecodeBase64 解 base64；解不开直接 panic（样本生成器失败必须显眼）。
+func mustDecodeBase64(s string) []byte {
+	data, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
+// webpChunks 解析 WebP 容器，返回「块名 → 载荷」。
+func webpChunks(data []byte) map[string][]byte {
+	out := map[string][]byte{}
+	if len(data) < 12 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+		panic("不是 WebP 容器")
+	}
+	off := 12
+	for off+8 <= len(data) {
+		id := string(data[off : off+4])
+		size := int(binary.LittleEndian.Uint32(data[off+4 : off+8]))
+		if off+8+size > len(data) {
+			panic("WebP 块长度不对: " + id)
+		}
+		out[id] = data[off+8 : off+8+size]
+		off += 8 + size
+		if size%2 == 1 {
+			off++
+		}
+	}
+	return out
+}
+
+// webpWithEXIF 造一份带 EXIF 的 WebP：VP8X（含 EXIF 标志）+ EXIF + VP8。
+//
+// 镜像真实文件的样子（Pillow 写出来的就是 VP8X + VP8 + EXIF）。
+// ⚠️ **VP8 图像块原样搬运**（一个字节都不改）—— 这正是 R7 要断言的事。
+func webpWithEXIF(base []byte) []byte {
+	chunks := webpChunks(base)
+	vp8, ok := chunks["VP8 "]
+	if !ok {
+		panic("夹具里没有 VP8 块")
+	}
+	width, height := webpLossySize(vp8)
+
+	var body bytes.Buffer
+	body.WriteString("WEBP")
+	writeChunk := func(id string, payload []byte) {
+		body.WriteString(id)
+		var size [4]byte
+		binary.LittleEndian.PutUint32(size[:], uint32(len(payload)))
+		body.Write(size[:])
+		body.Write(payload)
+		if len(payload)%2 == 1 {
+			body.WriteByte(0)
+		}
+	}
+
+	// VP8X：标志位 bit3 = 有 EXIF；后面是画布宽高（各 3 字节小端，值减一）。
+	const exifFlag = 1 << 3
+	vp8x := make([]byte, 10)
+	vp8x[0] = exifFlag
+	vp8x[4] = byte(width - 1)
+	vp8x[5] = byte((width - 1) >> 8)
+	vp8x[6] = byte((width - 1) >> 16)
+	vp8x[7] = byte(height - 1)
+	vp8x[8] = byte((height - 1) >> 8)
+	vp8x[9] = byte((height - 1) >> 16)
+	writeChunk("VP8X", vp8x)
+	writeChunk("EXIF", append([]byte("Exif\x00\x00"), []byte("GPSDATA")...))
+	writeChunk("VP8 ", vp8)
+
+	out := make([]byte, 0, 12+body.Len())
+	out = append(out, "RIFF"...)
+	var size [4]byte
+	binary.LittleEndian.PutUint32(size[:], uint32(body.Len()))
+	out = append(out, size[:]...)
+	out = append(out, body.Bytes()...)
+	return out
+}
+
+// webpLossySize 从 VP8 有损关键帧头里读出宽高（14 位各一个，小端）。
+//
+// 不依赖任何 WebP 库（纯 Go 没有 WebP **编码器**，解码器也不在样本生成器的依赖里）。
+func webpLossySize(vp8 []byte) (int, int) {
+	// 3 字节帧标记 + 3 字节起始码 0x9D 0x01 0x2A + 2 字节宽 + 2 字节高。
+	if len(vp8) < 10 {
+		panic("VP8 帧头太短")
+	}
+	if vp8[3] != 0x9D || vp8[4] != 0x01 || vp8[5] != 0x2A {
+		panic("VP8 起始码不对")
+	}
+	w := int(vp8[6]) | int(vp8[7])<<8
+	h := int(vp8[8]) | int(vp8[9])<<8
+	return w & 0x3FFF, h & 0x3FFF
 }
 
 // withExifGPS 在 JPEG 的 SOI 之后插入一个 APP1（Exif）段，内含 GPS IFD。

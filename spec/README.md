@@ -1,6 +1,6 @@
 # weave-asset 契约包（spec）
 
-> **状态：v0.2.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
+> **状态：v0.3.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
 > npm 包名与仓库地址待定（只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
 
@@ -113,7 +113,7 @@ spec/
 ├─ README.md        ← 本文
 ├─ rules.md         ← 校验与存储口径（R1…R12）
 ├─ errors.md        ← 错误码表 + 响应形状
-├─ derivatives.md   ← 派生图规格 + 覆盖边界（D1–D2）
+├─ derivatives.md   ← 派生图规格 + 覆盖边界（D1–D3）
 ├─ auth.md          ← 令牌 / scope / 部署拓扑 / URL 与公开读
 ├─ provenance.md    ← 与 cms-kny 的逐条差异（哪些是有意收紧/新增）
 ├─ openapi.yaml     ← OpenAPI 3.1

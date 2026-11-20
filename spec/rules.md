@@ -163,7 +163,7 @@
 | R5.2 二次解码 / polyglot | `polyglot-png` | `corrupt_image`（魔数过、解码败） |
 | R5.3 文档魔数 | `fake-pdf` ＋ `fake-doc` | `unsupported_type` |
 | R6 体积 | `too-large` | 用 `max_bytes` 覆盖阈值，不带 20 MB 大文件 |
-| R7 EXIF 剥离 | `exif-gps-jpeg` | 输出**不含** EXIF、GPS 消失、仍可解码，且 **`pixel_bytes_identical`＝图像数据逐字节未变** |
+| R7 EXIF 剥离 | `exif-gps-jpeg` ＋ `webp-no-exif-kept` ＋ `webp-exif-stripped` | 输出**不含** EXIF、GPS 消失、仍可解码，且 **`pixel_bytes_identical`＝图像数据逐字节未变** |
 | R8 sha256 | `sha256-recorded` | `sha256_present` |
 | R9 文件名清洗 | `dirty-filename` | `../../evil.png` ⇒ `evil.png`；控制字符被删 |
 | R11 关键词检索 | `keyword-search` | 大小写不敏感 ＋ alt 列参与 |
@@ -171,6 +171,8 @@
 | **R10 落盘权限 / 目录 404** | ⚠️ **部署期检查**（`cases.json` 的 `deployment_checks`） | API 看不到文件权限 ⇒ 不在 API 用例内；由实现提供的自检命令覆盖 |
 | **D1 派生图档位与命名** | `derivative-naming-and-tiers` | 同目录同词干 `<词干>_<宽度>.<扩展名>` |
 | **D2 只缩小不放大** | `derivative-not-upscaled` | 源图比最小档位还小 ⇒ 一档都不生成 |
+| **D3 转码例外（WebP⇒PNG）** | `webp-derivatives-are-png` | WebP 原图的派生图输出 PNG（纯 Go 编不出 WebP） |
+| **R7 的 WebP 一半** | `webp-no-exif-kept` ＋ `webp-exif-stripped` | 没有 EXIF ⇒ 原样返回；有 EXIF ⇒ 剥掉 EXIF 块且 **VP8 图像块逐字节不变** |
 
 ⚠️ **三条纪律**：
 
