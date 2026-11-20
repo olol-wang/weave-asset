@@ -135,14 +135,15 @@
 | A4 | 面板只依赖 HTTP API —— 换一个假后端也能工作 |
 | A5 | weave-editor 0.2.0 带 `pickAsset` prop，内核里能选到素材库里的图 |
 | A6 | cms-kny 接入后，编辑器里能选到素材库图，且存量媒体不受影响 |
-| A7 | 迁移自 cms-kny 的规则**行为字节级一致**（cms-kny 现有测试继续全绿） |
+| A7 | **与 cms-kny 的差异已显式登记**（`spec/provenance.md`）**且 cms-kny 现有测试继续全绿**（v0.2.0 改写：原「字节级一致」已被证伪 —— cms-kny 对 JPEG/PNG/GIF 是重编码，weave-asset 按 R7 走保字节） |
+| A8 | **R10 的三条部署期检查在 Linux 上全部通过**（落盘文件 0640 / 目录 0750、请求目录 404、上传目录不被当脚本执行）—— 由实现提供的自检命令执行（`weave-asset doctor`），**Windows 上必须显式 SKIP 而非假绿** |
 
 ## 10. 里程碑
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| S0 | `spec/` 契约包（含契约测试向量） | ✅ 已完成并推送 |
-| S1 | Go 实现（对照 spec 写，跑 testdata 自证） | ⬜ |
+| S0 | `spec/` 契约包（含契约测试向量） | ✅ 已完成并推送（v0.1.0 → **v0.2.0**） |
+| S1 | Go 实现（对照 spec 写，跑 testdata 自证） | 🟡 实现完成 · **A1 跑绿（21 用例）＋ A2 反向控制 18 变异全证伪**（Windows 与 Linux/Debian 结果一致）· **R10 三条部署期检查在 Linux 全过**（`dc-file-mode` 实测 640/750）· 余：WebP 契约用例、异步 worker 崩溃恢复、部署编排 |
 | S2 | 选择器面板 | ⬜ |
 | S3 | weave-editor 加 `AssetPickerHandler` / `pickAsset` prop（**另一个仓**） | ⬜ |
 | S4 | cms-kny 接入（第一个消费方） | ⬜ |
@@ -177,22 +178,25 @@
 | D12 | cms-kny **不迁存量**，新旧 URL 混排 | media 表还有 `legacy_wp_id`（ETL 幂等）、5 处引用检查 |
 | D13 | 契约测试向量**每条规则配一条只能命中它的探针**（带 `decider`） | 否则探针恒假，规则从未被证伪 |
 
-## 13. 未决项（新会话拍板）
+## 13. 未决项
 
-| # | 未决 | 我的倾向 | 影响 |
+> **2026-11-20 更新**：S1 相关的未决项已拍板（见「结论」列）；S2 起的未决项留给后续 effort。
+
+| # | 未决 | 结论 | 影响 |
 | --- | --- | --- | --- |
-| U1 | npm 包名（`@juzee/weave-asset-picker`？）、Go module path | `gitee.com/juzee_admin/weave-asset/server` | 只影响发布命令 |
-| U2 | 派生图默认 `sync` 还是 `async` | **async**（N6） | 影响上传延迟与实现复杂度 |
-| U3 | 存储选型：localdisk / S3 / 阿里云 OSS | 先 localdisk，接口留 S3 | 影响部署形态 |
-| U4 | 面板形态：Web Component（自定义元素）还是 iframe + postMessage | 自定义元素为主，iframe 为跨域备选 | 影响非 Vue 项目的接法 |
-| U5 | 直传（v2）的具体形状：`/assets/{id}/upload-url` + `complete`？ | 保留现契约，另写「纯直传」两段式 | 影响 S1 是否要做 |
-| U6 | HS256 JWT 手写还是引库 | 引成熟库（`golang-jwt`） | 安全相关 |
-| U7 | 面板 UI：vanilla TS 自写 vs Vue 组件 + 框架无关出口 | vanilla 自写（否则不可能框架无关） | 决定 S2 的技术栈 |
-| U8 | 是否要「文件夹树」实体（现在只有目录前缀） | v1 不做 | 影响数据模型 |
+| U1 | npm 包名（`@juzee/weave-asset-picker`？）、Go module path | ✅ Go module path = `gitee.com/juzee_admin/weave-asset/server`；npm 包名待定 | 只影响发布命令 |
+| U2 | 派生图默认 `sync` 还是 `async` | ✅ **`async`**（N6：2C2G 机器上传不能卡）⇒ spec 升 v0.2.0 改默认值 | 影响上传延迟与实现复杂度 |
+| U3 | 存储选型：localdisk / S3 / 阿里云 OSS | ✅ 先 **localdisk**，Store / Driver 两个接口留 S3 口子 | 影响部署形态 |
+| U4 | 面板形态：Web Component（自定义元素）还是 iframe + postMessage | ⬜ 属 S2，另开 effort | 影响非 Vue 项目的接法 |
+| U5 | 直传（v2）的具体形状：`/assets/{id}/upload-url` + `complete`？ | ✅ v1 保留现契约（服务端已落盘，端点只给「可覆盖上传」的地址）；**纯直传留 v2** | 影响 v2 是否要做 |
+| U6 | HS256 JWT 手写还是引库 | ✅ 引成熟库（`golang-jwt/jwt/v5`）—— ⚠️ v5 默认放过缺 `exp` 的令牌，**必须** `WithExpirationRequired()` | 安全相关 |
+| U7 | 面板 UI：vanilla TS 自写 vs Vue 组件 + 框架无关出口 | ⬜ 属 S2 | 决定 S2 的技术栈 |
+| U8 | 是否要「文件夹树」实体（现在只有目录前缀） | ⬜ v1 不做 | 影响数据模型 |
+| U9 | 「与 cms-kny 字节级一致」是否还能作为验收口径 | ✅ **不能**（已被证伪）⇒ 改为「**差异已登记**（`spec/provenance.md`）＋ cms-kny 测试继续全绿」 | 影响 A7 的表述 |
 
 ## 14. 相关文件索引
 
-**本仓**：`spec/README.md`（spec 包总览）、`spec/rules.md`（R1–R12）、`spec/errors.md`（错误码表）、`spec/derivatives.md`、`spec/auth.md`、`spec/openapi.yaml`、`spec/testdata/cases.json`（15 用例）、`spec/testdata/tools/`（样本生成器 + 验证器）。
+**本仓**：`spec/README.md`（spec 包总览）、`spec/rules.md`（R1–R12）、`spec/errors.md`（错误码表）、`spec/derivatives.md`（D1–D2）、`spec/auth.md`、`spec/openapi.yaml`、`spec/provenance.md`（**与 cms-kny 的逐条差异**）、`spec/testdata/cases.json`（**21 用例**）、`spec/testdata/tools/`（样本生成器 + 验证器）、`server/`（**Go 参考实现**：契约 runner ＋ HTTP 层 ＋ 存储 ＋ 派生图）。
 
 **cms-kny**（规则来源）：`internal/http/admin_media.go`（校验 / 派生图 / 路径规则）、`internal/store/queries/{postgres,mysql}/admin_media.sql`（查询口径）、`internal/http/media.go`（公开静态）、`web/src/views/MediaLibraryView.vue`（**管理页**，不是选择器）。
 
