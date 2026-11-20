@@ -152,6 +152,15 @@ export class WeaveAssetPickerElement extends LitElement {
   /** 在途的那一轮加载（没有则 null）。 */
   private pending: Promise<void> | null = null
 
+  /**
+   * 排队中的「属性变更 → 重新加载」。
+   *
+   * ⚠️ 为什么不在 `updated()` 里**同步**调 `reload()`：那会在更新周期内改
+   * reactive state，lit dev 模式会警告「scheduled an update after an update completed」。
+   * 改成微任务延迟一拍 ⇒ 警告消失，且 `ready` 会把它一起等掉（见下）。
+   */
+  private queued: Promise<void> | null = null
+
   /** 搜索防抖的定时器。 */
   private searchTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -205,9 +214,13 @@ export class WeaveAssetPickerElement extends LitElement {
       this.initialUpdateDone = true
       return
     }
-    // 基址 / 筛选 / 前缀 / 条数变了 ⇒ 重新拉第一页。
+    // 基址 / 筛选 / 前缀 / 条数变了 ⇒ 重新拉第一页（延后一拍，见 `queued` 的注释）。
     if (changed.has('baseUrl') || changed.has('kind') || changed.has('prefix') || changed.has('limit')) {
-      void this.reload()
+      this.queued = Promise.resolve()
+        .then(() => this.reload())
+        .finally(() => {
+          this.queued = null
+        })
     }
   }
 
@@ -244,13 +257,16 @@ export class WeaveAssetPickerElement extends LitElement {
   }
 
   /**
-   * 等当前这一轮加载结束。
+   * 等当前这一轮加载结束（含「属性变更排队的那一次」）。
    *
    * ⚠️ 宿主和测试都需要它：面板的加载是异步的，而 `updateComplete` 只保证
    * **渲染**刷完了，不保证**数据**回来了 ⇒ 只等 `updateComplete` 会拿到空列表。
    */
   get ready(): Promise<void> {
-    return this.pending ?? Promise.resolve()
+    const waiting = [this.pending, this.queued].filter((p): p is Promise<void> => p !== null)
+    if (!waiting.length) return Promise.resolve()
+    // 期间可能又起了新一轮（排队的 reload 触发 pending）⇒ 等干净为止。
+    return Promise.all(waiting).then(() => this.ready)
   }
 
   // ───────────────────────────── 数据 ─────────────────────────────
