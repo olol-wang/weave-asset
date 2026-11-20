@@ -133,7 +133,7 @@
 | A2 | **反向控制通过**：删掉任一规则 ⇒ 恰有以它为 `decider` 的用例变红 |
 | A3 | 面板在 Vue 里能选图并回传 URL；且**脱离 Vue 也能用** |
 | A4 | 面板只依赖 HTTP API —— 换一个假后端也能工作 |
-| A5 | weave-editor 带 `pickAsset` prop（接入版本以实际为准），内核里能选到素材库里的图 |
+| A5 | weave-editor 带 `pickAsset` prop，内核里能选到素材库里的图 · 🟡 **内核侧接缝已完成**（`f0fc590`：`AssetPickerHandler` / `PickedAsset` / 「从素材库选」入口 / 两个错误码）；「真能选到图」还等 S2 面板 ＋ 宿主胶水 |
 | A6 | cms-kny 接入后，编辑器里能选到素材库图，且存量媒体不受影响 |
 | A7 | **与 cms-kny 的差异已显式登记**（`spec/provenance.md`）**且 cms-kny 现有测试继续全绿**（v0.2.0 改写：原「字节级一致」已被证伪 —— cms-kny 对 JPEG/PNG/GIF 是重编码，weave-asset 按 R7 走保字节） |
 | A8 | **R10 的三条部署期检查在 Linux 上全部通过**（落盘文件 0640 / 目录 0750、请求目录 404、上传目录不被当脚本执行）—— 由实现提供的自检命令执行（`weave-asset doctor`），**Windows 上必须显式 SKIP 而非假绿** |
@@ -145,7 +145,7 @@
 | S0 | `spec/` 契约包（含契约测试向量） | ✅ 已完成并推送（v0.1.0 → **v0.3.0**） |
 | S1 | Go 实现（对照 spec 写，跑 testdata 自证） | ✅ **完成** · A1 **24/24 绿** ＋ A2 **19 变异全证伪**（Windows 与 Linux 一致）· R10 三条部署期检查在 **Linux 全过** · **已在阿里云 ECS 真机部署并跑通真实上传**（容器内 doctor 3/3）· spec **v0.3.0** |
 | S2 | 选择器面板 | 🟡 规划中（另开 map：`.scratch/s2-picker-panel/`） |
-| S3 | weave-editor 加 `AssetPickerHandler` / `pickAsset` prop（**另一个仓**） | ⬜ |
+| S3 | weave-editor 加 `AssetPickerHandler` / `pickAsset` prop（**另一个仓**） | ✅ **内核侧完成**（`f0fc590`，门禁全绿：types 0 错误 / 563 条 DOM 断言 / locale 12+6 条 / theme / print）· 未 push、未发版 |
 | S4 | cms-kny 接入（第一个消费方） | ⬜ |
 
 ## 11. 风险与已知弱点
