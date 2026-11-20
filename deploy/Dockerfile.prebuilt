@@ -1,0 +1,27 @@
+# 预编译二进制版：构建机已经把 CGO_ENABLED=0 的静态二进制编好，这里只做「装进镜像」。
+#
+# 适合**低配构建机**（2 核 2G 的机器不必装 Go 工具链、不必在容器里编译）：
+#   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o deploy/weave-asset ./cmd/weave-asset
+#   docker build -f deploy/Dockerfile.prebuilt -t weave-asset:0.3.0 deploy/
+#
+# 构建上下文是 **`deploy/` 目录**（要带上 weave-asset 二进制）。
+
+FROM alpine:3
+# ⚠️ **不装任何 apk 包** —— 服务只处理本地文件、全用 UTC（auth.md / rules.md），
+#    不发外部 HTTPS 请求 ⇒ 用不到 ca-certificates，也用不到 tzdata。
+#    好处：构建期**零网络依赖**（Alpine CDN 在国内经常拉不动，Aliyun ECS 上实测卡住）。
+RUN adduser -D -u 10001 -h /app weave \
+ && mkdir -p /data/media \
+ && chown -R weave:weave /data
+WORKDIR /app
+COPY weave-asset /app/weave-asset
+RUN chmod 0755 /app/weave-asset
+USER weave
+ENV WEAVE_ASSET_MEDIA_ROOT=/data/media \
+    WEAVE_ASSET_DB=/data/assets.db \
+    WEAVE_ASSET_LISTEN=:8080 \
+    WEAVE_ASSET_PUBLIC_PREFIX=/media/ \
+    WEAVE_ASSET_DERIVATIVES=async
+EXPOSE 8080
+ENTRYPOINT ["/app/weave-asset"]
+CMD ["serve"]

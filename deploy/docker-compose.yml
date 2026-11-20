@@ -1,0 +1,46 @@
+# weave-asset 服务（Docker Compose）。
+#
+# ⚠️ 端口只绑在**回环地址**（127.0.0.1:18080）⇒ 公网进不来，
+#    对外一律走 Nginx 反代（见 nginx-weave-asset.conf）。
+#
+# 用法：
+#   cp .env.example .env && 填好 WEAVE_ASSET_SECRET
+#   docker build -f ../server/Dockerfile -t weave-asset:0.3.0 ../server/   # 或用 Dockerfile.prebuilt
+#   docker compose up -d
+#   docker compose exec weave-asset /app/weave-asset doctor   # 部署期自检
+
+services:
+  weave-asset:
+    # ⚠️ compose **不负责构建** —— 镜像由下面两条路径之一产出（标签一致）：
+    #   A) docker build -f server/Dockerfile          -t weave-asset:0.3.0 server/
+    #   B) CGO_ENABLED=0 GOOS=linux go build -o deploy/weave-asset ./cmd/weave-asset
+    #      docker build -f deploy/Dockerfile.prebuilt -t weave-asset:0.3.0 deploy/
+    image: weave-asset:0.3.0
+    container_name: weave-asset
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      WEAVE_ASSET_LISTEN: ":8080"
+      WEAVE_ASSET_MEDIA_ROOT: /data/media
+      WEAVE_ASSET_DB: /data/assets.db
+      WEAVE_ASSET_PUBLIC_PREFIX: /media/
+      WEAVE_ASSET_DERIVATIVES: async
+    volumes:
+      # 存储根与元数据库都在这里 ⇒ 容器重建不丢数据。
+      # ⚠️ 存储根**不在 web 根之下**（R10）。
+      - weave-data:/data
+    ports:
+      - "127.0.0.1:18080:8080"
+    # ⚠️ 目标机是 2 核 2G（可用内存约 1.6 GiB）⇒ 给自己设上限，别把机器吃干。
+    mem_limit: 512m
+    mem_reservation: 128m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  weave-data:
