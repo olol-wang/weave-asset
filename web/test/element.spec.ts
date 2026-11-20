@@ -216,7 +216,9 @@ describe('面板 · 选中（唯一的对外出口）', () => {
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
 
     const img = el.shadowRoot?.querySelector('img') as HTMLImageElement
-    expect(img.getAttribute('src')).toBe('/media/2026/11/orig_320.png')
+    // ⚠️ 面板会把相对路径**解析成可请求的地址**再塞进 <img src>
+    //    （否则浏览器按页面源去取，跨源部署时缩略图全裂）。这里只断言路径部分。
+    expect(img.getAttribute('src')).toMatch(/\/media\/2026\/11\/orig_320\.png$/)
   })
 })
 
@@ -424,6 +426,18 @@ describe('面板 · 无障碍与主题（票 10）', () => {
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
     expect(el.shadowRoot).not.toBeNull()
     expect(el.shadowRoot?.mode).toBe('open')
+    // ⚠️ 直接断言**元素类**上的配置，不依赖 happy-dom 是否实现 delegatesFocus 的行为。
+    expect(WeaveAssetPickerElement.shadowRootOptions?.delegatesFocus).toBe(true)
+  })
+
+  it('样式**真的挂到 shadow root 上**（不是只有 CSS 文本）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    // ⚠️ 这条是补的：曾经用重写 `createRenderRoot()` 的方式开 delegatesFocus，
+    //    结果把 lit 的 `adoptStyles` 整个跳过 ⇒ 渲染正常但**样式全丢**。
+    //    单测只断言 `styles.toString()` 抓不到那种 bug —— 真浏览器验收才暴露出来。
+    const sheets = (el.shadowRoot as ShadowRoot & { adoptedStyleSheets?: unknown[] }).adoptedStyleSheets
+    expect(sheets, 'shadow root 应该有 adoptedStyleSheets').toBeDefined()
+    expect(sheets?.length ?? 0).toBeGreaterThan(0)
   })
 
   it('暗色只提供默认值，宿主仍可用 CSS 变量覆盖', async () => {
@@ -432,5 +446,59 @@ describe('面板 · 无障碍与主题（票 10）', () => {
     expect(css).toContain('--wa-accent')
     expect(css).toContain('prefers-color-scheme')
     expect(css).toContain(':host')
+  })
+})
+
+describe('面板 · 宿主后注入依赖（`<script>` 场景）', () => {
+  it('元素先连上、后注入 getToken ⇒ 自动重载并恢复（不是永远停在 401）', async () => {
+    const backend = createFakeBackend({ requireToken: true })
+
+    // ⚠️ 复现真实顺序：先 append（connectedCallback 立即发请求），再设 getToken。
+    const el = document.createElement('weave-asset-picker') as WeaveAssetPickerElement
+    el.baseUrl = '/api/v1'
+    el.fetchImpl = backend.fetch
+    document.body.append(el)
+    await settle(el)
+
+    // 没有令牌 ⇒ 401 ⇒ 面板报错（这是正确的第一反应）
+    expect(el.shadowRoot?.querySelector('.error')?.textContent).toContain('登录已失效')
+
+    // 宿主这时才注入令牌（`<script>` 在元素之后的典型顺序）
+    el.getToken = () => 'late-token'
+    await settle(el)
+
+    expect(el.shadowRoot?.querySelector('.error')).toBeNull()
+    expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
+    expect(backend.calls.at(-1)?.headers.authorization).toBe('Bearer late-token')
+  })
+})
+
+describe('面板 · 媒体地址解析（R12 的落点）', () => {
+  it('缩略图的相对路径按 `baseUrl` 的源解析（否则浏览器会按页面源去取 ⇒ 裂图）', async () => {
+    const backend = createFakeBackend({
+      assets: [
+        makeAsset({
+          id: '01J8ZQ3K7YB2M4N6P8R0T2V700',
+          url: '/media/2026/11/a.png',
+          derivatives: [{ width: 320, url: '/media/2026/11/a_320.png' }],
+        }),
+      ],
+    })
+    // ⚠️ 模拟「前端与 API 不同源」：API 在 api.test，页面在别的源上。
+    const el = await mount({ baseUrl: 'http://api.test/api/v1', fetchImpl: backend.fetch })
+    const img = el.shadowRoot?.querySelector('img') as HTMLImageElement
+    expect(img.getAttribute('src')).toBe('http://api.test/media/2026/11/a_320.png')
+  })
+
+  it('`pick` 回传的仍是**相对路径**（拼成什么域名由宿主决定）', async () => {
+    const backend = createFakeBackend({ assets: [makeAsset({ url: '/media/2026/11/rel.png' })] })
+    const el = await mount({ baseUrl: 'http://api.test/api/v1', fetchImpl: backend.fetch })
+
+    const picked = new Promise<PickedAsset>((resolve) => {
+      el.addEventListener(PICK_EVENT, (event) => resolve((event as CustomEvent<PickedAsset>).detail))
+    })
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+
+    await expect(picked).resolves.toMatchObject({ url: '/media/2026/11/rel.png' })
   })
 })

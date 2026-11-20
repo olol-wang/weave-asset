@@ -50,6 +50,13 @@ export interface FakeBackendOptions {
   uploaded?: Asset
   /** 上传接口要返回的错误（模拟 413 / 415 / 422）。 */
   uploadFailWith?: { status: number; code: string; message?: string; detail?: Record<string, unknown> }
+  /**
+   * 是否要求带令牌（模拟真服务的鉴权）。
+   *
+   * ⚠️ 用来复现「`<script>` 场景：元素先连上、宿主后注入 getToken」——
+   * 首次请求会 401，之后注入令牌必须能自动恢复。
+   */
+  requireToken?: boolean
 }
 
 /** 假后端：返回一个可注入的 `fetch` ＋ 调用记录。 */
@@ -70,6 +77,11 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
     calls.push({ url: input, method, headers, body: init?.body })
 
     const url = new URL(input, 'http://fake.local')
+
+    // 模拟鉴权：没带 Authorization 就 401（与真服务一致）。
+    if (options.requireToken && !headers.authorization) {
+      return jsonResponse(401, { code: 'unauthenticated', message: '缺少令牌' })
+    }
 
     // ── 上传（POST /assets）─────────────────────────────
     if (method === 'POST' && url.pathname.endsWith('/assets')) {

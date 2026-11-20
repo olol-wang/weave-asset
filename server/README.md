@@ -75,6 +75,7 @@ PASS dc-no-script-exec      按原始字节返回，未被执行
 | `WEAVE_ASSET_PUBLIC_PREFIX` | `/media/` | 媒体公开路径前缀 |
 | `WEAVE_ASSET_MAX_BYTES` | `20971520` | 上传体积上限（R6） |
 | `WEAVE_ASSET_DERIVATIVES` | `async` | 派生图默认时机（`async` / `sync`） |
+| `WEAVE_ASSET_CORS_ORIGINS` | — | 允许跨域的前端来源（逗号分隔）。⚠️ **拓扑 A（浏览器直连服务）必须配**，否则同源策略会把请求挡死；拓扑 B（宿主代理）不需要 |
 
 ## 边界（别在这里找）
 

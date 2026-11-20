@@ -86,7 +86,6 @@ function thumbnailOf(asset: Asset): string {
 function altOf(asset: Asset): string {
   return asset.alt || asset.filename
 }
-
 export class WeaveAssetPickerElement extends LitElement {
   static override properties = {
     /** API 基址，例如 `/api/v1`。 */
@@ -191,16 +190,24 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /**
    * ⚠️ `delegatesFocus: true` 是必须的 ——
-   * shadow DOM 里的自定义交互元素**默认不可聚焦**，
-   * `focus()` 也不会转发进去（调研 01 §1.3 的第 2 条）。
+   * shadow DOM 里的自定义交互元素**默认不可聚焦**，`focus()` 也不会转发进去（调研 01 §1.3）。
+   *
+   * ⚠️ 必须用 `shadowRootOptions` 而不是重写 `createRenderRoot()`：
+   * lit 是在 `createRenderRoot()` 里**顺带把 `static styles` 挂上去**的（`adoptStyles`），
+   * 自己重写又不调 `super` ⇒ 子元素渲染是好的、但**样式全丢**（真浏览器验收时踩到过，
+   * 单测只断言 CSS 文本，抓不到这一类）。
    */
-  protected override createRenderRoot(): HTMLElement | DocumentFragment {
-    return this.attachShadow({ mode: 'open', delegatesFocus: true })
+  static override shadowRootOptions: ShadowRootInit = {
+    mode: 'open',
+    delegatesFocus: true,
   }
 
   override connectedCallback(): void {
     super.connectedCallback()
-    void this.reload()
+    // ⚠️ 这里**不**加载：初始加载放到首次 `updated()` 里。
+    //    理由：`<script>` 场景下元素先连上、宿主后注入 `getToken`/`baseUrl`，
+    //    在 connectedCallback 里发请求会**必然**少带令牌（真浏览器验收踩到过）。
+    //    lit 在 connect 时会调度一次更新，所以首次 updated 一定会来。
   }
 
   override disconnectedCallback(): void {
@@ -209,19 +216,38 @@ export class WeaveAssetPickerElement extends LitElement {
   }
 
   protected override updated(changed: PropertyValues): void {
-    // 首次挂载的加载由 connectedCallback 负责（见 initialUpdateDone 的注释）。
+    // 首次更新：宿主注入的属性（baseUrl / getToken / fetchImpl …）这时都已就位 ⇒ 该加载了。
     if (!this.initialUpdateDone) {
       this.initialUpdateDone = true
+      this.queueReload()
       return
     }
-    // 基址 / 筛选 / 前缀 / 条数变了 ⇒ 重新拉第一页（延后一拍，见 `queued` 的注释）。
-    if (changed.has('baseUrl') || changed.has('kind') || changed.has('prefix') || changed.has('limit')) {
-      this.queued = Promise.resolve()
-        .then(() => this.reload())
-        .finally(() => {
-          this.queued = null
-        })
+    // 基址 / 筛选 / 前缀 / 条数 / 依赖变了 ⇒ 重新拉第一页。
+    if (
+      changed.has('baseUrl') ||
+      changed.has('kind') ||
+      changed.has('prefix') ||
+      changed.has('limit') ||
+      changed.has('getToken') ||
+      changed.has('fetchImpl')
+    ) {
+      this.queueReload()
     }
+  }
+
+  /**
+   * 排队一次「重新拉第一页」。
+   *
+   * ⚠️ 为什么不在 `updated()` 里**同步**调 `reload()`：那会在更新周期内改
+   * reactive state，lit dev 模式会警告「scheduled an update after an update completed」。
+   * 延后一拍 ⇒ 警告消失，且 `ready` 会把它一起等掉。
+   */
+  private queueReload(): void {
+    this.queued = Promise.resolve()
+      .then(() => this.reload())
+      .finally(() => {
+        this.queued = null
+      })
   }
 
   // ───────────────────────────── 对外 API ─────────────────────────────
@@ -422,6 +448,27 @@ export class WeaveAssetPickerElement extends LitElement {
 
   private get modalRoot(): HTMLElement | null {
     return (this.shadowRoot?.querySelector('.modal') as HTMLElement | null) ?? null
+  }
+
+  /**
+   * 把契约给的**相对**媒体路径（R12）解析成能给 `<img src>` 用的地址。
+   *
+   * ⚠️ 为什么面板必须做这一步：资产 URL 是相对的（`/media/...`），
+   * 直接塞进 `<img src>` 会让浏览器按**页面**的源去取 —— 而服务常常在不同源上
+   * （拓扑 A：前端直连另一个域名）。真浏览器验收时缩略图全裂，就是这一步漏了。
+   *
+   * ⚠️ 但 `pick` 事件里回传的仍然是**相对路径**：拼成什么域名由宿主决定
+   * （部署方换域名/CDN 时，面板不该替它记着）。
+   */
+  private mediaUrl(path: string): string {
+    if (!path || !path.startsWith('/')) return path
+    try {
+      const base = new URL(this.baseUrl || '/', globalThis.location?.href)
+      return new URL(path, base).toString()
+    } catch {
+      // baseUrl 不是合法 URL（例如相对路径且没有 location）⇒ 原样返回，别炸。
+      return path
+    }
   }
 
   // ───────────────────────────── 渲染 ─────────────────────────────
@@ -723,7 +770,7 @@ export class WeaveAssetPickerElement extends LitElement {
             <span class="thumb">
               ${
                 asset.kind === 'image'
-                  ? html`<img src=${thumbnailOf(asset)} alt=${altOf(asset)} loading="lazy" />`
+                  ? html`<img src=${this.mediaUrl(thumbnailOf(asset))} alt=${altOf(asset)} loading="lazy" />`
                   : html`<span class="placeholder">${asset.mime ?? asset.kind}</span>`
               }
               <span
@@ -785,7 +832,7 @@ export class WeaveAssetPickerElement extends LitElement {
           <button class="modal__close" type="button" @click=${() => this.closePreview()}>关闭</button>
         </div>
         <div class="preview">
-          <img src=${asset.url} alt=${altOf(asset)} />
+          <img src=${this.mediaUrl(asset.url)} alt=${altOf(asset)} />
           <p class="preview__meta">
             ${asset.mime ?? asset.kind}${asset.width ? ` · ${asset.width}×${asset.height ?? '?'}` : ''}${asset.alt
               ? ` · 替代文本：${asset.alt}`

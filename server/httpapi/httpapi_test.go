@@ -28,6 +28,11 @@ var testSecret = []byte("weave-asset-test-secret")
 
 // setup 起一个真实的服务实例（真 SQLite ＋ 真本地磁盘 ＋ 真 HTTP 层）。
 func setup(t *testing.T) (*httptest.Server, string) {
+	return setupWith(t, httpapi.Options{PublicPrefix: "/media/"})
+}
+
+// setupWith 同上，但允许指定 HTTP 层配置（CORS 这类）。
+func setupWith(t *testing.T, opts httpapi.Options) (*httptest.Server, string) {
 	t.Helper()
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -43,9 +48,7 @@ func setup(t *testing.T) (*httptest.Server, string) {
 		t.Fatalf("建存储根失败: %v", err)
 	}
 	svc := media.New(st, drv, media.Options{PublicPrefix: "/media/"})
-	ts := httptest.NewServer(httpapi.New(svc, drv, auth.NewVerifier(testSecret), httpapi.Options{
-		PublicPrefix: "/media/",
-	}))
+	ts := httptest.NewServer(httpapi.New(svc, drv, auth.NewVerifier(testSecret), opts))
 	t.Cleanup(ts.Close)
 	return ts, signToken(t, []string{"asset:read", "asset:write"})
 }
@@ -423,5 +426,62 @@ func TestExifStrippedBytesUnchanged(t *testing.T) {
 	after := media.ImageDataOf(stored, "image/jpeg")
 	if before == nil || after == nil || string(before) != string(after) {
 		t.Fatal("剥离 EXIF 后图像数据变了（R7 要求一个字节都不改）")
+	}
+}
+
+// TestCORS 验证「前端直连」拓扑要用的 CORS 行为。
+//
+// ⚠️ 这条是补上的：`Options.CORSOrigins` 早就有实现，但 `cmd/weave-asset`
+// 一直没把它接出来 ⇒ 真部署里浏览器直连会被同源策略挡死。接线之后这里守着不回归。
+func TestCORS(t *testing.T) {
+	const origin = "https://cms.example.com"
+	ts, token := setupWith(t, httpapi.Options{
+		PublicPrefix: "/media/",
+		CORSOrigins:  []string{origin},
+	})
+
+	// ① 放行的来源 ⇒ 回 Access-Control-Allow-Origin
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/assets", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Origin", origin)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	resp.Body.Close()
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != origin {
+		t.Fatalf("Allow-Origin 期望 %q，实际 %q", origin, got)
+	}
+
+	// ② 预检 ⇒ 204 且带齐方法/头
+	preflight, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/assets", nil)
+	preflight.Header.Set("Origin", origin)
+	preflight.Header.Set("Access-Control-Request-Method", "POST")
+	preResp, err := http.DefaultClient.Do(preflight)
+	if err != nil {
+		t.Fatalf("预检失败: %v", err)
+	}
+	preResp.Body.Close()
+	if preResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("预检期望 204，实际 %d", preResp.StatusCode)
+	}
+	if !strings.Contains(preResp.Header.Get("Access-Control-Allow-Methods"), "POST") {
+		t.Fatalf("预检没放行 POST：%q", preResp.Header.Get("Access-Control-Allow-Methods"))
+	}
+	if !strings.Contains(preResp.Header.Get("Access-Control-Allow-Headers"), "Authorization") {
+		t.Fatalf("预检没放行 Authorization：%q", preResp.Header.Get("Access-Control-Allow-Headers"))
+	}
+
+	// ③ 不在名单里的来源 ⇒ 不发 CORS 头（浏览器会自己拦，服务端不应假装放行）
+	elsewhere, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/assets", nil)
+	elsewhere.Header.Set("Authorization", "Bearer "+token)
+	elsewhere.Header.Set("Origin", "https://evil.example.com")
+	otherResp, err := http.DefaultClient.Do(elsewhere)
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	otherResp.Body.Close()
+	if got := otherResp.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("不该放行的来源却拿到了 Allow-Origin: %q", got)
 	}
 }

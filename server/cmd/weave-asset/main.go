@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"gitee.com/juzee_admin/weave-asset/server/auth"
@@ -39,6 +40,11 @@ type config struct {
 	PublicPrefix string
 	MaxBytes     int64
 	Derivatives  string
+	// CORSOrigins 是允许跨域的前端来源（拓扑 A：浏览器直连服务）。
+	//
+	// ⚠️ 不配就**不发任何 CORS 头** ⇒ 浏览器直连会被同源策略挡死。
+	// 拓扑 B（宿主代理，服务端到服务端）同源，不需要它。
+	CORSOrigins []string
 }
 
 func main() {
@@ -80,7 +86,24 @@ func loadConfig() (config, error) {
 		}
 		cfg.MaxBytes = n
 	}
+	// 逗号分隔的来源列表，例如 `https://cms.example.com,http://localhost:5173`。
+	cfg.CORSOrigins = splitList(os.Getenv("WEAVE_ASSET_CORS_ORIGINS"))
 	return cfg, nil
+}
+
+// splitList 把逗号分隔的列表切干净（去空白、丢空项）。
+func splitList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func env(key, fallback string) string {
@@ -117,6 +140,8 @@ func serve() error {
 	}
 	handler := httpapi.New(svc, svc.Driver(), auth.NewVerifier(cfg.Secret), httpapi.Options{
 		PublicPrefix: cfg.PublicPrefix,
+		// ⚠️ 拓扑 A（浏览器直连）必需：不配来源 ⇒ 不发 CORS 头 ⇒ 前端被同源策略挡死。
+		CORSOrigins: cfg.CORSOrigins,
 	})
 	slog.Info("资产服务已启动", "listen", cfg.Listen, "media_root", cfg.MediaRoot, "derivatives", cfg.Derivatives)
 
