@@ -12,6 +12,7 @@
 
 | 你要做的事 | 先读 |
 | --- | --- |
+| **新接手、不知道这库要解决什么问题** | `docs/requirements.md`（需求分析：目标 / 范围 / 验收 / 决策 / 未决项） |
 | 写任何语言的实现 | `spec/rules.md`（校验与存储口径，R1–R12） |
 | 写 HTTP 层 | `spec/openapi.yaml` ＋ `spec/errors.md` |
 | 写前端面板 | `spec/openapi.yaml` ＋ `spec/errors.md`（面板只依赖这两份） |
