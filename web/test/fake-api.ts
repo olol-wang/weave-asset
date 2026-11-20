@@ -3,6 +3,8 @@
  *
  * 它是验收 A4（「换一个假后端也能工作」）的载体：
  * 面板的测试**全程只打这个假 fetch** ⇒ 说明它只依赖 HTTP 契约。
+ *
+ * 覆盖的端点：`GET /assets`（kind / q / prefix / limit / cursor）＋ `POST /assets`（multipart）。
  */
 import type { FetchLike } from '../src/index.ts'
 import type { Asset, AssetList } from '../src/types.ts'
@@ -32,16 +34,22 @@ export interface RecordedCall {
   url: string
   method: string
   headers: Record<string, string>
+  /** 上传请求的原始 body（`FormData`）。 */
+  body?: unknown
 }
 
 /** 假后端的配置。 */
 export interface FakeBackendOptions {
-  /** 资产池（列表从这里按 kind 过滤后返回）。 */
+  /** 资产池（列表从这里按筛选条件过滤后返回）。 */
   assets?: Asset[]
   /** 固定返回的错误（模拟非 2xx）。 */
   failWith?: { status: number; code: string; message?: string; detail?: Record<string, unknown> }
   /** 每页条数（模拟服务端分页）。 */
   pageSize?: number
+  /** 上传成功后要返回的资产（不传就默认造一条）。 */
+  uploaded?: Asset
+  /** 上传接口要返回的错误（模拟 413 / 415 / 422）。 */
+  uploadFailWith?: { status: number; code: string; message?: string; detail?: Record<string, unknown> }
 }
 
 /** 假后端：返回一个可注入的 `fetch` ＋ 调用记录。 */
@@ -49,7 +57,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
   fetch: FetchLike
   calls: RecordedCall[]
 } {
-  const assets = options.assets ?? [makeAsset()]
+  const assets = [...(options.assets ?? [makeAsset()])]
   const calls: RecordedCall[] = []
   const pageSize = options.pageSize ?? 50
 
@@ -59,19 +67,43 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
     for (const [key, value] of Object.entries((init?.headers ?? {}) as Record<string, string>)) {
       headers[key.toLowerCase()] = value
     }
-    calls.push({ url: input, method, headers })
-
-    if (options.failWith) {
-      const { status, code, message, detail } = options.failWith
-      return jsonResponse(status, { code, message: message ?? code, detail })
-    }
+    calls.push({ url: input, method, headers, body: init?.body })
 
     const url = new URL(input, 'http://fake.local')
-    if (url.pathname.endsWith('/assets')) {
+
+    // ── 上传（POST /assets）─────────────────────────────
+    if (method === 'POST' && url.pathname.endsWith('/assets')) {
+      if (options.uploadFailWith) {
+        const { status, code, message, detail } = options.uploadFailWith
+        return jsonResponse(status, { code, message: message ?? code, detail })
+      }
+      const created = options.uploaded ?? makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2V4UP', filename: 'uploaded.png' })
+      assets.unshift(created)
+      return jsonResponse(201, created)
+    }
+
+    // ── 列表（GET /assets）──────────────────────────────
+    if (method === 'GET' && url.pathname.endsWith('/assets')) {
+      if (options.failWith) {
+        const { status, code, message, detail } = options.failWith
+        return jsonResponse(status, { code, message: message ?? code, detail })
+      }
       const kind = url.searchParams.get('kind')
+      const q = url.searchParams.get('q')?.toLowerCase()
+      const prefix = url.searchParams.get('prefix')
       const cursor = url.searchParams.get('cursor')
       const limit = Number(url.searchParams.get('limit') ?? pageSize)
-      const filtered = kind ? assets.filter((a) => a.kind === kind) : assets
+
+      let filtered = kind ? assets.filter((a) => a.kind === kind) : [...assets]
+      // 契约 R11：扫 filename ＋ alt 两列，大小写不敏感（假后端照抄这条口径）。
+      if (q) {
+        filtered = filtered.filter(
+          (a) => a.filename.toLowerCase().includes(q) || (a.alt ?? '').toLowerCase().includes(q),
+        )
+      }
+      // 目录前缀：面板传的是存储目录（如 `2026/11`），资产 url 里含它。
+      if (prefix) filtered = filtered.filter((a) => a.url.includes(`/${prefix}/`))
+
       const start = cursor ? Number(cursor) : 0
       const page = filtered.slice(start, start + limit)
       const next = start + limit < filtered.length ? String(start + limit) : null
@@ -79,8 +111,9 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
       return jsonResponse(200, body)
     }
 
+    // ── 详情（GET /assets/{id}）──────────────────────────
     const idMatch = /\/assets\/([^/?]+)$/.exec(url.pathname)
-    if (idMatch) {
+    if (method === 'GET' && idMatch) {
       const id = decodeURIComponent(idMatch[1] ?? '')
       const found = assets.find((a) => a.id === id)
       if (!found) return jsonResponse(404, { code: 'not_found', message: '资产不存在' })

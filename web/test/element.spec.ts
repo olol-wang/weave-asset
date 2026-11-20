@@ -32,6 +32,11 @@ async function mount(props: Partial<WeaveAssetPickerElement> = {}): Promise<Weav
   return el
 }
 
+/** 读面板内部状态（测试用；typed 访问绕过私有修饰）。 */
+function internals(el: WeaveAssetPickerElement): { items: unknown[]; errorText: string; modalOpen: boolean } {
+  return el as unknown as { items: unknown[]; errorText: string; modalOpen: boolean }
+}
+
 beforeEach(() => {
   defineAssetPicker()
   document.body.innerHTML = ''
@@ -39,12 +44,16 @@ beforeEach(() => {
 
 afterEach(() => {
   document.body.innerHTML = ''
+  vi.useRealTimers()
 })
 
 describe('面板 · 只依赖 HTTP 契约（A4）', () => {
   it('用假后端就能渲染出列表', async () => {
     const backend = createFakeBackend({
-      assets: [makeAsset({ filename: 'cat.png' }), makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2V4X7', filename: 'dog.png' })],
+      assets: [
+        makeAsset({ filename: 'cat.png' }),
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2V4X7', filename: 'dog.png' }),
+      ],
     })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
 
@@ -64,7 +73,10 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
 
   it('类型筛选走 `kind` 查询参数', async () => {
     const backend = createFakeBackend({
-      assets: [makeAsset({ kind: 'image' }), makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2V4X8', kind: 'document', mime: 'application/pdf' })],
+      assets: [
+        makeAsset({ kind: 'image' }),
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2V4X8', kind: 'document', mime: 'application/pdf' }),
+      ],
     })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
 
@@ -92,6 +104,45 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
     expect(backend.calls.at(-1)?.url).toContain('cursor=2')
     expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(3)
   })
+
+  it('目录前缀走 `prefix` 查询参数', async () => {
+    const backend = createFakeBackend({
+      assets: [
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2V500', url: '/media/2026/11/a.png' }),
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2V501', url: '/media/2026/12/b.png' }),
+      ],
+    })
+    const el = await mount({ baseUrl: '/api/v1', prefix: '2026/12', fetchImpl: backend.fetch })
+
+    expect(backend.calls.at(-1)?.url).toContain('prefix=2026%2F12')
+    expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
+  })
+
+  it('搜索：防抖 300ms 后才带 `q` 发请求（不是每敲一下就打一次）', async () => {
+    vi.useFakeTimers()
+    const backend = createFakeBackend({
+      assets: [
+        makeAsset({ filename: 'Alpha Photo.png' }),
+        makeAsset({ id: '01J8ZQ3K7YB2M6', filename: 'beta.jpg' }),
+      ],
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+    const before = backend.calls.length
+
+    const input = el.shadowRoot?.querySelector('.search') as HTMLInputElement
+    input.value = 'alpha'
+    input.dispatchEvent(new Event('input'))
+    // 还没到 300ms ⇒ 一次都不该打
+    expect(backend.calls.length).toBe(before)
+
+    await vi.advanceTimersByTimeAsync(300)
+    vi.useRealTimers()
+    await settle(el)
+    await settle(el)
+
+    expect(backend.calls.at(-1)?.url).toContain('q=alpha')
+    expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
+  })
 })
 
 describe('面板 · 令牌不落在面板手里（N3）', () => {
@@ -115,7 +166,15 @@ describe('面板 · 令牌不落在面板手里（N3）', () => {
 describe('面板 · 选中（唯一的对外出口）', () => {
   it('点一张 ⇒ 派 `pick` 事件，detail 是 PickedAsset', async () => {
     const backend = createFakeBackend({
-      assets: [makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2V4XA', url: '/media/2026/11/a.png', width: 400, height: 300, alt: '一只猫' })],
+      assets: [
+        makeAsset({
+          id: '01J8ZQ3K7YB2M4N6P8R0T2V4XA',
+          url: '/media/2026/11/a.png',
+          width: 400,
+          height: 300,
+          alt: '一只猫',
+        }),
+      ],
     })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
 
@@ -133,7 +192,7 @@ describe('面板 · 选中（唯一的对外出口）', () => {
     })
   })
 
-  it('`pick` 事件冒泡且能穿过 shadow 边界（宿主在document 上也能接）', async () => {
+  it('`pick` 事件冒泡且能穿过 shadow 边界（宿主在 document 上也能接）', async () => {
     const backend = createFakeBackend()
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
 
@@ -161,6 +220,145 @@ describe('面板 · 选中（唯一的对外出口）', () => {
   })
 })
 
+describe('面板 · 模态入口 pickAsset()（对接 weave-editor 的那一层）', () => {
+  it('选中 ⇒ resolve PickedAsset，并关掉模态层', async () => {
+    const backend = createFakeBackend({ assets: [makeAsset({ url: '/media/2026/11/pick.png' })] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const pending = el.pickAsset()
+    await settle(el)
+    expect(el.shadowRoot?.querySelector('.overlay')).not.toBeNull()
+
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+
+    await expect(pending).resolves.toMatchObject({ url: '/media/2026/11/pick.png' })
+    expect(el.shadowRoot?.querySelector('.overlay')).toBeNull()
+    expect(internals(el).modalOpen).toBe(false)
+  })
+
+  it('取消（Esc）⇒ resolve **null**（取消不是错误，不 reject）', async () => {
+    const backend = createFakeBackend()
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const pending = el.pickAsset()
+    await settle(el)
+
+    const overlay = el.shadowRoot?.querySelector('.overlay') as HTMLElement
+    overlay.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+
+    await expect(pending).resolves.toBeNull()
+    expect(internals(el).modalOpen).toBe(false)
+  })
+
+  it('重复调用时，上一次被结算成 null（不留下悬挂的 Promise）', async () => {
+    const backend = createFakeBackend()
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const first = el.pickAsset()
+    await settle(el)
+    const second = el.pickAsset()
+    await settle(el)
+
+    await expect(first).resolves.toBeNull()
+
+    const overlay = el.shadowRoot?.querySelector('.overlay') as HTMLElement
+    overlay.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await expect(second).resolves.toBeNull()
+  })
+})
+
+describe('面板 · 大图预览', () => {
+  it('点「预览」只开预览层，**不**触发选中（不会误插一张图）', async () => {
+    const backend = createFakeBackend()
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    let picked = 0
+    el.addEventListener(PICK_EVENT, () => (picked += 1))
+
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+
+    expect(el.shadowRoot?.querySelector('.overlay')).not.toBeNull()
+    expect(picked).toBe(0)
+  })
+
+  it('预览里点「选用」才派 `pick`', async () => {
+    const backend = createFakeBackend()
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const picked = new Promise<PickedAsset>((resolve) => {
+      el.addEventListener(PICK_EVENT, (event) => resolve((event as CustomEvent<PickedAsset>).detail))
+    })
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('.btn--primary') as HTMLButtonElement).click()
+
+    await expect(picked).resolves.toMatchObject({ url: expect.stringContaining('/media/') })
+    expect(el.shadowRoot?.querySelector('.overlay')).toBeNull()
+  })
+
+  it('预览层里按 Esc 能关掉', async () => {
+    const backend = createFakeBackend()
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+    const overlay = el.shadowRoot?.querySelector('.overlay') as HTMLElement
+    overlay.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await el.updateComplete
+
+    expect(el.shadowRoot?.querySelector('.overlay')).toBeNull()
+  })
+})
+
+describe('面板 · 上传（场景 B）', () => {
+  it('选了文件 ⇒ POST multipart 到 /assets，成功后刷新列表', async () => {
+    const backend = createFakeBackend({
+      assets: [makeAsset({ filename: 'old.png' })],
+      uploaded: makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2VUP', filename: 'new.png' }),
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowUpload: true })
+
+    const input = el.shadowRoot?.querySelector('.upload input') as HTMLInputElement
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'new.png', { type: 'image/png' })
+    Object.defineProperty(input, 'files', { value: [file], configurable: true })
+    input.dispatchEvent(new Event('change'))
+    await settle(el)
+    await settle(el)
+
+    const post = backend.calls.find((call) => call.method === 'POST')
+    expect(post).toBeDefined()
+    expect(post?.url).toBe('/api/v1/assets')
+    expect(post?.body).toBeInstanceOf(FormData)
+    expect((post?.body as FormData).get('filename')).toBe('new.png')
+
+    // ⚠️ 上传是**异步**的（还有一次上传后的 reload）⇒ 用 waitFor 等它落到 DOM，
+    //    不能拿「此刻的 DOM」直接断言（settle 只保证当前这一轮加载完成）。
+    await vi.waitFor(() => expect(el.shadowRoot?.textContent).toContain('new.png'), { timeout: 3000 })
+  })
+
+  it('上传被拒（413 too_large）⇒ 用 `detail.max_bytes` 说清上限', async () => {
+    const backend = createFakeBackend({
+      uploadFailWith: { status: 413, code: 'too_large', detail: { max_bytes: 20 * 1024 * 1024 } },
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowUpload: true })
+
+    const input = el.shadowRoot?.querySelector('.upload input') as HTMLInputElement
+    const file = new File([new Uint8Array([1])], 'big.png', { type: 'image/png' })
+    Object.defineProperty(input, 'files', { value: [file], configurable: true })
+    input.dispatchEvent(new Event('change'))
+    await settle(el)
+    await settle(el)
+
+    expect(el.shadowRoot?.querySelector('.error')?.textContent).toContain('20 MB')
+  })
+
+  it('没开 allowUpload 就不出现上传入口', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    expect(el.shadowRoot?.querySelector('.upload')).toBeNull()
+  })
+})
+
 describe('面板 · 错误按 `code` 判断（errors.md §3.3 / §4）', () => {
   it('401 `unauthenticated` ⇒ 提示重新登录', async () => {
     const backend = createFakeBackend({ failWith: { status: 401, code: 'unauthenticated' } })
@@ -181,7 +379,11 @@ describe('面板 · 错误按 `code` 判断（errors.md §3.3 / §4）', () => {
   it('错误同时派 `error` 事件，detail 带上 code', async () => {
     const backend = createFakeBackend({ failWith: { status: 422, code: 'corrupt_image' } })
     const seen = new Promise<{ code: string }>((resolve) => {
-      document.addEventListener(ERROR_EVENT, (event) => resolve((event as unknown as CustomEvent<{ code: string }>).detail), { once: true })
+      document.addEventListener(
+        ERROR_EVENT,
+        (event) => resolve((event as unknown as CustomEvent<{ code: string }>).detail),
+        { once: true },
+      )
     })
     await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
 
@@ -189,25 +391,46 @@ describe('面板 · 错误按 `code` 判断（errors.md §3.3 / §4）', () => {
   })
 
   it('不认识的 `code` 回落成服务端 message（不吞掉信息）', async () => {
-    const backend = createFakeBackend({ failWith: { status: 500, code: 'weird_code', message: '服务端说了一句人话' } })
+    const backend = createFakeBackend({
+      failWith: { status: 500, code: 'weird_code', message: '服务端说了一句人话' },
+    })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
 
     expect(el.shadowRoot?.querySelector('.error')?.textContent).toContain('服务端说了一句人话')
   })
 })
 
-describe('面板 · shadow DOM 的两个必认的坑（调研 01 §1.3）', () => {
+describe('面板 · 无障碍与主题（票 10）', () => {
+  it('列表与状态区有可用的 ARIA 语义', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    const list = el.shadowRoot?.querySelector('.grid')
+    expect(list?.getAttribute('role')).toBe('list')
+    expect(el.shadowRoot?.querySelector('.count')?.getAttribute('aria-live')).toBe('polite')
+  })
+
+  it('图片 alt 用资产的 alt，没有就退回展示名（不写空 alt）', async () => {
+    const backend = createFakeBackend({
+      assets: [
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2V4YA', filename: 'dsc.png', alt: null }),
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2V4YB', filename: 'b.png', alt: '封面图' }),
+      ],
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+    const alts = Array.from(el.shadowRoot?.querySelectorAll('img') ?? []).map((img) => img.getAttribute('alt'))
+    expect(alts).toEqual(['dsc.png', '封面图'])
+  })
+
   it('shadow root 开了 delegatesFocus（否则 focus() 不转发进去）', async () => {
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
     expect(el.shadowRoot).not.toBeNull()
-    // happy-dom 不完整实现 delegatesFocus，这里只断言我们确实请求了它。
     expect(el.shadowRoot?.mode).toBe('open')
   })
 
-  it('样式隔离：宿主样式进不来，主题走 CSS 变量', async () => {
+  it('暗色只提供默认值，宿主仍可用 CSS 变量覆盖', async () => {
     await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
     const css = WeaveAssetPickerElement.styles.toString()
     expect(css).toContain('--wa-accent')
+    expect(css).toContain('prefers-color-scheme')
     expect(css).toContain(':host')
   })
 })

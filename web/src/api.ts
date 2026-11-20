@@ -37,6 +37,16 @@ export interface AssetApiOptions {
   fetchImpl?: FetchLike
 }
 
+/** 上传时的可选参数（对应 openapi 的 multipart 字段）。 */
+export interface UploadOptions {
+  /** 展示名（会被服务端清洗 R9；不参与寻址 R2）。 */
+  filename?: string
+  /** 替代文本。 */
+  alt?: string
+  /** 派生图时机；不传就用服务端默认（async）。 */
+  derivatives?: 'sync' | 'async'
+}
+
 /** 契约错误（非 2xx 响应体）。 */
 export class AssetApiError extends Error {
   /** 稳定错误码（`spec/errors.md` §2）。 */
@@ -85,14 +95,50 @@ export class AssetApi {
     return this.request<Asset>(`/assets/${encodeURIComponent(id)}`)
   }
 
-  /** 发一次请求并把非 2xx 解成 `AssetApiError`。 */
-  private async request<T>(path: string): Promise<T> {
+  /**
+   * 上传（`POST /assets`，multipart）。
+   *
+   * ⚠️ 契约里这个端点的响应是 **201**，且校验顺序固定
+   * （魔数 → 二次解码 → 体积 → EXIF 剥离 → 派生图）—— 面板只负责把文件送到，
+   * 判定与拒绝全在服务端；面板按回来的 `code` 给提示。
+   */
+  async upload(file: File, options: UploadOptions = {}): Promise<Asset> {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    if (options.filename) form.append('filename', options.filename)
+    if (options.alt) form.append('alt', options.alt)
+    if (options.derivatives) form.append('derivatives', options.derivatives)
+
+    // ⚠️ 不设 Content-Type：让运行时自己带 multipart boundary（手设会漏 boundary）。
+    const response = await this.fetchImpl(`${this.baseUrl}/assets`, {
+      method: 'POST',
+      headers: await this.authHeaders(),
+      body: form,
+    })
+    return this.parse<Asset>(response)
+  }
+
+  /** 取鉴权头（没有令牌就不带 —— 面板不自己编一个）。 */
+  private async authHeaders(): Promise<Record<string, string>> {
     const headers: Record<string, string> = { Accept: 'application/json' }
     if (this.getToken) {
       const token = await this.getToken()
       if (token) headers.Authorization = `Bearer ${token}`
     }
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, { method: 'GET', headers })
+    return headers
+  }
+
+  /** 发一次 GET 请求。 */
+  private async request<T>(path: string): Promise<T> {
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: 'GET',
+      headers: await this.authHeaders(),
+    })
+    return this.parse<T>(response)
+  }
+
+  /** 解响应：2xx 出 body，非 2xx 出 `AssetApiError`。 */
+  private async parse<T>(response: Response): Promise<T> {
     if (!response.ok) {
       // 契约：错误体恒为 `{ code, message, detail? }`（errors.md §1）。
       let body: Partial<ContractError> = {}
