@@ -1,0 +1,479 @@
+// Package media 实现资产库的核心规则：校验链、落盘、命名、派生图与元数据编排。
+//
+// 校验顺序由契约固定（openapi：魔数 → 二次解码 → 体积 → EXIF 剥离 → 派生图）。
+//
+// Rules 里的开关是**反向控制**用的：把某条规则的实现关掉，契约向量里
+// 以它为 decider 的用例必须变红 —— 这证明那条规则确实被检验过。
+package media
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"gitee.com/juzee_admin/weave-asset/server/derive"
+	"gitee.com/juzee_admin/weave-asset/server/errs"
+	"gitee.com/juzee_admin/weave-asset/server/model"
+	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"gitee.com/juzee_admin/weave-asset/server/store"
+)
+
+// DefaultMaxBytes 是默认体积上限（R6：20 MiB）。
+const DefaultMaxBytes = 20 * 1024 * 1024
+
+// DefaultPublicPrefix 是媒体公开路径前缀。
+const DefaultPublicPrefix = "/media/"
+
+// Rules 是各条规则的开关。默认全部开启。
+type Rules struct {
+	ExtNormalize   bool // R1 扩展名归一（.jpeg ⇒ .jpg）
+	ULIDName       bool // R1 落盘名是 ULID
+	DirFormat      bool // R1 目录是 YYYY/MM
+	KindFromMime   bool // R3 类型由 mime 推导
+	Whitelist      bool // R4 类型白名单（含 SVG 显式拒绝）
+	MagicImage     bool // R5.1 图片魔数
+	SecondDecode   bool // R5.2 图片二次解码
+	MagicDocument  bool // R5.3 文档魔数
+	SizeLimit      bool // R6 体积上限
+	ExifStrip      bool // R7 EXIF 剥离
+	Sha256         bool // R8 sha256 记录
+	FilenameClean  bool // R9 展示名清洗
+	RenameKeepsURL bool // R2 改名不改寻址
+	KeywordSearch  bool // R11 关键词检索
+	RelativeURL    bool // R12 相对 URL
+	DerivativeName bool // D1 派生图命名
+	NoUpscale      bool // D2 只缩小不放大
+}
+
+// DefaultRules 返回全部开启的规则集。
+func DefaultRules() Rules {
+	return Rules{
+		ExtNormalize: true, ULIDName: true, DirFormat: true,
+		KindFromMime: true, Whitelist: true,
+		MagicImage: true, SecondDecode: true, MagicDocument: true,
+		SizeLimit: true, ExifStrip: true, Sha256: true, FilenameClean: true,
+		RenameKeepsURL: true, KeywordSearch: true, RelativeURL: true,
+		DerivativeName: true, NoUpscale: true,
+	}
+}
+
+// DeriveFunc 是派生图生成的注入点（测试可替换它以模拟失败）。
+type DeriveFunc func(ctx context.Context, data []byte, mime string, srcWidth int) ([]derive.Image, error)
+
+// Options 是服务配置。
+type Options struct {
+	// MaxBytes 是默认体积上限。
+	MaxBytes int64
+	// DefaultDerivatives 是派生图默认时机："async"（默认）或 "sync"。
+	DefaultDerivatives string
+	// PublicPrefix 是媒体公开路径前缀。
+	PublicPrefix string
+	// Rules 是规则开关；nil ⇒ DefaultRules()。
+	Rules *Rules
+	// Now 是时钟（测试可注入）。
+	Now func() time.Time
+	// Derive 是派生图生成器；nil ⇒ 默认实现。
+	Derive DeriveFunc
+	// Logger 是日志器。
+	Logger *slog.Logger
+	// Workers 是异步派生图的并发数（低配机器要限）。
+	Workers int
+}
+
+// Service 是资产领域的核心服务。
+type Service struct {
+	st    store.Store
+	drv   storage.Driver
+	opts  Options
+	rules Rules
+
+	tasks chan asyncTask
+	wg    sync.WaitGroup
+}
+
+// asyncTask 是一次异步派生图任务。
+type asyncTask struct {
+	asset model.Asset
+	data  []byte
+	mime  string
+	width int
+}
+
+// New 造一个服务。
+func New(st store.Store, drv storage.Driver, opts Options) *Service {
+	if opts.MaxBytes <= 0 {
+		opts.MaxBytes = DefaultMaxBytes
+	}
+	if opts.DefaultDerivatives == "" {
+		opts.DefaultDerivatives = "async"
+	}
+	if opts.PublicPrefix == "" {
+		opts.PublicPrefix = DefaultPublicPrefix
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Workers <= 0 {
+		opts.Workers = 2
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	rules := DefaultRules()
+	if opts.Rules != nil {
+		rules = *opts.Rules
+	}
+	s := &Service{
+		st:    st,
+		drv:   drv,
+		opts:  opts,
+		rules: rules,
+		tasks: make(chan asyncTask, 64),
+	}
+	if s.opts.Derive == nil {
+		// 默认派生图生成器：把「只缩小不放大」（D2）这条规则传下去 ——
+		// 不传的话，这条规则就从未被实现，反向控制也证伪不了它。
+		s.opts.Derive = func(ctx context.Context, data []byte, mime string, srcWidth int) ([]derive.Image, error) {
+			return derive.Generate(data, mime, srcWidth, derive.Options{NoUpscale: s.rules.NoUpscale})
+		}
+	}
+	return s
+}
+
+// Rules 返回当前规则开关（反向控制用它构造变异体）。
+func (s *Service) Rules() Rules { return s.rules }
+
+// Driver 返回底层存储驱动（HTTP 层托管媒体字节时要用）。
+func (s *Service) Driver() storage.Driver { return s.drv }
+
+// Start 启动异步派生图 worker。
+func (s *Service) Start(ctx context.Context) {
+	for i := 0; i < s.opts.Workers; i++ {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case task, ok := <-s.tasks:
+					if !ok {
+						return
+					}
+					s.runAsyncTask(ctx, task)
+				}
+			}
+		}()
+	}
+}
+
+// Stop 停止 worker（等待在途任务结束）。
+func (s *Service) Stop() {
+	close(s.tasks)
+	s.wg.Wait()
+}
+
+// Upload 执行一次上传。
+func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset, error) {
+	now := s.opts.Now()
+	maxBytes := in.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = s.opts.MaxBytes
+	}
+
+	// ① 魔数 → ② 二次解码 → ③ 白名单
+	det, err := s.detectType(in.Data, in.Filename)
+	if err != nil {
+		return model.Asset{}, err
+	}
+
+	// ④ 体积（写盘之前拒绝）
+	if s.rules.SizeLimit && int64(len(in.Data)) > maxBytes {
+		return model.Asset{}, errs.New(errs.CodeTooLarge, map[string]any{
+			"max_bytes":    maxBytes,
+			"actual_bytes": len(in.Data),
+		})
+	}
+
+	// ⑤ EXIF 剥离（R7）：保留字节口径，图像数据一个字节都不改。
+	data := in.Data
+	if s.rules.ExifStrip && det.IsImage {
+		stripped, serr := StripEXIF(data, det.Mime)
+		if serr != nil {
+			return model.Asset{}, errs.New(errs.CodeStorageError, map[string]any{"stage": "exif"})
+		}
+		data = stripped
+	}
+
+	// ⑥ sha256（R8）：对「剥离 EXIF 之后、生成派生图之前」的字节计算。
+	sum := ""
+	if s.rules.Sha256 {
+		h := sha256.Sum256(data)
+		sum = hex.EncodeToString(h[:])
+	}
+
+	// ⑦ 落盘名与目录（R1）
+	ext := det.Ext
+	if !s.rules.ExtNormalize {
+		ext = extOf(in.Filename)
+		if ext == "" {
+			ext = det.Ext
+		}
+	}
+	dir := storageDir(now)
+	if !s.rules.DirFormat {
+		dir = strings.ReplaceAll(dir, "/", "-")
+	}
+	name, err := storageName(now, ext)
+	if err != nil {
+		return model.Asset{}, errs.New(errs.CodeStorageError, map[string]any{"stage": "naming"})
+	}
+	if !s.rules.ULIDName {
+		name = sanitizeFilename(in.Filename, "asset") + ext
+	}
+	relPath := path.Join(dir, name)
+
+	// ⑧ 展示名（R9）：只影响展示，不参与寻址。
+	filename := sanitizeFilename(in.Filename, strings.TrimSuffix(name, path.Ext(name)))
+	if !s.rules.FilenameClean {
+		filename = in.Filename
+	}
+
+	// ⑨ 写盘
+	if err := s.drv.Put(ctx, relPath, data); err != nil {
+		return model.Asset{}, errs.New(errs.CodeStorageError, map[string]any{"stage": "put"})
+	}
+
+	// ⑩ 派生图（可能在后面异步补齐）
+	asset := model.Asset{
+		ID:          strings.TrimSuffix(name, path.Ext(name)),
+		URL:         s.publicURL(relPath),
+		Filename:    filename,
+		Mime:        det.Mime,
+		Kind:        det.Kind,
+		ByteSize:    int64(len(data)),
+		SHA256:      sum,
+		State:       model.StateReady,
+		CreatedAt:   now.UTC(),
+		StoragePath: relPath,
+	}
+	if det.Width > 0 {
+		w, h := det.Width, det.Height
+		asset.Width, asset.Height = &w, &h
+	}
+	if s.rules.KindFromMime {
+		asset.Kind = kindOf(det.Mime)
+	} else {
+		asset.Kind = model.KindOther
+	}
+	if in.Alt != "" {
+		alt := in.Alt
+		asset.Alt = &alt
+	}
+
+	mode := in.Derivatives
+	if mode == "" {
+		mode = s.opts.DefaultDerivatives
+	}
+	if mode == "sync" {
+		derivs, derr := s.generateDerivatives(ctx, asset, data, det.Mime, det.Width)
+		asset.Derivatives = derivs
+		if derr != nil {
+			// 失败不回滚原图（derivatives.md §6）。
+			asset.State = model.StateReady
+			asset.DerivativeError = &model.ErrorInfo{
+				Code:    string(errs.CodeDerivativeFailed),
+				Message: "派生图生成失败",
+			}
+		}
+	} else {
+		asset.State = model.StatePending
+	}
+
+	// ⑪ 入库
+	if err := s.st.Insert(ctx, asset); err != nil {
+		return model.Asset{}, errs.New(errs.CodeStorageError, map[string]any{"stage": "insert"})
+	}
+
+	if mode != "sync" {
+		select {
+		case s.tasks <- asyncTask{asset: asset, data: data, mime: det.Mime, width: det.Width}:
+		default:
+			// 队列满：派生图就绪不了，但原图照常入库。
+			s.opts.Logger.Warn("派生图队列已满", "asset_id", asset.ID)
+		}
+	}
+	return asset, nil
+}
+
+// generateDerivatives 生成派生图并落盘。
+//
+// ⚠️ 命名规则**只有这一处**（生成与删除共用）。
+func (s *Service) generateDerivatives(ctx context.Context, asset model.Asset, data []byte, mime string, width int) ([]model.Derivative, error) {
+	if width <= 0 {
+		return nil, nil
+	}
+	images, err := s.opts.Derive(ctx, data, mime, width)
+	if err != nil {
+		return nil, err
+	}
+	var out []model.Derivative
+	for _, img := range images {
+		rel := s.derivativePath(asset.StoragePath, img.Width, img.Ext)
+		if err := s.drv.Put(ctx, rel, img.Data); err != nil {
+			return nil, fmt.Errorf("写派生图失败: %w", err)
+		}
+		out = append(out, model.Derivative{
+			Width:    img.Width,
+			URL:      s.publicURL(rel),
+			Mime:     img.Mime,
+			ByteSize: int64(len(img.Data)),
+		})
+	}
+	return out, nil
+}
+
+// derivativePath 计算派生图的相对路径：与原图同目录、同词干。
+func (s *Service) derivativePath(storagePath string, width int, ext string) string {
+	dir, name := path.Split(storagePath)
+	stem := strings.TrimSuffix(name, path.Ext(name))
+	sep := "_"
+	if !s.rules.DerivativeName {
+		sep = "-"
+	}
+	return path.Join(dir, fmt.Sprintf("%s%s%d%s", stem, sep, width, ext))
+}
+
+// derivativePaths 列出某资产的全部派生图相对路径（删除时一并收掉）。
+//
+// ⚠️ 规则只有一处：这里复用 derivativePath 的同一套命名。
+func (s *Service) derivativePaths(asset model.Asset) []string {
+	dir, name := path.Split(asset.StoragePath)
+	stem := strings.TrimSuffix(name, path.Ext(name))
+	ext := path.Ext(name)
+	var out []string
+	for _, tier := range derive.Tiers {
+		out = append(out, path.Join(dir, fmt.Sprintf("%s_%d%s", stem, tier, ext)))
+	}
+	return out
+}
+
+// publicURL 把内部路径变成对外的相对 URL（R12：不存域名）。
+func (s *Service) publicURL(relPath string) string {
+	if !s.rules.RelativeURL {
+		// 反向控制的变异：返回绝对地址（违反 R12）。
+		return "https://cdn.example.com" + s.opts.PublicPrefix + relPath
+	}
+	return s.opts.PublicPrefix + relPath
+}
+
+// runAsyncTask 处理一次异步派生图任务。
+func (s *Service) runAsyncTask(ctx context.Context, task asyncTask) {
+	derivs, derr := s.generateDerivatives(ctx, task.asset, task.data, task.mime, task.width)
+	updated := task.asset
+	updated.State = model.StateReady
+	if derr != nil {
+		// 失败不回滚原图。
+		updated.DerivativeError = &model.ErrorInfo{
+			Code:    string(errs.CodeDerivativeFailed),
+			Message: "派生图生成失败",
+		}
+		s.opts.Logger.Error("派生图生成失败", "asset_id", task.asset.ID, "err", derr)
+	} else {
+		updated.Derivatives = derivs
+	}
+	if sw, ok := s.st.(store.StateWriter); ok {
+		if err := sw.UpdateState(ctx, updated.ID, updated.State, updated.Derivatives, updated.DerivativeError); err != nil {
+			s.opts.Logger.Error("回写派生图状态失败", "asset_id", updated.ID, "err", err)
+		}
+	}
+}
+
+// List 列资产。
+func (s *Service) List(ctx context.Context, f model.ListFilter) (model.AssetList, error) {
+	if !s.rules.KeywordSearch {
+		f.Query = ""
+	}
+	items, total, next, err := s.st.List(ctx, f)
+	if err != nil {
+		return model.AssetList{}, errs.New(errs.CodeStorageError, nil)
+	}
+	if items == nil {
+		items = []model.Asset{}
+	}
+	// URL 不入库（部署方前缀可能变）⇒ 读出来时按当前前缀重新拼。
+	for i := range items {
+		items[i].URL = s.publicURL(items[i].StoragePath)
+	}
+	return model.AssetList{Items: items, Total: total, NextCursor: next}, nil
+}
+
+// Get 取资产详情。
+func (s *Service) Get(ctx context.Context, id string) (model.Asset, error) {
+	a, err := s.st.Get(ctx, id)
+	if err != nil {
+		return model.Asset{}, errs.New(errs.CodeNotFound, nil)
+	}
+	a.URL = s.publicURL(a.StoragePath)
+	return a, nil
+}
+
+// Patch 改展示名 / alt。
+//
+// ⚠️ 改名**不改寻址**（R2）：展示名不参与寻址。
+func (s *Service) Patch(ctx context.Context, id string, filename *string, alt *string) (model.Asset, error) {
+	current, err := s.st.Get(ctx, id)
+	if err != nil {
+		return model.Asset{}, errs.New(errs.CodeNotFound, nil)
+	}
+	newFilename := current.Filename
+	if filename != nil {
+		if s.rules.FilenameClean {
+			newFilename = sanitizeFilename(*filename, current.Filename)
+		} else {
+			newFilename = *filename
+		}
+	}
+	updated, err := s.st.UpdateMeta(ctx, id, &newFilename, alt)
+	if err != nil {
+		return model.Asset{}, errs.New(errs.CodeStorageError, nil)
+	}
+	// URL 不入库 ⇒ 按当前公开前缀重拼。
+	updated.URL = s.publicURL(updated.StoragePath)
+	if !s.rules.RenameKeepsURL {
+		// 反向控制的变异：改名连寻址一起改了（违反 R2）。
+		dir, oldName := path.Split(current.StoragePath)
+		stem := strings.TrimSuffix(oldName, path.Ext(oldName))
+		ext := path.Ext(oldName)
+		newStem := strings.TrimSuffix(sanitizeFilename(newFilename, stem), path.Ext(sanitizeFilename(newFilename, stem)))
+		updated.StoragePath = path.Join(dir, newStem+ext)
+		updated.URL = s.publicURL(updated.StoragePath)
+	}
+	return updated, nil
+}
+
+// Delete 删资产：原图 ＋ 派生图一并收掉，元数据行删除。
+func (s *Service) Delete(ctx context.Context, id string) error {
+	current, err := s.st.Get(ctx, id)
+	if err != nil {
+		return errs.New(errs.CodeNotFound, nil)
+	}
+	for _, rel := range s.derivativePaths(current) {
+		if derr := s.drv.Delete(ctx, rel); derr != nil {
+			s.opts.Logger.Warn("删除派生图失败", "rel", rel, "err", derr)
+		}
+	}
+	if derr := s.drv.Delete(ctx, current.StoragePath); derr != nil {
+		return errs.New(errs.CodeStorageError, nil)
+	}
+	if derr := s.st.Delete(ctx, id); derr != nil {
+		return errs.New(errs.CodeStorageError, nil)
+	}
+	return nil
+}

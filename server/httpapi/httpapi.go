@@ -1,0 +1,889 @@
+// Package httpapi 是资产库（素材库）的 HTTP 层：把领域服务暴露成 REST API，并托管媒体字节。
+//
+// 契约要点（真相源见 spec/openapi.yaml、spec/errors.md、spec/auth.md）：
+//   - API 前缀 /api/v1；媒体公开前缀默认 /media/。
+//   - 所有非 2xx 响应都是 {"code","message","detail"} 形状，code 取自 errs 的稳定错误码（不自造）。
+//   - URL 一律相对路径（/media/YYYY/MM/<ULID>.<ext>），资产记录里不存域名。
+//   - 删除前查引用由宿主负责：本层不提供 /references，也不接受 force。
+//   - 除「按 URL 取媒体字节」外，所有端点都要 Bearer 令牌；写操作还要 asset:write。
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"mime/multipart"
+	"net/http"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"gitee.com/juzee_admin/weave-asset/server/auth"
+	"gitee.com/juzee_admin/weave-asset/server/errs"
+	"gitee.com/juzee_admin/weave-asset/server/media"
+	"gitee.com/juzee_admin/weave-asset/server/model"
+	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"gitee.com/juzee_admin/weave-asset/server/store"
+)
+
+const (
+	apiPrefix = "/api/v1"
+
+	// defaultPublicPrefix 是媒体公开路径前缀的默认值。
+	defaultPublicPrefix = "/media/"
+
+	// defaultLimit / maxLimit 是列表接口的分页边界。
+	defaultLimit = 50
+	maxLimit     = 200
+
+	// maxBodyBytes 是请求体硬上限（真正的大小限制由领域层按 MaxBytes 判定并返回 too_large）。
+	maxBodyBytes  = 64 << 20
+	maxPatchBytes = 64 << 10
+
+	// uploadURLTTL 是直传地址（可覆盖上传）的有效期。
+	uploadURLTTL = 15 * time.Minute
+
+	scopeRead  = "asset:read"
+	scopeWrite = "asset:write"
+)
+
+// Options 是 HTTP 层配置。
+type Options struct {
+	// PublicPrefix 媒体公开路径前缀，默认 "/media/"。
+	PublicPrefix string
+	// BaseURL 可选；非空时资产响应里附带 base_url 字段（绝对地址前缀）。
+	BaseURL string
+	// CORSOrigins 是允许跨域的前端来源（auth.md §4 拓扑 A：浏览器直连服务）。
+	// 空 ⇒ 不发任何 CORS 头（宿主代理拓扑下同源，不需要）。
+	CORSOrigins []string
+	// RequestLog 可选：写一行访问日志（不要记录令牌与绝对路径）。
+	RequestLog func(method, path string, status int)
+}
+
+// handler 是本包的路由与编解码实现。
+type handler struct {
+	svc      *media.Service
+	drv      storage.Driver
+	verifier *auth.Verifier
+
+	publicPrefix string
+	baseURL      string
+	corsOrigins  []string
+	requestLog   func(method, path string, status int)
+}
+
+// New 构造 HTTP handler。
+func New(svc *media.Service, drv storage.Driver, verifier *auth.Verifier, opts Options) http.Handler {
+	h := &handler{
+		svc:        svc,
+		drv:        drv,
+		verifier:   verifier,
+		baseURL:    opts.BaseURL,
+		corsOrigins: opts.CORSOrigins,
+		requestLog: opts.RequestLog,
+	}
+	h.publicPrefix = normalizePrefix(opts.PublicPrefix)
+
+	mux := http.NewServeMux()
+	// 资产 API
+	mux.HandleFunc("GET "+apiPrefix+"/assets", h.listAssets)
+	mux.HandleFunc("POST "+apiPrefix+"/assets", h.uploadAsset)
+	mux.HandleFunc("GET "+apiPrefix+"/assets/{id}", h.getAsset)
+	mux.HandleFunc("PATCH "+apiPrefix+"/assets/{id}", h.patchAsset)
+	mux.HandleFunc("DELETE "+apiPrefix+"/assets/{id}", h.deleteAsset)
+	mux.HandleFunc("POST "+apiPrefix+"/assets/{id}/upload-url", h.uploadURL)
+	// 方法兜底：避免 ServeMux 直接吐 405（那不是契约形状的响应体）。
+	mux.HandleFunc(apiPrefix+"/assets", h.methodNotAllowed)
+	mux.HandleFunc(apiPrefix+"/assets/{id}", h.methodNotAllowed)
+	mux.HandleFunc(apiPrefix+"/assets/{id}/upload-url", h.methodNotAllowed)
+
+	// 媒体公开托管（按 URL 取字节，不需要令牌）。
+	mediaPattern := h.publicPrefix + "{path...}"
+	mux.HandleFunc("GET "+mediaPattern, h.serveMedia)
+	if h.publicPrefix == "/" {
+		// 前缀就是根：它同时是兜底路由，不能再注册 "/"。
+		mux.HandleFunc(mediaPattern, h.notFound)
+	} else {
+		mux.HandleFunc(mediaPattern, h.methodNotAllowed)
+		mux.HandleFunc("/", h.notFound)
+	}
+
+	return h.cors(h.wrap(mux))
+}
+
+// cors 处理跨域：放行配置的来源，并应答预检请求。
+//
+// auth.md §4 拓扑 A（浏览器直连服务）要求服务能放行宿主自己的前端域名；
+// 拓扑 B（宿主代理）同源，不需要 —— 此时 CORSOrigins 为空，不发任何 CORS 头。
+func (h *handler) cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(h.corsOrigins) == 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		origin := r.Header.Get("Origin")
+		if origin != "" && h.originAllowed(origin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Max-Age", "600")
+		}
+		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+			if origin != "" && h.originAllowed(origin) {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// originAllowed 判断来源是否在放行名单里（支持 `*` 通配）。
+func (h *handler) originAllowed(origin string) bool {
+	for _, allowed := range h.corsOrigins {
+		if allowed == "*" || strings.EqualFold(allowed, origin) {
+			return true
+		}
+	}
+	return false
+}
+
+// wrap 是最外层：先做路径安全检查，再交给 mux，并记录访问日志。
+func (h *handler) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w}
+		if hasDotDot(r.URL.Path) {
+			// 含 ".." 的路径一律 404（不进 mux，避免被重定向到别处）。
+			h.writeError(rec, errs.New(errs.CodeNotFound, nil))
+		} else {
+			// ⚠️ **不要**在这里做 path.Clean：ServeMux 对子树根会补尾斜杠重定向
+			// （"/media" ⇒ "/media/"），先 Clean 掉尾斜杠就会和它对着干，
+			// 形成重定向死循环。路径规范化交给 mux 自己做。
+			next.ServeHTTP(rec, r)
+		}
+		if h.requestLog != nil {
+			h.requestLog(r.Method, r.URL.Path, rec.statusCode())
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
+// 端点：列表
+// ---------------------------------------------------------------------------
+
+func (h *handler) listAssets(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.authenticate(r, scopeRead)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+
+	q := r.URL.Query()
+	filter := model.ListFilter{
+		Kind:   strings.TrimSpace(q.Get("kind")),
+		Query:  q.Get("q"),
+		Prefix: q.Get("prefix"),
+		Cursor: q.Get("cursor"),
+		Limit:  defaultLimit,
+	}
+	switch filter.Kind {
+	case "":
+	case string(model.KindImage), string(model.KindDocument), string(model.KindOther):
+	default:
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "kind"}))
+		return
+	}
+	if raw := q.Get("limit"); raw != "" {
+		n, convErr := strconv.Atoi(raw)
+		if convErr != nil || n < 1 || n > maxLimit {
+			h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "limit", "min": 1, "max": maxLimit}))
+			return
+		}
+		filter.Limit = n
+	}
+
+	// 令牌里的 folder 是目录前缀限制；与请求里的 prefix 取交集。
+	folder := normalizeFolder(claims.Folder)
+	prefix, ok := combinePrefix(folder, filter.Prefix)
+	if !ok {
+		// 请求的目录与授权目录无交集 ⇒ 空结果（不是错误）。
+		h.writeJSON(w, http.StatusOK, assetListResponse{Items: []assetResponse{}, Total: 0})
+		return
+	}
+	filter.Prefix = prefix
+
+	list, err := h.svc.List(r.Context(), filter)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	items := make([]assetResponse, 0, len(list.Items))
+	for _, item := range list.Items {
+		// 防御性过滤：不在授权目录内的资产不可见。
+		if !h.visible(folder, item) {
+			continue
+		}
+		items = append(items, h.assetResponse(item))
+	}
+	h.writeJSON(w, http.StatusOK, assetListResponse{Items: items, Total: list.Total, NextCursor: list.NextCursor})
+}
+
+// ---------------------------------------------------------------------------
+// 端点：上传
+// ---------------------------------------------------------------------------
+
+func (h *handler) uploadAsset(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.authenticate(r, scopeWrite)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		if isTooLarge(err) {
+			h.writeError(w, errs.New(errs.CodeTooLarge, map[string]any{"max_bytes": maxBodyBytes}))
+			return
+		}
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"reason": "invalid_multipart"}))
+		return
+	}
+	if r.MultipartForm != nil {
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
+	}
+
+	part := firstFile(r.MultipartForm.File["file"])
+	if part == nil {
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "file"}))
+		return
+	}
+	values := r.MultipartForm.Value
+	alt := firstValue(values["alt"])
+	filename := firstValue(values["filename"])
+	derivatives := firstValue(values["derivatives"])
+	switch derivatives {
+	case "", "sync", "async":
+	default:
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "derivatives"}))
+		return
+	}
+	if filename == "" {
+		filename = part.Filename
+	}
+
+	file, err := part.Open()
+	if err != nil {
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "file"}))
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		if isTooLarge(err) {
+			h.writeError(w, errs.New(errs.CodeTooLarge, map[string]any{"max_bytes": maxBodyBytes}))
+			return
+		}
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "file"}))
+		return
+	}
+
+	asset, err := h.svc.Upload(r.Context(), model.UploadInput{
+		Filename:    filename,
+		Alt:         alt,
+		ContentType: part.Header.Get("Content-Type"),
+		Data:        data,
+		MaxBytes:    0, // <=0 ⇒ 用领域层的默认上限（由领域层判 too_large）
+		Derivatives: derivatives,
+	})
+	if err != nil {
+		h.audit(claims.Subject, "", "asset.upload", errCode(err))
+		h.writeError(w, err)
+		return
+	}
+	h.audit(claims.Subject, asset.ID, "asset.upload", "ok")
+	h.writeJSON(w, http.StatusCreated, h.assetResponse(asset))
+}
+
+// ---------------------------------------------------------------------------
+// 端点：详情 / 改名 / 删除 / 直传地址
+// ---------------------------------------------------------------------------
+
+func (h *handler) getAsset(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.authenticate(r, scopeRead)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	asset, err := h.svc.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	if !h.visible(normalizeFolder(claims.Folder), asset) {
+		// 不在授权目录内 ⇒ 视为不存在（不泄露存在性）。
+		h.writeError(w, errs.New(errs.CodeNotFound, nil))
+		return
+	}
+	h.writeJSON(w, http.StatusOK, h.assetResponse(asset))
+}
+
+func (h *handler) patchAsset(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.authenticate(r, scopeWrite)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	id := r.PathValue("id")
+
+	var body struct {
+		Filename *string `json:"filename"`
+		Alt      *string `json:"alt"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxPatchBytes)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&body); err != nil {
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"reason": "invalid_json"}))
+		return
+	}
+
+	asset, err := h.svc.Patch(r.Context(), id, body.Filename, body.Alt)
+	if err != nil {
+		h.audit(claims.Subject, id, "asset.update", errCode(err))
+		h.writeError(w, err)
+		return
+	}
+	h.audit(claims.Subject, id, "asset.update", "ok")
+	h.writeJSON(w, http.StatusOK, h.assetResponse(asset))
+}
+
+func (h *handler) deleteAsset(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.authenticate(r, scopeWrite)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	if _, ok := r.URL.Query()["force"]; ok {
+		// 契约：删除前查引用由宿主负责，本服务不接受 force。
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "force"}))
+		return
+	}
+	id := r.PathValue("id")
+	if err := h.svc.Delete(r.Context(), id); err != nil {
+		h.audit(claims.Subject, id, "asset.delete", errCode(err))
+		h.writeError(w, err)
+		return
+	}
+	h.audit(claims.Subject, id, "asset.delete", "ok")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handler) uploadURL(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.authenticate(r, scopeRead) // 直传 URL 属读操作（auth.md §3）
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	id := r.PathValue("id")
+	asset, err := h.svc.Get(r.Context(), id)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	if !h.visible(normalizeFolder(claims.Folder), asset) {
+		h.writeError(w, errs.New(errs.CodeNotFound, nil))
+		return
+	}
+	target := uploadTarget{
+		URL:       h.publicURL(asset),
+		ExpiresAt: time.Now().Add(uploadURLTTL).UTC().Truncate(time.Second),
+	}
+	if asset.Mime != "" {
+		target.Headers = map[string]string{"Content-Type": asset.Mime}
+	}
+	h.audit(claims.Subject, asset.ID, "asset.upload_url", "ok")
+	h.writeJSON(w, http.StatusOK, target)
+}
+
+// ---------------------------------------------------------------------------
+// 静态媒体托管
+// ---------------------------------------------------------------------------
+
+func (h *handler) serveMedia(w http.ResponseWriter, r *http.Request) {
+	rel := strings.TrimPrefix(r.PathValue("path"), "/")
+	if !safeRelPath(rel) {
+		h.writeError(w, errs.New(errs.CodeNotFound, nil))
+		return
+	}
+	info, err := h.drv.Stat(r.Context(), rel)
+	if err != nil {
+		if isNotFound(err) {
+			h.writeError(w, errs.New(errs.CodeNotFound, nil))
+			return
+		}
+		h.writeError(w, errs.New(errs.CodeStorageError, nil))
+		return
+	}
+	// 目录一律 404（不返回任何列表）；非普通文件同理。
+	if info.IsDir() || !info.Mode().IsRegular() {
+		h.writeError(w, errs.New(errs.CodeNotFound, nil))
+		return
+	}
+	data, err := h.drv.Get(r.Context(), rel)
+	if err != nil {
+		if isNotFound(err) {
+			h.writeError(w, errs.New(errs.CodeNotFound, nil))
+			return
+		}
+		h.writeError(w, errs.New(errs.CodeStorageError, nil))
+		return
+	}
+	// 只按 Content-Type 头原样返回字节：不解析、不执行。
+	w.Header().Set("Content-Type", contentTypeFor(rel))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+// ---------------------------------------------------------------------------
+// 兜底
+// ---------------------------------------------------------------------------
+
+func (h *handler) notFound(w http.ResponseWriter, r *http.Request) {
+	h.writeError(w, errs.New(errs.CodeNotFound, nil))
+}
+
+func (h *handler) methodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	h.writeError(w, errs.New(errs.CodeNotFound, map[string]any{"method": r.Method}))
+}
+
+// ---------------------------------------------------------------------------
+// 鉴权
+// ---------------------------------------------------------------------------
+
+// authenticate 验签并检查 scope；失败时返回的 error 已是 errs.Error。
+func (h *handler) authenticate(r *http.Request, scope string) (auth.Claims, error) {
+	if h.verifier == nil {
+		return auth.Claims{}, errs.New(errs.CodeUnauthenticated, map[string]any{"reason": "verifier_unavailable"})
+	}
+	raw := r.Header.Get("Authorization")
+	if raw == "" {
+		return auth.Claims{}, errs.New(errs.CodeUnauthenticated, map[string]any{"reason": "missing_token"})
+	}
+	fields := strings.Fields(raw)
+	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
+		return auth.Claims{}, errs.New(errs.CodeUnauthenticated, map[string]any{"reason": "invalid_authorization_header"})
+	}
+	claims, err := h.verifier.Verify(fields[1])
+	if err != nil {
+		var de *errs.Error
+		if errors.As(err, &de) {
+			return auth.Claims{}, de
+		}
+		return auth.Claims{}, errs.New(errs.CodeUnauthenticated, nil)
+	}
+	if !h.verifier.HasScope(claims, scope) {
+		return auth.Claims{}, errs.New(errs.CodeForbidden, map[string]any{"required_scope": scope})
+	}
+	return claims, nil
+}
+
+// ---------------------------------------------------------------------------
+// 响应编码
+// ---------------------------------------------------------------------------
+
+// errorBody 是所有非 2xx 响应的固定形状。
+type errorBody struct {
+	Code    string         `json:"code"`
+	Message string         `json:"message"`
+	Detail  map[string]any `json:"detail,omitempty"`
+}
+
+// assetResponse 是资产响应体：在 model.Asset 之外附带可选的 base_url。
+type assetResponse struct {
+	model.Asset
+	BaseURL string `json:"base_url,omitempty"`
+}
+
+// assetListResponse 是列表响应体。
+type assetListResponse struct {
+	Items      []assetResponse `json:"items"`
+	Total      int             `json:"total"`
+	NextCursor string          `json:"next_cursor,omitempty"`
+}
+
+// uploadTarget 是直传目标（v1 简化形态：服务端已落盘，这里给出可覆盖上传的地址）。
+type uploadTarget struct {
+	URL       string            `json:"url"`
+	ExpiresAt time.Time         `json:"expires_at"`
+	Headers   map[string]string `json:"headers,omitempty"`
+}
+
+func (h *handler) writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(payload)
+}
+
+// writeError 把任意错误翻译成契约形状的错误响应。
+func (h *handler) writeError(w http.ResponseWriter, err error) {
+	code, message, detail, status := classify(err)
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+	}
+	h.writeJSON(w, status, errorBody{Code: code, Message: message, Detail: detail})
+}
+
+// classify 把错误映射成（错误码、中文文案、detail、HTTP 状态码）。
+func classify(err error) (string, string, map[string]any, int) {
+	if err == nil {
+		return string(errs.CodeInvalidRequest), defaultMessage(errs.CodeInvalidRequest), nil, http.StatusBadRequest
+	}
+	var de *errs.Error
+	if errors.As(err, &de) {
+		message := de.Message
+		if message == "" {
+			message = defaultMessage(de.Code)
+		}
+		return string(de.Code), message, sanitizeDetail(de.Detail), statusFor(de.Code)
+	}
+	if isNotFound(err) {
+		return string(errs.CodeNotFound), defaultMessage(errs.CodeNotFound), nil, http.StatusNotFound
+	}
+	// 其它内部错误：不把原文透给客户端。
+	return string(errs.CodeStorageError), defaultMessage(errs.CodeStorageError), nil, http.StatusInternalServerError
+}
+
+// statusFor 是错误码 → HTTP 状态码的固定映射（spec/errors.md §2）。
+func statusFor(code errs.Code) int {
+	switch code {
+	case errs.CodeInvalidRequest:
+		return http.StatusBadRequest
+	case errs.CodeUnauthenticated:
+		return http.StatusUnauthorized
+	case errs.CodeForbidden:
+		return http.StatusForbidden
+	case errs.CodeNotFound:
+		return http.StatusNotFound
+	case errs.CodeNameTaken:
+		return http.StatusConflict
+	case errs.CodeUnsupportedType, errs.CodeSVGNotAllowed:
+		return http.StatusUnsupportedMediaType
+	case errs.CodeTooLarge:
+		return http.StatusRequestEntityTooLarge
+	case errs.CodeCorruptImage:
+		return http.StatusUnprocessableEntity
+	case errs.CodeStorageError, errs.CodeDerivativeFailed:
+		return http.StatusInternalServerError
+	}
+	return http.StatusInternalServerError
+}
+
+// defaultMessage 取该错误码的内置中文文案。
+func defaultMessage(code errs.Code) string {
+	if msg := errs.New(code, nil).Message; msg != "" {
+		return msg
+	}
+	switch code {
+	case errs.CodeInvalidRequest:
+		return "请求参数不合法"
+	case errs.CodeUnauthenticated:
+		return "未认证或令牌已失效"
+	case errs.CodeForbidden:
+		return "没有该操作的权限"
+	case errs.CodeNotFound:
+		return "资产不存在"
+	case errs.CodeNameTaken:
+		return "同名资产已存在"
+	case errs.CodeUnsupportedType:
+		return "不支持的文件类型"
+	case errs.CodeSVGNotAllowed:
+		return "不接受 SVG 文件"
+	case errs.CodeTooLarge:
+		return "文件超过大小上限"
+	case errs.CodeCorruptImage:
+		return "文件内容不是有效图片"
+	case errs.CodeStorageError:
+		return "存储操作失败"
+	case errs.CodeDerivativeFailed:
+		return "派生图生成失败"
+	}
+	return "请求处理失败"
+}
+
+// sensitiveDetailKeys 是不得出现在 detail 里的键（路径、凭据、令牌）。
+var sensitiveDetailKeys = map[string]bool{
+	"path": true, "abs_path": true, "absolute_path": true, "storage_path": true,
+	"file_path": true, "filepath": true, "dir": true, "directory": true, "root": true,
+	"token": true, "access_token": true, "refresh_token": true, "bearer": true,
+	"secret": true, "key": true, "password": true, "credential": true, "authorization": true,
+}
+
+// sanitizeDetail 剔除 detail 里的绝对路径与凭据类内容。
+func sanitizeDetail(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		if sensitiveDetailKeys[strings.ToLower(k)] {
+			continue
+		}
+		if s, ok := v.(string); ok && looksLikeAbsPath(s) {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// looksLikeAbsPath 判断字符串是否像文件系统绝对路径。
+func looksLikeAbsPath(s string) bool {
+	if len(s) >= 3 && isLetter(s[0]) && s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
+		return true // Windows 盘符
+	}
+	for _, dir := range []string{"/home/", "/root/", "/var/", "/etc/", "/usr/", "/opt/", "/srv/", "/mnt/", "/private/", "/Users/", "/Volumes/"} {
+		if strings.HasPrefix(s, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// ---------------------------------------------------------------------------
+// 资产视图
+// ---------------------------------------------------------------------------
+
+// assetResponse 组装单个资产的响应体（URL 走本层的公开前缀）。
+func (h *handler) assetResponse(a model.Asset) assetResponse {
+	out := assetResponse{Asset: a, BaseURL: h.baseURL}
+	if url := h.publicURL(a); url != "" {
+		out.URL = url
+	}
+	return out
+}
+
+// publicURL 给出资产的公开相对路径（/media/YYYY/MM/<ULID>.<ext>）。
+func (h *handler) publicURL(a model.Asset) string {
+	rel := h.relPath(a)
+	if rel == "" {
+		return a.URL
+	}
+	return h.publicPrefix + rel
+}
+
+// relPath 取出资产在存储里的相对路径（不含公开前缀）。
+func (h *handler) relPath(a model.Asset) string {
+	if a.StoragePath != "" {
+		return strings.TrimPrefix(a.StoragePath, "/")
+	}
+	url := a.URL
+	for _, prefix := range []string{h.publicPrefix, defaultPublicPrefix} {
+		if strings.HasPrefix(url, prefix) {
+			url = strings.TrimPrefix(url, prefix)
+			break
+		}
+	}
+	return strings.TrimPrefix(url, "/")
+}
+
+// visible 判断资产是否落在授权目录（令牌 folder）内；folder 为空表示不限制。
+func (h *handler) visible(folder string, a model.Asset) bool {
+	if folder == "" {
+		return true
+	}
+	return strings.HasPrefix(h.relPath(a), folder)
+}
+
+// ---------------------------------------------------------------------------
+// 审计
+// ---------------------------------------------------------------------------
+
+// audit 记录写操作审计日志：只记 sub / asset_id / 动作 / 时间 / 结果码，
+// 绝不记令牌、共享密钥或文件绝对路径。
+func (h *handler) audit(sub, assetID, action, result string) {
+	slog.Info("asset audit",
+		"sub", sub,
+		"asset_id", assetID,
+		"action", action,
+		"result", result,
+		"at", time.Now().UTC().Format(time.RFC3339),
+	)
+}
+
+// errCode 取错误的稳定码（审计用）。
+func errCode(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	var de *errs.Error
+	if errors.As(err, &de) {
+		return string(de.Code)
+	}
+	if isNotFound(err) {
+		return string(errs.CodeNotFound)
+	}
+	return string(errs.CodeStorageError)
+}
+
+// ---------------------------------------------------------------------------
+// 小工具
+// ---------------------------------------------------------------------------
+
+// normalizePrefix 规整公开前缀：非空、以 / 开头、以 / 结尾。
+func normalizePrefix(prefix string) string {
+	if prefix == "" {
+		return defaultPublicPrefix
+	}
+	if !strings.HasPrefix(prefix, "/") {
+		prefix = "/" + prefix
+	}
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	return prefix
+}
+
+// normalizeFolder 规整目录前缀（去掉首尾空白与斜杠）。
+func normalizeFolder(folder string) string {
+	return strings.Trim(strings.TrimSpace(folder), "/")
+}
+
+// combinePrefix 把授权目录与请求的目录前缀合成一个；无交集时返回 false。
+func combinePrefix(folder, user string) (string, bool) {
+	folder = normalizeFolder(folder)
+	user = normalizeFolder(user)
+	switch {
+	case folder == "":
+		return user, true
+	case user == "":
+		return folder, true
+	case strings.HasPrefix(user, folder):
+		return user, true // 请求目录更细，且在授权目录内
+	case strings.HasPrefix(folder, user):
+		return folder, true // 授权目录更细
+	default:
+		return "", false
+	}
+}
+
+// hasDotDot 判断路径里有没有 ".." 段。
+func hasDotDot(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// safeRelPath 判断相对存储路径是否安全（不含 ..、反斜杠、盘符、空段）。
+func safeRelPath(rel string) bool {
+	if rel == "" {
+		return false
+	}
+	if strings.ContainsAny(rel, "\\:") {
+		return false
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// contentTypeFor 按扩展名给出 Content-Type（只认白名单类型，其余一律二进制流）。
+func contentTypeFor(rel string) string {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".png":
+		return "image/png"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".pdf":
+		return "application/pdf"
+	case ".doc":
+		return "application/msword"
+	case ".docx":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case ".xls":
+		return "application/vnd.ms-excel"
+	case ".xlsx":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	}
+	return "application/octet-stream"
+}
+
+// isTooLarge 判断错误是不是请求体超限。
+func isTooLarge(err error) bool {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return true
+	}
+	return err != nil && strings.Contains(err.Error(), "request body too large")
+}
+
+// isNotFound 判断错误是不是「资源不存在」（驱动可能用两种哨兵）。
+func isNotFound(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, store.ErrNotFound)
+}
+
+func firstFile(headers []*multipart.FileHeader) *multipart.FileHeader {
+	if len(headers) == 0 {
+		return nil
+	}
+	return headers[0]
+}
+
+func firstValue(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
+// statusRecorder 记录响应状态码（供访问日志用）。
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusRecorder) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusRecorder) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusRecorder) statusCode() int {
+	if w.status == 0 {
+		return http.StatusOK
+	}
+	return w.status
+}

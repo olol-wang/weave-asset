@@ -1,0 +1,84 @@
+# weave-asset server —— Go 参考实现
+
+契约在 [`../spec/`](../spec/)（**真相源**）。本目录是照它写的**参考实现**：
+既可以 `go get` 当库用，也可以独立跑成服务。
+
+```bash
+go get gitee.com/juzee_admin/weave-asset/server
+```
+
+## 目录
+
+| 包 | 职责 |
+| --- | --- |
+| `model/` | 数据形状（同时是 HTTP 响应结构） |
+| `errs/` | 稳定错误码（对应 `spec/errors.md` 的码表） |
+| `storage/` | 存储驱动接口 ＋ localdisk 实现（0640 文件 / 0750 目录） |
+| `store/` | 元数据持久化接口 ＋ SQLite 实现 |
+| `media/` | 核心规则：校验链 / EXIF 剥离 / 命名 / 派生图编排 |
+| `derive/` | 派生图生成（320 / 768 / 1600） |
+| `auth/` | HS256 令牌验签 |
+| `httpapi/` | HTTP 层（REST ＋ 静态托管 ＋ 错误码映射 ＋ CORS） |
+| `cmd/weave-asset/` | 服务入口 ＋ `doctor` 部署期自检 |
+| `cmd/contract/` | 契约测试 runner（A1 ＋ A2） |
+
+**依赖全是纯 Go（无 CGO）**：`golang.org/x/image`、`golang-jwt/jwt/v5`、`oklog/ulid/v2`、`modernc.org/sqlite`
+⇒ `CGO_ENABLED=0` 交叉编译出单文件，丢哪都能跑。
+
+## 验收怎么跑
+
+```bash
+# 1) 契约向量（A1）：每个用例在干净环境（空库 ＋ 空存储）里独立跑
+go run ./cmd/contract              # 加 -v 看每条断言的明细
+
+# 2) 反向控制（A2）：逐条关掉某条规则，看**它自己的探针**会不会红
+go run ./cmd/contract -mutations
+
+# 3) R10 部署期检查：文件权限 / 目录 404 / 禁脚本执行
+go run ./cmd/weave-asset doctor
+
+# 4) 单元与端到端测试
+go test ./...
+```
+
+### ⚠️ `doctor` 必须补跑一次 Linux
+
+文件权限（0640 / 0750）是 **POSIX 语义** —— 在 Windows 上**无法断言**，
+所以 `doctor` 在 Windows 上会把 `dc-file-mode` **显式 SKIP**（不假绿）。
+完整验收必须在 Linux 上补跑：
+
+```bash
+# 用 Docker（Debian trixie ＝ 部署目标同款）
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/weave-asset ./cmd/weave-asset
+docker run --rm -v /tmp:/app:ro debian:trixie-slim \
+  /bin/sh -c 'cp /app/weave-asset /tmp/wa && chmod +x /tmp/wa && /tmp/wa doctor'
+```
+
+预期输出（**3 条全过、0 跳过**）：
+
+```
+PASS dc-file-mode           文件 640 / 目录 750（2026/11/01M7WV394CB7ZM60T83AFB1TR0.png）
+PASS dc-dir-listing-404     媒体根目录与子目录均返回 404，未泄露任何列表
+PASS dc-no-script-exec      按原始字节返回，未被执行
+```
+
+## 配置
+
+服务读**环境变量**（命令行参数可覆盖）：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `WEAVE_ASSET_SECRET` | — | **必填**。HS256 共享密钥；不入库、不进仓库 |
+| `WEAVE_ASSET_MEDIA_ROOT` | `./data/media` | 存储根；**必须在 web 根之外**（R10） |
+| `WEAVE_ASSET_DB` | `./data/assets.db` | SQLite 文件路径 |
+| `WEAVE_ASSET_LISTEN` | `:8080` | 监听地址 |
+| `WEAVE_ASSET_PUBLIC_PREFIX` | `/media/` | 媒体公开路径前缀 |
+| `WEAVE_ASSET_MAX_BYTES` | `20971520` | 上传体积上限（R6） |
+| `WEAVE_ASSET_DERIVATIVES` | `async` | 派生图默认时机（`async` / `sync`） |
+
+## 边界（别在这里找）
+
+- **不管理用户与角色** —— 只验签 + 按 `scope` 与目录前缀放行（`spec/auth.md` §1）。
+- **不做引用检查** —— 删除前查引用由宿主负责；本服务不提供 `/references`，也不接受 `force`（§6）。
+- **不绑数据库 / 对象存储** —— 只认 `Store` 与 `storage.Driver` 两个接口。
+- **媒体读取默认公开** —— 正文里的 `<img src>` 不带令牌（§5）。

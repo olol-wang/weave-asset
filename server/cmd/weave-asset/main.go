@@ -1,0 +1,127 @@
+// Command weave-asset 是资产库（素材库）服务的参考实现。
+//
+// 用法：
+//
+//	weave-asset serve     启动 HTTP 服务
+//	weave-asset doctor    跑 R10 的部署期检查（文件权限 / 目录 404 / 禁脚本执行）
+//
+// 配置优先读环境变量，其次读命令行参数：
+//
+//	WEAVE_ASSET_SECRET       HS256 共享密钥（**必填**，不入库、不进仓库）
+//	WEAVE_ASSET_MEDIA_ROOT   存储根（必须在 web 根之外，R10）
+//	WEAVE_ASSET_DB           SQLite 文件路径
+//	WEAVE_ASSET_LISTEN       监听地址，默认 :8080
+//	WEAVE_ASSET_PUBLIC_PREFIX 媒体公开路径前缀，默认 /media/
+//	WEAVE_ASSET_MAX_BYTES    上传体积上限（字节），默认 20 MiB
+//	WEAVE_ASSET_DERIVATIVES  派生图默认时机：async（默认）或 sync
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+
+	"gitee.com/juzee_admin/weave-asset/server/auth"
+	"gitee.com/juzee_admin/weave-asset/server/httpapi"
+)
+
+// config 是服务配置。
+type config struct {
+	Secret       []byte
+	MediaRoot    string
+	DBPath       string
+	Listen       string
+	PublicPrefix string
+	MaxBytes     int64
+	Derivatives  string
+}
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "doctor":
+			if err := runDoctor(context.Background()); err != nil {
+				fmt.Fprintf(os.Stderr, "doctor 失败: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		case "serve":
+			os.Args = append(os.Args[:1], os.Args[2:]...)
+		default:
+			fmt.Fprintf(os.Stderr, "未知子命令 %q（可用：serve / doctor）\n", os.Args[1])
+			os.Exit(2)
+		}
+	}
+	if err := serve(); err != nil {
+		fmt.Fprintf(os.Stderr, "服务退出: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// loadConfig 读配置：环境变量 ＋ 命令行参数。
+func loadConfig() (config, error) {
+	cfg := config{
+		Secret:       []byte(os.Getenv("WEAVE_ASSET_SECRET")),
+		MediaRoot:    env("WEAVE_ASSET_MEDIA_ROOT", "./data/media"),
+		DBPath:       env("WEAVE_ASSET_DB", "./data/assets.db"),
+		Listen:       env("WEAVE_ASSET_LISTEN", ":8080"),
+		PublicPrefix: env("WEAVE_ASSET_PUBLIC_PREFIX", "/media/"),
+		Derivatives:  env("WEAVE_ASSET_DERIVATIVES", "async"),
+	}
+	if v := os.Getenv("WEAVE_ASSET_MAX_BYTES"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return cfg, fmt.Errorf("WEAVE_ASSET_MAX_BYTES 不是整数: %w", err)
+		}
+		cfg.MaxBytes = n
+	}
+	return cfg, nil
+}
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// serve 启动 HTTP 服务。
+func serve() error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	if len(cfg.Secret) == 0 {
+		return errors.New("缺少 WEAVE_ASSET_SECRET（共享密钥）")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	svc, cleanup, err := build(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	svc.Start(ctx)
+	handler := httpapi.New(svc, svc.Driver(), auth.NewVerifier(cfg.Secret), httpapi.Options{
+		PublicPrefix: cfg.PublicPrefix,
+	})
+	slog.Info("资产服务已启动", "listen", cfg.Listen, "media_root", cfg.MediaRoot, "derivatives", cfg.Derivatives)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- listenAndServe(ctx, cfg.Listen, handler) }()
+	select {
+	case <-ctx.Done():
+		svc.Stop()
+		return nil
+	case err := <-errCh:
+		svc.Stop()
+		return err
+	}
+}
