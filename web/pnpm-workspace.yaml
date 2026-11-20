@@ -1,0 +1,7 @@
+# pnpm 11 起，构建脚本白名单从这里读（不再读 package.json 的 `pnpm` 字段）。
+#
+# ⚠️ 只放行**构建期真的需要跑脚本**的包：`esbuild`（vite / vitest 的底层打包器，
+# 它的 postinstall 负责落地平台二进制）⇒ 不放行的话 `pnpm test` 会因为
+# `ERR_PNPM_IGNORED_BUILDS` 直接失败。
+allowBuilds:
+  esbuild: true

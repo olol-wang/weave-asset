@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>面板 · 脱离任何框架（A3 后半句的验收页）</title>
+    <style>
+      body {
+        margin: 24px;
+        font: 14px/1.6 system-ui, -apple-system, 'Segoe UI', sans-serif;
+        color: #1f2328;
+      }
+      h1 {
+        font-size: 16px;
+        margin: 0 0 4px;
+      }
+      p.hint {
+        margin: 0 0 16px;
+        color: #6b7280;
+        font-size: 13px;
+      }
+      /* ⚠️ 宿主改面板样式只能通过 CSS 变量（shadow DOM 里的样式进不去） */
+      weave-asset-picker {
+        --wa-accent: #7c3aed;
+        --wa-accent-weak: #f5f3ff;
+      }
+      #out {
+        margin-top: 16px;
+        padding: 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-family: ui-monospace, monospace;
+        font-size: 12px;
+        white-space: pre-wrap;
+      }
+      img#preview {
+        display: none;
+        max-width: 240px;
+        margin-top: 12px;
+        border-radius: 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>素材选择器 · 纯 HTML（无框架、无构建）</h1>
+    <p class="hint">
+      这一页**没有** Vue / React，只加载一个 <code>&lt;script&gt;</code> ⇒ 证明面板「脱离 Vue 也能用」。
+    </p>
+
+    <!-- 面板本体（自定义元素） -->
+    <weave-asset-picker id="picker" base-url="/api/v1" limit="12"></weave-asset-picker>
+
+    <div id="out">还没选。</div>
+    <img id="preview" alt="" />
+
+    <!-- IIFE 产物：一个 <script> 标签，不需要任何打包工具 -->
+    <script src="../../dist/index.iife.js"></script>
+    <script>
+      const { defineAssetPicker } = window.WeaveAssetPicker
+      defineAssetPicker()
+
+      const picker = document.getElementById('picker')
+
+      /*
+       * ⚠️ 令牌由宿主注入 —— 面板自己**不存**凭据（N3）。
+       * 真接入时这里换成你自己的取令牌方式（读 cookie / 调宿主接口 / 内存变量都行）。
+       */
+      picker.getToken = () => localStorage.getItem('weave-token') ?? ''
+
+      picker.addEventListener('pick', (event) => {
+        const picked = event.detail
+        document.getElementById('out').textContent = JSON.stringify(picked, null, 2)
+
+        // 素材库给的是**相对路径**（R12）⇒ 拼公开前缀是宿主的事。
+        const img = document.getElementById('preview')
+        img.src = picked.url
+        img.alt = picked.alt ?? ''
+        img.style.display = 'block'
+      })
+
+      picker.addEventListener('error', (event) => {
+        document.getElementById('out').textContent = `出错：${event.detail.code} — ${event.detail.message}`
+      })
+    </script>
+  </body>
+</html>
