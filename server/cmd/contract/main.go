@@ -533,6 +533,9 @@ var mutations = []mutation{
 	{"D2", "D2", "允许放大（源图比档位小也生成）",
 		[]string{"derivative-not-upscaled"},
 		func(r *media.Rules) { r.NoUpscale = false }},
+	{"D3", "D3", "不做 WebP⇒PNG 的转码例外",
+		[]string{"webp-derivatives-are-png"},
+		func(r *media.Rules) { r.WebPToPNG = false }},
 }
 
 // runMutations 跑反向控制矩阵。

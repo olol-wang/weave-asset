@@ -41,6 +41,9 @@ type Image struct {
 type Options struct {
 	// NoUpscale=true 时「源图宽度 ≤ 档位」不生成该档（契约默认口径）。
 	NoUpscale bool
+	// WebPToPNG=true 时 WebP 原图的派生图输出 PNG（契约 D3 的唯一例外）。
+	// ⚠️ 关掉它 = 不做转码例外 = 想保持 WebP ⇒ 纯 Go 编不出 WebP ⇒ 生成失败。
+	WebPToPNG bool
 }
 
 // Generate 生成派生图。
@@ -76,7 +79,7 @@ func Generate(source []byte, mime string, srcWidth int, opts Options) ([]Image, 
 		dst := image.NewRGBA(image.Rect(0, 0, tier, targetH))
 		draw.CatmullRom.Scale(dst, dst.Bounds(), img, bounds, draw.Over, nil)
 
-		ext, outMime, encoded, err := encode(dst, mime)
+		ext, outMime, encoded, err := encode(dst, mime, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -107,8 +110,8 @@ func (e deriveError) Error() string { return string(e) }
 
 const errUnsupported = deriveError("derive: 不支持的派生图源类型")
 
-// encode 按源类型编码派生图（默认不转码；WebP ⇒ PNG）。
-func encode(img image.Image, srcMime string) (ext, mime string, data []byte, err error) {
+// encode 按源类型编码派生图（默认不转码；WebP ⇒ PNG 是唯一例外）。
+func encode(img image.Image, srcMime string, opts Options) (ext, mime string, data []byte, err error) {
 	var buf bytes.Buffer
 	switch srcMime {
 	case "image/jpeg":
@@ -128,7 +131,10 @@ func encode(img image.Image, srcMime string) (ext, mime string, data []byte, err
 		}
 		return ".gif", "image/gif", buf.Bytes(), nil
 	case "image/webp":
-		// 唯一例外：纯 Go 编不出 WebP ⇒ 派生图输出 PNG。
+		// D3 的唯一例外：纯 Go 编不出 WebP ⇒ 派生图输出 PNG。
+		if !opts.WebPToPNG {
+			return "", "", nil, deriveError("derive: 纯 Go 无法编码 WebP（契约 D3 要求转成 PNG）")
+		}
 		if err := png.Encode(&buf, img); err != nil {
 			return "", "", nil, err
 		}
