@@ -109,6 +109,12 @@ func serve() error {
 	defer cleanup()
 
 	svc.Start(ctx)
+	// 崩溃恢复：上一轮没跑完的异步派生图停在 pending ⇒ 重新排队补齐。
+	if n, rerr := svc.RecoverPending(ctx); rerr != nil {
+		slog.Warn("恢复待生成的派生图失败", "err", rerr)
+	} else if n > 0 {
+		slog.Info("已恢复待生成的派生图", "count", n)
+	}
 	handler := httpapi.New(svc, svc.Driver(), auth.NewVerifier(cfg.Secret), httpapi.Options{
 		PublicPrefix: cfg.PublicPrefix,
 	})

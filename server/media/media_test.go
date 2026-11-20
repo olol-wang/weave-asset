@@ -184,6 +184,67 @@ func TestDeleteRemovesDerivatives(t *testing.T) {
 	}
 }
 
+// TestRecoverPendingRestoresDerivatives 验证崩溃恢复：
+// 异步派生图停在 pending（模拟 worker 挂了 / 服务重启）⇒ 重新排队后补齐。
+func TestRecoverPendingRestoresDerivatives(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.OpenSQLite(context.Background(), filepath.Join(dir, "meta.db"))
+	if err != nil {
+		t.Fatalf("开库失败: %v", err)
+	}
+	defer st.Close()
+	drv, err := storage.NewLocalDisk(filepath.Join(dir, "media"))
+	if err != nil {
+		t.Fatalf("建存储根失败: %v", err)
+	}
+	svc := media.New(st, drv, media.Options{PublicPrefix: "/media/"})
+	ctx := context.Background()
+
+	// 上传时**不启动 worker** ⇒ 任务只会堆在队列里，状态停在 pending。
+	asset, err := svc.Upload(ctx, model.UploadInput{
+		Filename:    "wide.png",
+		Data:        wideSample(t),
+		Derivatives: "async",
+	})
+	if err != nil {
+		t.Fatalf("上传失败: %v", err)
+	}
+	if asset.State != model.StatePending {
+		t.Fatalf("应当停在 pending，实际 %s", asset.State)
+	}
+
+	// 模拟重启：新进程重新起 worker，并做崩溃恢复。
+	ctx2, cancel := context.WithCancel(ctx)
+	defer cancel()
+	svc2 := media.New(st, drv, media.Options{PublicPrefix: "/media/"})
+	svc2.Start(ctx2)
+	n, err := svc2.RecoverPending(ctx2)
+	if err != nil {
+		t.Fatalf("恢复失败: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("应当恢复 1 条，实际 %d", n)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got, gerr := svc2.Get(ctx2, asset.ID)
+		if gerr != nil {
+			t.Fatalf("取详情失败: %v", gerr)
+		}
+		if got.State == model.StateReady && len(got.Derivatives) == 1 {
+			if got.Derivatives[0].Width != 320 {
+				t.Fatalf("档位应是 320，实际 %d", got.Derivatives[0].Width)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("恢复后派生图仍未就绪: state=%s derivatives=%d", got.State, len(got.Derivatives))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // TestUploadRejectsOversize 验证体积上限在写盘之前拒。
 func TestUploadRejectsOversize(t *testing.T) {
 	svc, _ := setup(t)

@@ -49,6 +49,7 @@ type Rules struct {
 	RelativeURL    bool // R12 相对 URL
 	DerivativeName bool // D1 派生图命名
 	NoUpscale      bool // D2 只缩小不放大
+	WebPToPNG      bool // D3 转码例外（WebP ⇒ PNG）
 }
 
 // DefaultRules 返回全部开启的规则集。
@@ -59,7 +60,7 @@ func DefaultRules() Rules {
 		MagicImage: true, SecondDecode: true, MagicDocument: true,
 		SizeLimit: true, ExifStrip: true, Sha256: true, FilenameClean: true,
 		RenameKeepsURL: true, KeywordSearch: true, RelativeURL: true,
-		DerivativeName: true, NoUpscale: true,
+		DerivativeName: true, NoUpscale: true, WebPToPNG: true,
 	}
 }
 
@@ -140,7 +141,10 @@ func New(st store.Store, drv storage.Driver, opts Options) *Service {
 		// 默认派生图生成器：把「只缩小不放大」（D2）这条规则传下去 ——
 		// 不传的话，这条规则就从未被实现，反向控制也证伪不了它。
 		s.opts.Derive = func(ctx context.Context, data []byte, mime string, srcWidth int) ([]derive.Image, error) {
-			return derive.Generate(data, mime, srcWidth, derive.Options{NoUpscale: s.rules.NoUpscale})
+			return derive.Generate(data, mime, srcWidth, derive.Options{
+				NoUpscale: s.rules.NoUpscale,
+				WebPToPNG: s.rules.WebPToPNG,
+			})
 		}
 	}
 	return s
@@ -177,6 +181,45 @@ func (s *Service) Start(ctx context.Context) {
 func (s *Service) Stop() {
 	close(s.tasks)
 	s.wg.Wait()
+}
+
+// RecoverPending 捞出**卡在 pending 的资产**并重新排队生成派生图。
+//
+// 场景：服务重启 / worker 崩了 ⇒ 上一轮没跑完的异步派生图永远停在 pending，
+// 详情里 `derivatives` 一直为空。启动时调一次就能补齐（幂等：覆盖同名派生图）。
+//
+// 返回重新排队的条数。
+func (s *Service) RecoverPending(ctx context.Context) (int, error) {
+	items, _, _, err := s.st.List(ctx, model.ListFilter{
+		State: string(model.StatePending),
+		Limit: 500,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("media: 捞 pending 资产失败: %w", err)
+	}
+	count := 0
+	for _, asset := range items {
+		// 原图还在存储里 ⇒ 重新读出来重跑派生图。
+		data, gerr := s.drv.Get(ctx, asset.StoragePath)
+		if gerr != nil {
+			s.opts.Logger.Error("恢复派生图失败：读不出原图", "asset_id", asset.ID, "err", gerr)
+			continue
+		}
+		width := 0
+		if asset.Width != nil {
+			width = *asset.Width
+		}
+		select {
+		case s.tasks <- asyncTask{asset: asset, data: data, mime: asset.Mime, width: width}:
+			count++
+		default:
+			s.opts.Logger.Warn("恢复派生图时队列已满", "asset_id", asset.ID)
+		}
+	}
+	if count > 0 {
+		s.opts.Logger.Info("已重新排队待生成的派生图", "count", count)
+	}
+	return count, nil
 }
 
 // Upload 执行一次上传。

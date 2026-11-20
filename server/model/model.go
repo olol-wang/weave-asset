@@ -83,6 +83,9 @@ type ListFilter struct {
 	Query string
 	// Prefix 是目录前缀过滤，形如 "2026/11"。
 	Prefix string
+	// State 非空时按状态过滤（pending / ready / failed）。
+	// 异步派生图的崩溃恢复用它捞出「卡在 pending」的资产。
+	State string
 	// Limit 是每页条数，<=0 时按 50。
 	Limit int
 	// Cursor 是上一页返回的游标。

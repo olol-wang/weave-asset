@@ -301,6 +301,10 @@ func buildWhere(f model.ListFilter) (conds []string, args []any) {
 		conds = append(conds, `storage_path LIKE ? || '%'`)
 		args = append(args, f.Prefix)
 	}
+	if f.State != "" {
+		conds = append(conds, `state = ?`)
+		args = append(args, f.State)
+	}
 
 	return conds, args
 }
