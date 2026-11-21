@@ -2045,12 +2045,20 @@ export class WeaveAssetPickerElement extends LitElement {
     .overlay {
       position: fixed;
       inset: 0;
-      /* z-index 分层：遮罩 2147483000，对话框内容再高一层（同一层里靠 DOM 顺序）。 */
+      /* z-index 分层：遮罩 2147483000；预览/对话框再高一层（见 .overlay--front）。 */
       z-index: 2147483000;
       display: grid;
       place-items: center;
       padding: 16px;
       background: rgb(0 0 0 / 55%);
+    }
+    /*
+     * 预览层与对话框层：必须**高于**选择器模态。
+     * 同 z-index 时靠 DOM 顺序也能赢（render 里已把它们排在模态之后），
+     * 但显式分层更不容易被后来的改动破坏。
+     */
+    .overlay--front {
+      z-index: 2147483100;
     }
     .modal {
       display: flex;
@@ -2075,6 +2083,16 @@ export class WeaveAssetPickerElement extends LitElement {
     }
     .modal .content {
       min-height: 0;
+    }
+    /*
+     * 预览是**按内容自适应**的：选择器模态需要固定高度（三栏要地方），
+     * 但预览如果也 860px 高，看一张小图时整块面板都是空的（真机验收看到过）。
+     */
+    .modal--preview {
+      width: min(920px, 92vw);
+      height: auto;
+      max-height: 86vh;
+      overflow: auto;
     }
     .modal__head {
       display: flex;
@@ -2107,6 +2125,9 @@ export class WeaveAssetPickerElement extends LitElement {
       display: block;
       max-width: 100%;
       max-height: 62vh;
+      /* 小图（比如 8×8 的占位图标）在预览里也要看得见 —— 只是 CSS 放大，不重新编码。 */
+      min-width: 120px;
+      min-height: 120px;
       margin: 0 auto;
       object-fit: contain;
     }
@@ -2663,7 +2684,7 @@ export class WeaveAssetPickerElement extends LitElement {
   private renderPreview(asset: Asset): TemplateResult {
     const t = this.t
     return html`<div
-      class="overlay"
+      class="overlay overlay--front"
       @click=${(event: Event) => {
         if (event.target === event.currentTarget) this.closePreview()
       }}
@@ -2674,7 +2695,7 @@ export class WeaveAssetPickerElement extends LitElement {
         }
       }}
     >
-      <div class="modal" role="dialog" aria-modal="true" aria-label=${formatMessage(t.preview, { name: asset.filename })} tabindex="-1">
+      <div class="modal modal--preview" role="dialog" aria-modal="true" aria-label=${formatMessage(t.preview, { name: asset.filename })} tabindex="-1">
         <div class="modal__head">
           <span class="modal__title">${asset.filename}</span>
           <button class="modal__close" type="button" aria-label=${t.close} title=${t.close} @click=${() => this.closePreview()}>
@@ -2727,7 +2748,7 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'rename') {
-      return html`<div class="overlay" @click=${overlayClose} @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @click=${overlayClose} @keydown=${escapeClose}>
         <div class="dialog dialog--rename" role="dialog" aria-modal="true" aria-label=${t.renameTitle}>
           <h2 class="dialog__title">${t.renameTitle}</h2>
           <div class="dialog__body">
@@ -2748,7 +2769,7 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'delete') {
-      return html`<div class="overlay" @click=${overlayClose} @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @click=${overlayClose} @keydown=${escapeClose}>
         <div class="dialog dialog--delete" role="alertdialog" aria-modal="true" aria-label=${t.removeTitle}>
           <h2 class="dialog__title">${t.removeTitle}</h2>
           <div class="dialog__body">
@@ -2765,7 +2786,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
     if (dialog.kind === 'removeFolder') {
       const name = dialog.folder.name ?? dialog.folder.path
-      return html`<div class="overlay" @click=${overlayClose} @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @click=${overlayClose} @keydown=${escapeClose}>
         <div class="dialog dialog--remove-folder" role="alertdialog" aria-modal="true" aria-label=${t.removeFolderTitle}>
           <h2 class="dialog__title">${t.removeFolderTitle}</h2>
           <div class="dialog__body">
@@ -2783,7 +2804,7 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'createFolder') {
-      return html`<div class="overlay" @click=${overlayClose} @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @click=${overlayClose} @keydown=${escapeClose}>
         <div class="dialog dialog--create" role="dialog" aria-modal="true" aria-label=${t.newFolderTitle}>
           <h2 class="dialog__title">${t.newFolderTitle}</h2>
           <div class="dialog__body">
@@ -2807,7 +2828,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
     // 移动
     const current = this.movePath || t.moveRoot
-    return html`<div class="overlay" @click=${overlayClose} @keydown=${escapeClose}>
+    return html`<div class="overlay overlay--front" @click=${overlayClose} @keydown=${escapeClose}>
       <div class="dialog dialog--move" role="dialog" aria-modal="true" aria-label=${formatMessage(t.moveTitle, { name: dialog.asset.filename })}>
         <h2 class="dialog__title">${formatMessage(t.moveTitle, { name: dialog.asset.filename })}</h2>
         <div class="dialog__body">
@@ -2907,9 +2928,18 @@ export class WeaveAssetPickerElement extends LitElement {
     return html`
       ${this.modalOpen ? nothing : this.renderShell()}
       ${this.dragging && this.allowUpload ? html`<div class="dropzone">${this.t.dropHint}</div>` : nothing}
-      ${this.previewAsset ? this.renderPreview(this.previewAsset) : nothing}
-      ${this.dialog ? this.renderDialog() : nothing}
       ${this.modalOpen ? this.renderModalPicker() : nothing}
+      ${
+        /*
+         * ⚠️ 预览与对话框必须排在**选择器模态之后**。
+         *    三者都用同一个 `.overlay` 遮罩；同 z-index 时**后面的 DOM 赢** ⇒
+         *    预览若排在前面，就会被模态盖住：点「查看」看起来什么都没发生
+         *    （真机验收时抓到的缺陷，用户的原话是「查看图层被挡住了」）。
+         *    另外再给一层 `.overlay--front` 的 z-index，双保险。
+         */
+        this.previewAsset ? this.renderPreview(this.previewAsset) : nothing
+      }
+      ${this.dialog ? this.renderDialog() : nothing}
     `
   }
 }

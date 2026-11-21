@@ -137,7 +137,7 @@ weave-asset-picker {
 
 ```bash
 pnpm install
-pnpm test        # 82 条：契约（假后端 78）＋ 产物（真 IIFE 1）＋ Vue 宿主（真 createApp 2）＋ 联调（1，默认跳过）
+pnpm test        # 83 条：契约（假后端 79）＋ 产物（真 IIFE 1）＋ Vue 宿主（真 createApp 2）＋ 联调（1，默认跳过）
                  # 另有 1 条打真 Go 服务的联调，未设环境变量时**跳过**（不假装通过）
 pnpm typecheck   # 0 错误
 pnpm build       # ESM + IIFE + d.ts
@@ -150,8 +150,8 @@ pnpm build       # ESM + IIFE + d.ts
 
 | 产物 | 大小 | gzip |
 | --- | --- | --- |
-| `dist/index.js`（ESM，含 lit） | 113.6 kB | **32.2 kB** |
-| `dist/index.iife.js`（`<script>` 直接用） | 86.0 kB | **24.3 kB** |
+| `dist/index.js`（ESM，含 lit） | 115.0 kB | **32.9 kB** |
+| `dist/index.iife.js`（`<script>` 直接用） | 86.9 kB | **24.7 kB** |
 
 （两个 `.map` 也会一起发布 ≈ 220 kB —— 出问题能定位到源码；不想发就加 `"sourcemap": false`。）
 
@@ -169,14 +169,14 @@ pnpm build       # ESM + IIFE + d.ts
 - **图标全部换内联 SVG**（去 emoji）、色值改**编辑器那套已过对比度门禁的令牌**、`light-dark()` 主题；
 - ⚠️ **行为变更**：单击 = 选中，双击 = 直接选用（0.4.x 是单击即选用）。
 
-产物随之变大（ESM 55.2→113.6 kB / gzip 18.2→32.2 kB）：新增的两栏布局、图标集与两类上传占了大部分。
+产物随之变大（ESM 55.2→115.0 kB / gzip 18.2→32.9 kB）：新增的两栏布局、图标集与两类上传占了大部分。
 
 **0.4.2（未发布，作废）**：曾 stage 修 0.4.1 的「点一下筛选 tab 整排消失」缺陷；0.5.0 用侧栏替掉了那排 tab，
 该缺陷自然消失 ⇒ 按计划**不再批准 0.4.2**。⚠️ 0.4.1 也在 registry 上被 stage 过、内容带缺陷，**不要批准它**。
 
 发布前检查：
 
-1. `pnpm typecheck`（0 错误）＋ `pnpm test`（81 passed ｜ 1 skipped；带上联调环境变量则 82）＋ `pnpm build`
+1. `pnpm typecheck`（0 错误）＋ `pnpm test`（82 passed ｜ 1 skipped；带上联调环境变量则 83）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
 3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.5.0**（与 spec 同步；0.5.0 起面板版本跟 spec 走）

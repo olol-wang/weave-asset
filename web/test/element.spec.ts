@@ -375,6 +375,32 @@ describe('面板 · 大图预览', () => {
     expect(el.shadowRoot?.querySelector('.overlay')).toBeNull()
   })
 
+  it('模态里点「查看」⇒ 预览层必须盖在模态**之上**（否则看起来像没反应）', async () => {
+    const backend = createFakeBackend()
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const pending = el.pickAsset()
+    await settle(el)
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+
+    // 真机缺陷：预览与选择器模态同 z-index，而预览排在模态**前面** ⇒ 被盖住。
+    // 判据用 DOM 顺序（happy-dom 不算层叠）+ 显式的 .overlay--front。
+    const overlays = Array.from(el.shadowRoot?.querySelectorAll('.overlay') ?? [])
+    const pickerIndex = overlays.findIndex((node) => node.querySelector('.shell') !== null)
+    const previewIndex = overlays.findIndex((node) => node.querySelector('.preview') !== null)
+    expect(pickerIndex).toBeGreaterThanOrEqual(0)
+    expect(previewIndex).toBeGreaterThan(pickerIndex)
+    expect(overlays[previewIndex]?.classList.contains('overlay--front')).toBe(true)
+    // 预览按内容自适应高度（选择器那块的 860px 固定高度不适合看小图）
+    expect(el.shadowRoot?.querySelector('.modal--preview')).not.toBeNull()
+
+    // 收尾：取消模态，别让 Promise 悬挂
+    const pickerModal = el.shadowRoot?.querySelector('.modal .shell')?.closest('.modal')
+    ;(pickerModal?.querySelector('.modal__close') as HTMLButtonElement | null)?.click()
+    await expect(pending).resolves.toBeNull()
+  })
+
   it('预览层里按 Esc 能关掉', async () => {
     const backend = createFakeBackend()
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })

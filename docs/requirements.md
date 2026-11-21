@@ -135,7 +135,7 @@
 | A1 | Go 实现跑绿 `spec/testdata/cases.json` **全部用例**（每用例独立干净环境） |
 | A2 | **反向控制通过**：删掉任一规则 ⇒ 恰有以它为 `decider` 的用例变红 |
 | A3 | 面板在 Vue 里能选图并回传 URL；且**脱离 Vue 也能用** · ✅ Vue 宿主 2 条（`vue-host.spec.ts`，假后端）＋ 脱离 Vue 走 IIFE（`iife.spec.ts` ＋ 纯 HTML 演示页）＋ 真浏览器跨源验收（多选 / 方向键 / 英文包） |
-| A4 | 面板只依赖 HTTP API —— 换一个假后端也能工作 · ✅ 假后端跑 81 条 DOM 断言；另有 `integration.spec.ts` 打**真 Go 服务**（上传 → 列表 → 选中 → 按回传的相对路径取到媒体字节 200，51 passed） |
+| A4 | 面板只依赖 HTTP API —— 换一个假后端也能工作 · ✅ 假后端跑 82 条 DOM 断言；另有 `integration.spec.ts` 打**真 Go 服务**（上传 → 列表 → 选中 → 按回传的相对路径取到媒体字节 200，51 passed） |
 | A5 | weave-editor 带 `pickAsset` prop，内核里能选到素材库里的图 · ✅ **已完成**：内核接缝（`b039948`）＋ 面板 0.4.0（`af6d8d5`）＋ weave-editor 的 `/asset-picker` 演示页真浏览器验收 —— 图片入口只列图片、媒体入口只列视频/音频、面板主题跟随编辑器、选中后回填并插入 `<img>` / `<video>` |
 | A6 | cms-kny 接入后，编辑器里能选到素材库图，且存量媒体不受影响 |
 | A7 | **与 cms-kny 的差异已显式登记**（`spec/provenance.md`）**且 cms-kny 现有测试继续全绿**（v0.2.0 改写：原「字节级一致」已被证伪 —— cms-kny 对 JPEG/PNG/GIF 是重编码，weave-asset 按 R7 走保字节） |
@@ -147,10 +147,10 @@
 | --- | --- | --- |
 | S0 | `spec/` 契约包（含契约测试向量） | ✅ 已完成并推送（v0.1.0 → **v0.5.0**） |
 | S1 | Go 实现（对照 spec 写，跑 testdata 自证） | ✅ **完成** · A1 **47/47 绿** ＋ A2 **32 变异全证伪**（Windows 与 Linux 一致）· R10 三条部署期检查在 **Linux 全过** · **已在阿里云 ECS 真机部署并跑通真实上传**（容器内 doctor 3/3）· spec **v0.5.0** |
-| S2 | 选择器面板 | ✅ **已落地并发布**（20 张票全 resolved：`web/` 自定义元素 + lit 3，ESM ＋ IIFE ＋ `.d.ts`）· 假后端 81 条 ＋ 真后端联调 1 条 ＋ 真浏览器跨源验收 · npm **`@juzee/weave-asset-picker@0.4.0`**（`npm stage publish` → 浏览器批准；直发被 `E_STAGE_REQUIRED` 挡） |
+| S2 | 选择器面板 | ✅ **已落地并发布**（20 张票全 resolved：`web/` 自定义元素 + lit 3，ESM ＋ IIFE ＋ `.d.ts`）· 假后端 82 条 ＋ 真后端联调 1 条 ＋ 真浏览器跨源验收 · npm **`@juzee/weave-asset-picker@0.4.0`**（`npm stage publish` → 浏览器批准；直发被 `E_STAGE_REQUIRED` 挡） |
 | S3 | weave-editor 加 `AssetPickerHandler` / `pickAsset` prop（**另一个仓**） | ✅ **内核侧完成并推送**（`b039948`，门禁全绿：types 0 错误 / 563 条 DOM 断言 / locale 12+6 条 / theme / print）· 未发版 |
 | S4 | cms-kny 接入（第一个消费方） | ⬜ |
-| S5 | 素材管理器（**0.5.0**）：逻辑文件夹 + 页码分页 + 文件/文件夹上传 + 管理动作 | ✅ **代码完成**（47 向量 / 32 变异 / 81 面板断言全绿 ＋ 真浏览器逐项验收）· 待 npm 发布 |
+| S5 | 素材管理器（**0.5.0**）：逻辑文件夹 + 页码分页 + 文件/文件夹上传 + 管理动作 | ✅ **代码完成**（47 向量 / 32 变异 / 82 面板断言全绿 ＋ 真浏览器逐项验收）· 待 npm 发布 |
 
 ## 11. 风险与已知弱点
 
