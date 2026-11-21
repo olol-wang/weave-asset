@@ -18,18 +18,19 @@ import { spawnSync } from 'node:child_process'
 /**
  * ⚠️ Windows 上必须过 shell：本机 `pnpm` 是 `pnpm.CMD`，而 Node 20+ 拒绝无 shell 直接
  * spawn `.cmd`（`EINVAL`）；写成无扩展名的 `pnpm` 又会 `ENOENT`（CreateProcess 不做 PATHEXT 展开）。
- * 传给 shell 的参数全部是**写死的字面量**（不拼接任何外部输入）⇒ 没有注入面。
+ *
+ * ⚠️ 但**不要**写成 `spawnSync('pnpm', [...args], { shell: true })` —— Node 24 会为此报
+ * `DEP0190`（「args 与 shell 同用时未转义、只做拼接」）。这里把整条命令作为**单个字符串**
+ * 交给 shell，且全部是写死的字面量、不拼接任何外部输入 ⇒ 既没有注入面，也没有该告警。
  */
-const USE_SHELL = process.platform === 'win32'
-
 const STEPS = [
-  ['面板 · 类型检查（tsc --noEmit）', ['-C', 'web', 'typecheck']],
-  ['面板 · 测试（vitest run）', ['-C', 'web', 'test']],
-  ['面板 · 构建（ESM + IIFE + d.ts）', ['-C', 'web', 'build']],
+  ['面板 · 类型检查（tsc --noEmit）', 'pnpm -C web typecheck'],
+  ['面板 · 测试（vitest run）', 'pnpm -C web test'],
+  ['面板 · 构建（ESM + IIFE + d.ts）', 'pnpm -C web build'],
 ]
 
-function run(command, args) {
-  return spawnSync(command, args, { stdio: 'inherit', cwd: repoRoot(), shell: USE_SHELL })
+function run(commandLine) {
+  return spawnSync(commandLine, { stdio: 'inherit', cwd: repoRoot(), shell: true })
 }
 
 /** 仓库根（钩子可能从任意子目录被调起）。 */
@@ -50,16 +51,16 @@ function fail(step) {
 }
 
 // 前置：pnpm 必须在 PATH 上。**不静默跳过** —— 跳过等于「看起来跑过了」。
-const probe = spawnSync('pnpm', ['--version'], { encoding: 'utf8', shell: USE_SHELL })
+const probe = spawnSync('pnpm --version', { encoding: 'utf8', shell: true })
 if (probe.status !== 0 || !String(probe.stdout).trim()) {
   console.error('✗ pre-push 找不到可用的 `pnpm`；本仓推送门禁需要它。')
   console.error('  装好 pnpm 再推，或 `git push --no-verify` 绕过。')
   process.exit(1)
 }
 
-for (const [label, args] of STEPS) {
+for (const [label, commandLine] of STEPS) {
   console.log(`\n▶ ${label}`)
-  const result = run('pnpm', args)
+  const result = run(commandLine)
   if (result.status !== 0) fail(label)
 }
 
