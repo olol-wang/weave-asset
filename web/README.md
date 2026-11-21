@@ -122,7 +122,8 @@ weave-asset-picker {
 
 ```bash
 pnpm install
-pnpm test        # 31 条：契约（假后端）＋ 产物（真 IIFE）＋ Vue 宿主（真 createApp）
+pnpm test        # 51 条：契约（假后端 47）＋ 产物（真 IIFE 1）＋ Vue 宿主（真 createApp 2）
+                 # 另有 1 条打真 Go 服务的联调，未设环境变量时**跳过**（不假装通过）
 pnpm typecheck   # 0 错误
 pnpm build       # ESM + IIFE + d.ts
 ```
@@ -134,26 +135,37 @@ pnpm build       # ESM + IIFE + d.ts
 
 | 产物 | 大小 | gzip |
 | --- | --- | --- |
-| `dist/index.js`（ESM，含 lit） | 42.9 kB | **14.2 kB** |
-| `dist/index.iife.js`（`<script>` 直接用） | 31.6 kB | **11.3 kB** |
+| `dist/index.js`（ESM，含 lit） | 55.2 kB | **18.2 kB** |
+| `dist/index.iife.js`（`<script>` 直接用） | 38.7 kB | **13.4 kB** |
+
+（两个 `.map` 也会一起发布 ≈ 220 kB —— 出问题能定位到源码；不想发就加 `"sourcemap": false`。）
 
 🔒 **零外部 CDN**（N9）：产物里没有任何 `http(s)://` 外链；图标是字符/内联样式，不引字体。
 
 ## 发布前检查清单（**尚未发布**）
 
-1. `pnpm typecheck`（0 错误）＋ `pnpm test`（全绿）＋ `pnpm build`
-2. `npm pack --dry-run` 检查内容：只应有 `dist/`（`files: ["dist"]`）
-3. 包名 `@juzee/weave-asset-picker`，版本跟 spec 走（当前 **0.3.0**）
+1. `pnpm typecheck`（0 错误）＋ `pnpm test`（50 passed ｜ 1 skipped；带上联调环境变量则 51）＋ `pnpm build`
+2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
+   `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
+3. 包名 `@juzee/weave-asset-picker`，版本跟 spec 走（当前 **0.3.0**）；scope 包**必须** `--access public`
 4. ⚠️ **发布凭据**：npm 的 OIDC（trusted publishing）只支持 GitHub/GitLab/CircleCI ⇒ 本仓在 Gitee
    ⇒ 只能「网页建带 `bypass 2fa` 的 GAT」或把仓镜像到 GitHub
 5. ⚠️ `<script>` 分发要**自托管**产物（走 unpkg/jsdelivr 会违反 N9）
+6. 发布动作（凭据就位后）：
+
+   ```bash
+   npm -C web publish --access public
+   ```
+
+   发完立刻：`npm view @juzee/weave-asset-picker version`、`npm token revoke`（一次性 token 用完即废）。
 
 ## 覆盖边界（诚实登记）
 
 | 已做 | 未做 |
 | --- | --- |
-| 列表 / 类型 / 关键词 / 前缀 / 游标分页 / 缩略图 / 大图预览 / 上传 / 模态选择 | 多选、拖拽粘贴上传 |
-| 按 `code` 判断错误（401 与 403 文案不同） | 面板自身 i18n 插槽（v1 只出中文，文案集中在 `ERROR_COPY`） |
-| `Tab`/`Enter`/`Esc` ＋ ARIA（`role="list"`、`aria-live`） | 方向键网格导航、完整焦点陷阱 |
-| 暗色跟随系统 ＋ CSS 变量覆盖 | 真实浏览器 E2E（现在只有 happy-dom ＋ 产物级 ＋ 真 Vue 挂载）|
-| 双产物 ＋ 类型声明 ＋ 零外链 | 编辑/删除资产（那是**管理**能力，选择器不做）|
+| 列表 / 类型 / 关键词 / 前缀 / 游标分页 / 缩略图 / 大图预览 / 上传 / 模态选择 / **多选（`pick-many`）** | **完整焦点陷阱**（模态内 `Tab` 不会绕回，只保证 `Esc` 归还焦点）|
+| 按 `code` 判断错误（401 与 403 文案不同） | 编辑 / 删除资产（那是**管理**能力，选择器不做）|
+| **`Tab` ＋ 方向键网格导航（含 `Home`/`End`、roving tabindex）** ＋ ARIA（`role="list"`、`aria-selected`/`aria-current`、`aria-live`）| **自动化 E2E**（真浏览器验收是人工跑的脚本，没进 CI）|
+| **拖拽 / 粘贴上传**、**i18n 插槽（zh/en ＋ `messages` 深度覆盖）** | 语言包只做 zh/en（其它语言靠 `messages` 覆盖整表）|
+| 暗色跟随系统 ＋ CSS 变量覆盖 | |
+| 双产物 ＋ 类型声明 ＋ 零外链 | |
