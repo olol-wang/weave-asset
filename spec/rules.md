@@ -1,7 +1,12 @@
-# 规则：校验与存储口径（R1–R12）
+# 规则：校验与存储口径（R1–R16）
 
 > 每条规则带编号。实现里若与本文不一致，**默认是 spec 错了**，而不是「实现不一样」。
 > `testdata/cases.json` 的每条用例标注 `covers`（守哪条）与 `decider`（哪条规则决定结果）。
+>
+> **v0.5.0 变更**：新增 **R13 素材文件夹路径** / **R14 文件夹操作** / **R15 分页与排序** / **R16 文件夹列表**，
+> 以及错误码 `folder_not_empty`。⚠️ **落盘口径一个字都没动** —— 文件夹是**逻辑路径**，
+> 不进存储路径（R1 的 `YYYY/MM` 照旧），因此已发布内容的 URL 不受影响。动机见
+> [`docs/adr/0005-asset-folder-is-metadata.md`](../docs/adr/0005-asset-folder-is-metadata.md)。
 >
 > **v0.4.0 变更**：类型从 3 档扩到 **5 档**（新增 `video` / `audio`）——
 > R3 推导表、R4 白名单、R5.1 魔数表、R6 体积分档同步扩；R5.2 / R7 / 派生图
@@ -217,6 +222,68 @@
 - ⚠️ **资产记录里不存绝对域名** ⇒ 服务换域名 / 换 CDN 不影响已发布内容。
 - 拼接责任在调用方（宿主页面 / 面板）。
 
+## R13 素材文件夹路径
+
+- `folder` 是资产的**逻辑归类路径**，**不参与寻址** —— 落盘位置仍只由 R1 决定（`YYYY/MM/<ULID>.<ext>`）。
+  改文件夹**不改** `url` ⇒ 已发布内容不会失效（与 R2 同一条理由）。
+- 规范化顺序固定（一条链上做完，不许各实现自己发明顺序）：
+  1. `\` 统一替换为 `/`；
+  2. 去掉首尾 `/`；
+  3. 按 `/` 切片后**丢弃空段**（`a//b` ⇒ `a/b`）；
+  4. 每段去掉首尾空白，再去掉首尾的点；**去掉后为空的段一并丢弃**
+     （因此 `./`、`..` 会**消失**而不是报错 —— 文件夹不参与寻址，丢掉比报错更省事；
+     例如 `\a//b/./c/` ⇒ `a/b/c`）；
+  5. 校验：段内**含控制字符或零宽字符**（`U+200B`–`U+200D`、`U+FEFF`）⇒ `invalid_request`；
+  6. 段数 **≤ 8** 段、每段 **≤ 64 rune**（规范化之后按段数）。
+- 空串 = **根**（不属于任何文件夹）。
+- **大小写敏感**：`Photos` 与 `photos` 是两个不同的文件夹。
+- 不合法 ⇒ `invalid_request`，`detail.reason` 取：
+  `invalid_folder_path`（含控制字符 / 零宽字符）、`folder_too_deep`（超段数）、`folder_segment_too_long`（超段长）。
+- ⚠️ **文件夹不进存储路径**：换本地盘 / S3 / OSS 都不改变这一条（对象存储本来也没有目录，
+  key 是扁平字符串，`/` 只是字符）。
+
+## R14 文件夹操作
+
+- **创建**：`POST /folders`，body `{ "path": "a/b" }`，返回 `{ path, created }`，状态码 `200`。
+  - **幂等**：已存在 ⇒ `created: false`，**不是** 409 —— 宿主的上传流程会把「目录已存在」当正常路径。
+  - **隐式建祖先**（`mkdir -p`）：创建 `a/b` 时若 `a` 不存在，一并创建。
+- **上传时带 `folder`**：目标文件夹不存在 ⇒ **隐式创建**（与创建同一条 `mkdir -p` 口径）。
+- **删除**：`DELETE /folders?path=a/b`，**只允许删空文件夹** ——
+  有直属资产、或有任何子文件夹 ⇒ `409 folder_not_empty`。
+  ⚠️ **不做级联删除**：一次点击删掉 N 个可能正被正文引用的资产，而**引用检查属宿主**
+  （`auth.md` §6 / D8），服务看不见引用。
+- **移动资产**：`PATCH /assets/{id}` 的 `folder` 字段。
+  - 只改 `folder`：**不动** `storage_path`、**不动** `url`（R2 / R12）。
+  - 目标文件夹不存在 ⇒ `invalid_request`（`detail.reason = folder_not_found`）——
+    ⚠️ 与上传的「隐式创建」刻意不同：上传是一次新写入，移动是改既有记录，
+    移动到一个拼错的目录应当报错而不是悄悄造一个空目录。
+- **改名 / 移动文件夹本身**：v1 **不做**（要批量改所有后代路径），属后续版本。
+- **授权**：目录前缀授权（令牌 claim `folder`）**仍按 `storage_path` 判**，与资产的 `folder` 无关 ⇒
+  受限令牌不能靠「移动」把资产挪到自己无权的位置（存储位置根本没变）。
+
+## R15 分页与排序
+
+- `limit` ＋ **二选一**：`cursor`（游标）或 `offset`（偏移）。
+  - 两者**同时出现** ⇒ `invalid_request`（`detail.reason = cursor_offset_conflict`）。
+  - `offset` 必须是 `>= 0` 的整数。
+- **排序必须确定**：`created_at DESC, id DESC`（现有实现即此）。
+  ⚠️ 只用 `created_at` 排序不够 —— 同一毫秒入库的两条会在翻页时**重复或漏掉**。
+- `total` = **同一组筛选**下的资产总数（**文件夹不计入**）。
+- `offset` 超出总数 ⇒ 返回空 `items`，`total` 照常。
+
+## R16 文件夹列表
+
+- `GET /folders?parent=&kind=`：返回 **parent 的直接子级**（不含更深层，也不含 parent 自己）；
+  `parent` 缺省 = 根。
+- `kind` 与 R3 同口径（可多值、或关系）。给了 `kind` ⇒
+  - 只返回**子树内存在匹配资产**的文件夹（即 `asset_count > 0`）；
+  - `asset_count` = 该文件夹**子树内**匹配 `kind` 的资产数（**不是**直属数）。
+    ⚠️ 算直属数会让「图片全在子文件夹里」的父目录显示 0 并被误藏 —— 这是刻意的取舍。
+- 未给 `kind` ⇒ 返回全部直接子级，`asset_count` = 子树内资产总数。
+- 每项还带 `folder_count`（直接子文件夹数），界面用它判断「能不能删」。
+- 排序：`path` 升序（字节序）。
+- v1 **不分页**：`limit` 默认 200、上限 500，超出时按顺序截断并返回 `truncated: true`（不静默）。
+
 ---
 
 ## 规则 → 契约测试向量对照
@@ -241,6 +308,10 @@
 | R9 文件名清洗 | `dirty-filename` | `../../evil.png` ⇒ `evil.png`；控制字符被删 |
 | R11 关键词检索 | `keyword-search` | 大小写不敏感 ＋ alt 列参与 |
 | R12 URL 相对化 | `relative-url-only` | `url` 以 `/` 开头、不含域名 |
+| **R13 文件夹路径规范化** | `folder-path-normalized` | `"\a//b/./c"` ⇒ `a/b/c`；超段数 / 非法段 ⇒ `invalid_request` ＋ `detail.reason` |
+| **R14 文件夹操作** | `folder-create-idempotent` ＋ `folder-delete-nonempty` ＋ `asset-move-keeps-url` ＋ `folder-implicit-on-upload` | 幂等创建（`created` 两次不同）、非空拒删（409）、移动后 `url` / `storage_path` 不变 |
+| **R15 分页** | `list-offset-pagination` ＋ `list-offset-cursor-conflict` | offset 切片与 `total` 对得上；`offset`＋`cursor` 同时给 ⇒ `invalid_request` |
+| **R16 文件夹列表** | `folders-list-kind-aware` | 只返直接子级；`kind` 感知的**子树**计数；`folder_count` |
 | **R10 落盘权限 / 目录 404** | ⚠️ **部署期检查**（`cases.json` 的 `deployment_checks`） | API 看不到文件权限 ⇒ 不在 API 用例内；由实现提供的自检命令覆盖 |
 | **D1 派生图档位与命名** | `derivative-naming-and-tiers` | 同目录同词干 `<词干>_<宽度>.<扩展名>` |
 | **D2 只缩小不放大** | `derivative-not-upscaled` | 源图比最小档位还小 ⇒ 一档都不生成 |

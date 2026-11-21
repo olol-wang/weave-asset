@@ -27,6 +27,7 @@
 | `forbidden` | 403 | scope 不足 / 目录无权 | `auth.md` |
 | `not_found` | 404 | 资产不存在或已删除 | — |
 | `name_taken` | 409 | 同目录同名冲突 | 仅在启用「展示名唯一」时；v1 默认不启用 |
+| `folder_not_empty` | 409 | 想删的文件夹里还有资产或子文件夹 | R14（**不做级联删除**） |
 | `unsupported_type` | 415 | 类型不在白名单 / 魔数不匹配 | R4、R5.1、R5.3 |
 | `svg_not_allowed` | 415 | SVG 被显式拒绝 | R4 |
 | `too_large` | 413 | 超体积上限 | R6 |
@@ -67,5 +68,7 @@
 | `too_large` | 提示大小上限（用 `detail.max_bytes`） |
 | `corrupt_image` | 提示「文件内容不是有效图片」 |
 | `storage_error` / `derivative_failed` | 提示可重试 |
+| `folder_not_empty` | 提示「文件夹里还有素材或子文件夹，先移走或删空」 |
+| `invalid_request`（看 `detail.reason`） | `folder_not_found` / `folder_too_deep` / `folder_segment_too_long` / `invalid_folder_path` 都有具体文案；`cursor_offset_conflict` 说明分页参数冲突 |
 
 ⚠️ 面板**不得**把这些码翻译成英文再显示给中文用户；`message` 是中文兜底，��码表由面板自己的 i18n 决定。

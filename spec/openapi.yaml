@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: weave-asset API
-  version: 0.4.0
+  version: 0.5.0
   summary: 资产库（素材库）服务契约 —— 语言无关
   description: |
     **这份 OpenAPI 是契约，不是实现文档。**
@@ -23,6 +23,8 @@ security:
 tags:
   - name: assets
     description: 资产的增删查改
+  - name: folders
+    description: 素材文件夹（**逻辑路径**，不进存储路径 —— rules.md R13）
   - name: upload
     description: 上传（multipart 中转 / 直传两段式）
 
@@ -48,9 +50,23 @@ paths:
             type: string
             enum: [image, video, audio, document, other]
             example: video,audio
+        - name: folder
+          in: query
+          description: |
+            素材文件夹**精确**过滤（R13 / R14）。语义有三档，别混：
+
+            - **不传** ⇒ 不限文件夹（全局，搜索用这个）；
+            - **传空串**（`?folder=`）⇒ 只要**根**下的资产；
+            - 传 `a/b` ⇒ 只要**该文件夹直属**的资产（不含子文件夹）。
+
+            ⚠️ 文件夹是逻辑路径，**不参与寻址** —— 与 `prefix`（存储目录 `YYYY/MM`）不是一回事。
+          schema:
+            type: string
         - name: q
           in: query
-          description: 关键词
+          description: |
+            关键词。扫 `filename` 与 `alt` 两列（R11），**不扫**文件夹名。
+            ⚠️ 搜索时面板会**不传** `folder` ⇒ 搜索是全局的（见 `folder` 参数的「不传」那一档）。
           schema:
             type: string
         - name: prefix
@@ -70,6 +86,15 @@ paths:
           description: 上一页返回的 `next_cursor`；首页不传
           schema:
             type: string
+        - name: offset
+          in: query
+          description: |
+            偏移分页（R15）。**与 `cursor` 二选一** —— 同时出现 ⇒ `invalid_request`
+            （`detail.reason = cursor_offset_conflict`）。
+            ⚠️ 排序是 `created_at DESC, id DESC`（确定的），否则翻页会重复或漏项。
+          schema:
+            type: integer
+            minimum: 0
       responses:
         '200':
           description: OK
@@ -107,6 +132,11 @@ paths:
                 filename:
                   type: string
                   description: 展示名（会被清洗 R9；**不参与寻址** R2）
+                folder:
+                  type: string
+                  description: |
+                    目标素材文件夹（逻辑路径，R13）。缺省 = 根。
+                    ⚠️ 不存在时**隐式创建**（`mkdir -p`，R14）—— 与 `PATCH` 的移动语义不同。
                 derivatives:
                   type: string
                   enum: [sync, async]
@@ -160,10 +190,12 @@ paths:
           $ref: '#/components/responses/NotFound'
     patch:
       tags: [assets]
-      summary: 改展示名 / 替代文本
+      summary: 改展示名 / 替代文本 / 所属文件夹
       description: |
         ⚠️ **不改寻址**：改 `filename` 不会让已发布内容里的 URL 失效（R2）。
-        ⚠️ v1 **不支持移动目录**（会改 `storage_path`）—— 那是 major 变更。
+        ⚠️ `folder` 是**移动**（R14）：只改逻辑归类，`storage_path` 与 `url` 都不变。
+        目标文件夹必须已存在 ⇒ 否则 `invalid_request`（`detail.reason = folder_not_found`）。
+        ⚠️ v1 **不支持**改 `storage_path`（物理搬文件）—— 那是 major 变更。
       requestBody:
         required: true
         content:
@@ -175,6 +207,9 @@ paths:
                   type: string
                 alt:
                   type: string
+                folder:
+                  type: string
+                  description: 目标文件夹路径（R13 规范化后精确匹配）；空串 = 移到根
       responses:
         '200':
           description: OK
@@ -234,6 +269,108 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /folders:
+    get:
+      tags: [folders]
+      summary: 列直接子文件夹（R16）
+      description: |
+        返回 `parent` 的**直接子级**（不含更深层，也不含 `parent` 自己）。`parent` 缺省 = 根。
+
+        ⚠️ **`asset_count` 是子树计数**：给了 `kind` 时只返回「子树内存在匹配资产」的文件夹，
+        且 `asset_count` 数是**子树内**匹配数，不是直属数（否则「图片全在子目录里」的父目录会被误藏，见 R16）。
+      parameters:
+        - name: parent
+          in: query
+          description: 父文件夹路径；缺省 = 根（空串与不传等价）
+          schema:
+            type: string
+        - name: kind
+          in: query
+          description: 与 `/assets` 的 `kind` 同口径（可多值、或关系）；给了它就按**子树**匹配数过滤
+          schema:
+            type: string
+            enum: [image, video, audio, document, other]
+            example: video,audio
+        - name: limit
+          in: query
+          description: v1 不分页（R16）；超出按 path 升序截断并置 `truncated`
+          schema:
+            type: integer
+            default: 200
+            minimum: 1
+            maximum: 500
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FolderList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [folders]
+      summary: 创建文件夹（幂等，`mkdir -p`）
+      description: |
+        幂等：已存在 ⇒ `created: false`，**不是** 409（R14）。
+        祖先不存在时一并创建（`mkdir -p`）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path:
+                  type: string
+                  example: photos/2024
+                  description: 逻辑路径（R13 规范化后再校验与落库）
+      responses:
+        '200':
+          description: 已就绪（`created` 表示这一次是否真的创建了）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FolderCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/StorageError'
+    delete:
+      tags: [folders]
+      summary: 删除空文件夹
+      description: |
+        **只允许删空文件夹**（无直属资产、无子文件夹）⇒ 否则 `409 folder_not_empty`（R14）。
+        ⚠️ 不做级联删除：引用检查属宿主（`auth.md` §6）。
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: 已删除
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -292,6 +429,11 @@ components:
           description: 剥离 EXIF 后、生成派生图前的原始字节（R8）
         alt:
           type: [string, 'null']
+        folder:
+          type: string
+          description: |
+            素材文件夹**逻辑路径**（R13），空串 = 根。**不参与寻址** —— 与 `url` 无关。
+            ⚠️ 可选字段：0.5.0 之前的服务端不返回它，消费方必须容忍缺失。
         state:
           type: string
           enum: [pending, ready, failed]
@@ -340,10 +482,51 @@ components:
             $ref: '#/components/schemas/Asset'
         total:
           type: integer
-          description: 同一组筛选下的总条数
+          description: 同一组筛选下的总条数（**文件夹不计入**）
         next_cursor:
           type: [string, 'null']
           description: 下一页游标；没有下一页时为 null
+
+    Folder:
+      type: object
+      required: [path, asset_count, folder_count]
+      properties:
+        path:
+          type: string
+          description: 逻辑路径（无首尾斜杠、无空段 —— R13）
+        name:
+          type: string
+          description: 最后一段，便于界面直接渲染
+        asset_count:
+          type: integer
+          description: |
+            **子树内**资产数：给了 `kind` ⇒ 只数匹配 `kind` 的；未给 ⇒ 子树总数（R16）。
+        folder_count:
+          type: integer
+          description: 直接子文件夹数（界面据此判断「能不能删」，R14）
+
+    FolderList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Folder'
+        truncated:
+          type: boolean
+          description: 是否因 `limit` 截断（R16：不静默）
+
+    FolderCreated:
+      type: object
+      required: [path, created]
+      properties:
+        path:
+          type: string
+          description: 规范化后的路径
+        created:
+          type: boolean
+          description: 这一次是否真的创建了（幂等：已存在 ⇒ false）
 
     UploadTarget:
       type: object
@@ -373,6 +556,7 @@ components:
             - forbidden
             - not_found
             - name_taken
+            - folder_not_empty
             - unsupported_type
             - svg_not_allowed
             - too_large

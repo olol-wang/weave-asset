@@ -1,5 +1,5 @@
 {
-  "spec_version": "0.4.0",
+  "spec_version": "0.5.0",
   "isolation": "each-case",
   "note": [
     "每个用例必须在**干净环境**（空库 + 空存储）里独立跑 —— 否则 total 之类的断言会互相污染。",
@@ -8,7 +8,9 @@
     "    若某条规则被删掉后没有用例变红 ⇒ 那条规则从未被证伪 ⇒ 探针失效。",
     "期望字段：accepted=false 时用 code；accepted=true 时用其余断言字段。",
     "⚠️ 新增断言字段（0.2.0）：pixel_bytes_identical（剥离 EXIF 后图像数据逐字节未变）、",
-    "    derivatives（期望存在的派生图：width ＋ url_pattern 正则）、derivative_count（派生图总数）。"
+    "    derivatives（期望存在的派生图：width ＋ url_pattern 正则）、derivative_count（派生图总数）。",
+    "⚠️ 新增断言字段（0.5.0）：folder（资产所属逻辑文件夹）、item_count（列表条数）、created（文件夹是否真的创建）、",
+    "    reason（错误体的 detail.reason）、storage_path_unchanged（移动不动落盘位置）、folders（/folders 的期望）。"
   ],
   "cases": [
     {
@@ -670,6 +672,197 @@
             "state": "ready",
             "stored_bytes_identical": true
           }
+        }
+      ]
+    },
+    {
+      "id": "folder-path-normalized",
+      "covers": ["R13"],
+      "decider": "R13",
+      "why": "文件夹路径按 R13 归一：反斜杠、空段、首尾的点与斜杠都被吃掉；落盘位置完全不受影响。",
+      "then": [
+        {
+          "op": "create_folder",
+          "path": "\\a//b/./c/",
+          "expect": { "folder": "a/b/c", "created": true }
+        },
+        {
+          "op": "create_folder",
+          "path": "a/b/c",
+          "expect": { "folder": "a/b/c", "created": false }
+        }
+      ]
+    },
+    {
+      "id": "folder-create-idempotent",
+      "covers": ["R14"],
+      "decider": "R14",
+      "why": "创建是幂等的（mkdir -p 口径）：第二次必须 created=false，**不是** 409；祖先一并创建。",
+      "then": [
+        {
+          "op": "create_folder",
+          "path": "photos/2024",
+          "expect": { "created": true, "folder": "photos/2024" }
+        },
+        {
+          "op": "create_folder",
+          "path": "photos/2024",
+          "expect": { "created": false, "folder": "photos/2024" }
+        },
+        {
+          "op": "create_folder",
+          "path": "photos",
+          "expect": { "created": false, "folder": "photos" }
+        }
+      ]
+    },
+    {
+      "id": "folder-delete-nonempty",
+      "covers": ["R14"],
+      "decider": "R14",
+      "why": "非空文件夹不能删（**不做级联删除**：引用检查属宿主）；把资产移走后就能删。",
+      "uploads": [
+        {
+          "file": "ok.png",
+          "submitted_filename": "a.png",
+          "folder": "busy",
+          "expect": { "accepted": true, "folder": "busy" }
+        }
+      ],
+      "then": [
+        {
+          "op": "delete_folder",
+          "path": "busy",
+          "expect": { "code": "folder_not_empty" }
+        },
+        {
+          "op": "patch",
+          "body": { "folder": "" },
+          "expect": { "folder": "" }
+        },
+        {
+          "op": "delete_folder",
+          "path": "busy",
+          "expect": {}
+        }
+      ]
+    },
+    {
+      "id": "folder-implicit-on-upload",
+      "covers": ["R14"],
+      "decider": "R14",
+      "why": "上传带 folder 时目录不存在要**隐式创建**（mkdir -p），随后在文件夹列表里能看到它。",
+      "uploads": [
+        {
+          "file": "ok.png",
+          "submitted_filename": "deep.png",
+          "folder": "photos/2024",
+          "expect": { "accepted": true, "folder": "photos/2024" }
+        }
+      ],
+      "then": [
+        {
+          "op": "list_folders",
+          "parent": "photos",
+          "expect": {
+            "folders": [{ "path": "photos/2024", "asset_count": 1, "folder_count": 0 }]
+          }
+        }
+      ]
+    },
+    {
+      "id": "asset-move-keeps-url",
+      "covers": ["R2", "R14"],
+      "decider": "R2",
+      "why": "移动资产只改 folder：storage_path 与 url 都不变 ⇒ 已发布内容不会失效（R2 的另一半）。",
+      "uploads": [
+        { "file": "ok.png", "submitted_filename": "m.png", "expect": { "accepted": true } }
+      ],
+      "then": [
+        {
+          "op": "create_folder",
+          "path": "archive",
+          "expect": { "created": true }
+        },
+        {
+          "op": "patch",
+          "body": { "folder": "archive" },
+          "expect": { "folder": "archive", "url_unchanged": true, "storage_path_unchanged": true }
+        }
+      ]
+    },
+    {
+      "id": "list-offset-pagination",
+      "covers": ["R15"],
+      "decider": "R15",
+      "why": "offset 按确定的排序切片；total 不随分页变化；越界返回空列表。",
+      "uploads": [
+        { "file": "ok.png", "submitted_filename": "p1.png", "expect": { "accepted": true } },
+        { "file": "ok.jpg", "submitted_filename": "p2.jpg", "expect": { "accepted": true } },
+        { "file": "ok.pdf", "submitted_filename": "p3.pdf", "expect": { "accepted": true } }
+      ],
+      "then": [
+        { "op": "list", "limit": 2, "offset": 0, "expect": { "total": 3, "item_count": 2 } },
+        { "op": "list", "limit": 2, "offset": 2, "expect": { "total": 3, "item_count": 1 } },
+        { "op": "list", "limit": 2, "offset": 9, "expect": { "total": 3, "item_count": 0 } }
+      ]
+    },
+    {
+      "id": "list-offset-cursor-conflict",
+      "covers": ["R15"],
+      "decider": "R15",
+      "why": "cursor 与 offset 同时出现 ⇒ invalid_request（reason=cursor_offset_conflict），不静默挑一个。",
+      "then": [
+        {
+          "op": "list",
+          "offset": 0,
+          "cursor": "0",
+          "expect": { "code": "invalid_request", "reason": "cursor_offset_conflict" }
+        }
+      ]
+    },
+    {
+      "id": "folders-list-kind-aware",
+      "covers": ["R16"],
+      "decider": "R16",
+      "why": "给了 kind ⇒ 只返子树里存在匹配资产的文件夹，且计数是**子树**匹配数（不是直属数）。",
+      "uploads": [
+        {
+          "file": "ok.png",
+          "submitted_filename": "img.png",
+          "folder": "mixed",
+          "expect": { "accepted": true }
+        },
+        {
+          "file": "ok.mp4",
+          "submitted_filename": "v1.mp4",
+          "folder": "mixed/sub",
+          "expect": { "accepted": true }
+        },
+        {
+          "file": "ok.webm",
+          "submitted_filename": "v2.webm",
+          "folder": "mixed/sub",
+          "expect": { "accepted": true }
+        }
+      ],
+      "then": [
+        {
+          "op": "list_folders",
+          "parent": "",
+          "kind": "image",
+          "expect": { "folders": [{ "path": "mixed", "asset_count": 1, "folder_count": 1 }] }
+        },
+        {
+          "op": "list_folders",
+          "parent": "",
+          "kind": "video",
+          "expect": { "folders": [{ "path": "mixed", "asset_count": 2, "folder_count": 1 }] }
+        },
+        {
+          "op": "list_folders",
+          "parent": "",
+          "expect": { "folders": [{ "path": "mixed", "asset_count": 3, "folder_count": 1 }] }
         }
       ]
     }

@@ -1,8 +1,19 @@
 # weave-asset 契约包（spec）
 
-> **状态：v0.4.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
+> **状态：v0.5.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
 > npm 包名与仓库地址待定（只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
+
+> **v0.5.0 变更（minor）**：新增**素材文件夹**与**偏移分页**。
+> 影响面：`Asset.folder`（**可选**字段）、`PATCH /assets/{id}` 接受 `folder`（移动）、
+> `POST /assets` 的 multipart 接受 `folder`、`GET /assets` 新增 `folder` / `offset` 参数、
+> 新增 `GET/POST/DELETE /folders`、新错误码 `folder_not_empty`、
+> 新规则 R13（路径规范化）/ R14（文件夹操作）/ R15（分页与排序）/ R16（文件夹列表）。
+> 判级依据：**落盘名、`YYYY/MM` 目录、派生图档位与命名、URL 形态全部未变** ⇒
+> 已发布内容不受影响，属 minor（见 §5 与判例）。⚠️ 文件夹是**逻辑路径**，
+> 不进入存储路径 —— 见 [`docs/adr/0005-asset-folder-is-metadata.md`](../docs/adr/0005-asset-folder-is-metadata.md)。
+> ⚠️ 兼容性：`folder` 是**可选**字段，老服务端不返回它；老客户端不传新参数时行为不变。
+> 升级要跑：`gen` → `verify` → `cmd/contract`（含 `-mutations`）。
 
 > **v0.4.0 变更（minor）**：类型从 3 档扩到 **5 档**，新增 `video` / `audio`。
 > 影响面：R3 推导表、R4 白名单（`video/mp4`、`video/webm`、`audio/mpeg`、`audio/wav`、`audio/ogg`）、
