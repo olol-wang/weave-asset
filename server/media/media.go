@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path"
@@ -80,6 +81,33 @@ type Rules struct {
 	DerivativeName bool // D1 派生图命名
 	NoUpscale      bool // D2 只缩小不放大
 	WebPToPNG      bool // D3 转码例外（WebP ⇒ PNG）
+
+	// —— v0.5.0 素材文件夹（R13–R16）——
+	//
+	// 下面五个都是**契约规则开关，供 cmd/contract 的 -mutations 反证用**。
+	// 正常部署一律保持「默认值」（全部 false），它们不对外暴露成部署配置。
+
+	// FolderNormalizeDisabled：R13 的反事实开关。
+	// true ⇒ 跳过路径规范化（`\a//b/./c` 原样入库）⇒ `folder-path-normalized` 变红。
+	FolderNormalizeDisabled bool
+	// FolderDeleteAllowNonEmpty：R14「只允许删空文件夹」的反事实开关。
+	// true ⇒ 允许删非空文件夹 ⇒ `folder-delete-nonempty` 的 409 断言变红。
+	FolderDeleteAllowNonEmpty bool
+	// FolderCountAllKinds：R16「asset_count 按 kind 的子树口径」的反事实开关。
+	// true ⇒ /folders 计数忽略 kind（既不过滤也不区分类型）⇒ `folders-list-kind-aware` 变红。
+	FolderCountAllKinds bool
+	// ListIgnoreOffset：R15 的反事实开关。
+	// true ⇒ offset 当 0 处理 ⇒ `list-offset-pagination` 的切片断言变红。
+	ListIgnoreOffset bool
+	// ListAllowCursorOffset：R15「cursor 与 offset 二选一」的反事实开关。
+	// true ⇒ 不拒绝两者同时出现（且不报 cursor_offset_conflict）。
+	ListAllowCursorOffset bool
+	// FolderCreateNotIdempotent：R14「创建文件夹幂等」的反事实开关。
+	// true ⇒ 已存在也报 created=true ⇒ `folder-create-idempotent` 的第二次创建变红。
+	FolderCreateNotIdempotent bool
+	// FolderNoImplicitCreate：R14「上传时隐式建目录」的反事实开关。
+	// true ⇒ 上传只给资产挂 folder、不建 `folders` 行 ⇒ `folder-implicit-on-upload` 变红。
+	FolderNoImplicitCreate bool
 }
 
 // DefaultRules 返回全部开启的规则集。
@@ -95,6 +123,14 @@ func DefaultRules() Rules {
 		SizeLimit: true, ExifStrip: true, Sha256: true, FilenameClean: true,
 		RenameKeepsURL: true, KeywordSearch: true, RelativeURL: true,
 		DerivativeName: true, NoUpscale: true, WebPToPNG: true,
+		// 文件夹相关五个开关的正常值都是 false（见各自的注释）。
+		FolderNormalizeDisabled:   false,
+		FolderDeleteAllowNonEmpty: false,
+		FolderCountAllKinds:       false,
+		ListIgnoreOffset:          false,
+		ListAllowCursorOffset:     false,
+		FolderCreateNotIdempotent: false,
+		FolderNoImplicitCreate:    false,
 	}
 }
 
@@ -294,6 +330,20 @@ func (s *Service) RecoverPending(ctx context.Context) (int, error) {
 func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset, error) {
 	now := s.opts.Now()
 
+	// ⓪ 素材文件夹（R13 / R14）：先规范化再校验，避免把非法路径写进库。
+	//
+	// ⚠️ 与 PATCH 的**移动**语义刻意不同：上传是一次新写入 ⇒ 目标不存在时
+	// **隐式创建**（与 POST /folders 同一条 mkdir -p 口径）。
+	folder, err := s.normalizeFolder(in.Folder)
+	if err != nil {
+		return model.Asset{}, err
+	}
+	if folder != "" && !s.rules.FolderNoImplicitCreate {
+		if _, err := s.st.EnsureFolder(ctx, folder); err != nil {
+			return model.Asset{}, errs.New(errs.CodeStorageError, map[string]any{"stage": "folder"})
+		}
+	}
+
 	// ① 魔数 → ② 二次解码 → ③ 白名单
 	det, err := s.detectType(in.Data, in.Filename)
 	if err != nil {
@@ -373,6 +423,7 @@ func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset
 		Kind:        det.Kind,
 		ByteSize:    int64(len(data)),
 		SHA256:      sum,
+		Folder:      folder,
 		State:       model.StateReady,
 		CreatedAt:   now.UTC(),
 		StoragePath: relPath,
@@ -534,6 +585,26 @@ func (s *Service) runAsyncTask(ctx context.Context, task asyncTask) {
 
 // List 列资产。
 func (s *Service) List(ctx context.Context, f model.ListFilter) (model.AssetList, error) {
+	// R15：cursor 与 offset **二选一**；同时出现 ⇒ invalid_request。
+	//
+	// ⚠️ 这条判定放在 service 而不是 httpapi：`ListAllowCursorOffset` 是契约开关，
+	// 必须在 service 层被真正读取，否则 -mutations 的 `list-offset-cursor-conflict`
+	// 反证不成立（关掉等于没关）。
+	if !s.rules.ListAllowCursorOffset && f.Cursor != "" && f.OffsetSet {
+		return model.AssetList{}, folderError(ReasonCursorOffsetConflict)
+	}
+	if s.rules.ListIgnoreOffset {
+		// 反向控制的变异：offset 当 0（返回首页）。
+		f.Offset, f.OffsetSet = 0, false
+	}
+	// folder 三档语义由指针表达（nil / "" / "a/b"），这里只做 R13 规范化。
+	if f.Folder != nil {
+		norm, err := s.normalizeFolder(*f.Folder)
+		if err != nil {
+			return model.AssetList{}, err
+		}
+		f.Folder = &norm
+	}
 	if !s.rules.KeywordSearch {
 		f.Query = ""
 	}
@@ -568,10 +639,16 @@ func (s *Service) Get(ctx context.Context, id string) (model.Asset, error) {
 	return a, nil
 }
 
-// Patch 改展示名 / alt。
+// Patch 改展示名 / alt / 所属素材文件夹。
 //
-// ⚠️ 改名**不改寻址**（R2）：展示名不参与寻址。
-func (s *Service) Patch(ctx context.Context, id string, filename *string, alt *string) (model.Asset, error) {
+// ⚠️ 改名**不改寻址**（R2）；改 folder 也不改 —— folder 是**逻辑归类**（R13）：
+// storage_path 与 url 都保持原样，已发布内容不会失效。
+//
+// ⚠️ folder 是**移动**：目标必须已存在 ⇒ 否则 `invalid_request`
+// （`detail.reason = folder_not_found`）。与上传的「隐式创建」刻意不同 ——
+// 上传是一次新写入，移动是改既有记录，移到一个拼错的目录应当报错而不是悄悄造空目录。
+// 空串 = 移到根（根恒存在）。
+func (s *Service) Patch(ctx context.Context, id string, filename *string, alt *string, folder *string) (model.Asset, error) {
 	current, err := s.st.Get(ctx, id)
 	if err != nil {
 		return model.Asset{}, errs.New(errs.CodeNotFound, nil)
@@ -584,7 +661,24 @@ func (s *Service) Patch(ctx context.Context, id string, filename *string, alt *s
 			newFilename = *filename
 		}
 	}
-	updated, err := s.st.UpdateMeta(ctx, id, &newFilename, alt)
+	var newFolder *string
+	if folder != nil {
+		norm, ferr := s.normalizeFolder(*folder)
+		if ferr != nil {
+			return model.Asset{}, ferr
+		}
+		if norm != "" {
+			exists, eerr := s.st.FolderExists(ctx, norm)
+			if eerr != nil {
+				return model.Asset{}, errs.New(errs.CodeStorageError, nil)
+			}
+			if !exists {
+				return model.Asset{}, folderError(ReasonFolderNotFound)
+			}
+		}
+		newFolder = &norm
+	}
+	updated, err := s.st.UpdateMeta(ctx, id, &newFilename, alt, newFolder)
 	if err != nil {
 		return model.Asset{}, errs.New(errs.CodeStorageError, nil)
 	}
@@ -620,4 +714,101 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return errs.New(errs.CodeStorageError, nil)
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// 素材文件夹（R13 / R14 / R16）
+// ---------------------------------------------------------------------------
+
+// normalizeFolder 是 R13 规范化的**唯一入口**（Upload / Patch / List / 文件夹端点都走它）。
+//
+// ⚠️ 它包一层 `FolderNormalizeDisabled`：那条规则是反向控制开关，
+// 只有 service 读得到 ⇒ 规范化不能散落在 httpapi 里（否则开关关掉也证伪不了）。
+func (s *Service) normalizeFolder(raw string) (string, error) {
+	if s.rules.FolderNormalizeDisabled {
+		return raw, nil
+	}
+	return NormalizeFolder(raw)
+}
+
+// CreateFolder 创建素材文件夹（R14）：幂等 ＋ 隐式建祖先。
+//
+// 返回规范化后的路径与「这一次是否真的创建了」。已存在 ⇒ created=false，
+// **不是** 409 —— 宿主的上传流程会把「目录已存在」当正常路径。
+func (s *Service) CreateFolder(ctx context.Context, raw string) (string, bool, error) {
+	path, err := s.normalizeFolder(raw)
+	if err != nil {
+		return "", false, err
+	}
+	if path == "" {
+		// 根不是可创建对象（空串 = 不属于任何文件夹）⇒ 幂等地返回 created=false。
+		return "", false, nil
+	}
+	created, cerr := s.st.EnsureFolder(ctx, path)
+	if cerr != nil {
+		return "", false, errs.New(errs.CodeStorageError, map[string]any{"stage": "folder"})
+	}
+	if s.rules.FolderCreateNotIdempotent {
+		created = true
+	}
+	return path, created, nil
+}
+
+// DeleteFolder 删除**空**文件夹（R14）。
+//
+// 有直属资产或有任何子文件夹 ⇒ `folder_not_empty`（409）。⚠️ **不做级联删除**：
+// 引用检查属宿主（auth.md §6），服务看不见引用。
+func (s *Service) DeleteFolder(ctx context.Context, raw string) error {
+	path, err := s.normalizeFolder(raw)
+	if err != nil {
+		return err
+	}
+	if path == "" {
+		// 根删不掉：它不是 folders 表里的记录。
+		return folderError(ReasonFolderInvalidPath)
+	}
+	derr := s.st.DeleteFolder(ctx, path)
+	if derr == nil {
+		return nil
+	}
+	if de, ok := errs.As(derr); ok {
+		if de.Code == errs.CodeFolderNotEmpty && s.rules.FolderDeleteAllowNonEmpty {
+			// 反向控制的变异：允许删非空 ⇒ 只删文件夹行（资产留着，成了无归属的
+			// folder 值）。正常路径永远不会走到这里。
+			if ferr := s.st.ForceDeleteFolder(ctx, path); ferr != nil {
+				return errs.New(errs.CodeStorageError, nil)
+			}
+			return nil
+		}
+		// folder_not_empty 等契约错误原样透出（HTTP 层按 code 定状态码）。
+		return de
+	}
+	if errors.Is(derr, store.ErrNotFound) {
+		return errs.New(errs.CodeNotFound, nil)
+	}
+	return errs.New(errs.CodeStorageError, nil)
+}
+
+// ListFolders 列 parent 的**直接**子文件夹（R16）。
+//
+// kind 给了 ⇒ 只返回「子树内存在匹配资产」的文件夹，asset_count 按子树口径只数匹配的；
+// 未给 ⇒ 返回全部直接子级，asset_count 是子树总数。
+func (s *Service) ListFolders(ctx context.Context, parent string, kinds []string, limit int) (model.FolderList, error) {
+	norm, err := s.normalizeFolder(parent)
+	if err != nil {
+		return model.FolderList{}, err
+	}
+	ks := kinds
+	if s.rules.FolderCountAllKinds {
+		// 反向控制的变异：计数忽略 kind（既不过滤也不区分类型）。
+		ks = nil
+	}
+	list, lerr := s.st.ListFolders(ctx, norm, ks, limit)
+	if lerr != nil {
+		return model.FolderList{}, errs.New(errs.CodeStorageError, nil)
+	}
+	if list.Items == nil {
+		list.Items = []model.Folder{}
+	}
+	return list, nil
 }

@@ -101,12 +101,14 @@ type testCase struct {
 }
 
 type uploadSpec struct {
-	File             string      `json:"file"`
-	SubmittedName    string      `json:"submitted_filename"`
-	Alt              string      `json:"alt"`
-	MaxBytes         int64       `json:"max_bytes"`
-	Derivatives      string      `json:"derivatives"`
-	Expect           expectation `json:"expect"`
+	File          string      `json:"file"`
+	SubmittedName string      `json:"submitted_filename"`
+	Alt           string      `json:"alt"`
+	// Folder 是上传的目标素材文件夹（R14：不存在时隐式创建）。
+	Folder      string      `json:"folder"`
+	MaxBytes    int64       `json:"max_bytes"`
+	Derivatives string      `json:"derivatives"`
+	Expect      expectation `json:"expect"`
 }
 
 type thenSpec struct {
@@ -115,12 +117,24 @@ type thenSpec struct {
 	Query  string      `json:"q"`
 	Kind   string      `json:"kind"`
 	Prefix string      `json:"prefix"`
+	// Folder 是列表的文件夹过滤（R13 三档语义）。
+	// ⚠️ 用指针才能区分「不传」与「空串」—— 后者表示**只要根**。
+	Folder *string `json:"folder"`
+	// Path 是文件夹操作的路径（创建 / 删除）。
+	Path string `json:"path"`
+	// Parent 是列文件夹的父级（缺省 = 根）。
+	Parent string `json:"parent"`
+	Cursor string `json:"cursor"`
+	Offset *int   `json:"offset"`
+	Limit  int    `json:"limit"`
 	Expect expectation `json:"expect"`
 }
 
 type patchBody struct {
 	Filename *string `json:"filename"`
 	Alt      *string `json:"alt"`
+	// Folder 是移动的目标（R14）；`""` = 移到根，缺省 = 不动。
+	Folder *string `json:"folder"`
 }
 
 // expectedDerivative 是对一条派生图的期望。
@@ -158,6 +172,27 @@ type expectation struct {
 	Total                 *int                 `json:"total"`
 	Derivatives           []expectedDerivative `json:"derivatives"`
 	DerivativeCount       *int                 `json:"derivative_count"`
+	// ── v0.5.0：素材文件夹与偏移分页 ──────────────────────────
+	//
+	// Folder 断言资产所属的逻辑文件夹（R13/R14）。指针：`""` 断言「在根」。
+	Folder *string `json:"folder"`
+	// ItemCount 断言列表返回的条数（分页切片）。
+	ItemCount *int `json:"item_count"`
+	// Created 断言创建文件夹是否**真的**创建了（R14 幂等）。
+	Created *bool `json:"created"`
+	// Reason 断言错误体的 `detail.reason`（R13/R15 的细分原因）。
+	Reason string `json:"reason"`
+	// StoragePathUnchanged 断言移动只改 folder、不动落盘位置（R14/R2）。
+	StoragePathUnchanged *bool `json:"storage_path_unchanged"`
+	// Folders 断言 `/folders` 的返回（R16）。
+	Folders []expectedFolder `json:"folders"`
+}
+
+// expectedFolder 是对 `/folders` 一项的期望。
+type expectedFolder struct {
+	Path        string `json:"path"`
+	AssetCount  *int   `json:"asset_count"`
+	FolderCount *int   `json:"folder_count"`
 }
 
 func loadCases(path string) ([]testCase, error) {
@@ -257,6 +292,7 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 		in := model.UploadInput{
 			Filename:    up.SubmittedName,
 			Alt:         up.Alt,
+			Folder:      up.Folder,
 			Data:        raw,
 			MaxBytes:    up.MaxBytes,
 			Derivatives: up.Derivatives,
@@ -312,6 +348,9 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 		}
 		if exp.Filename != "" && asset.Filename != exp.Filename {
 			fail("上传 %d：filename 期望 %q，实际 %q", i, exp.Filename, asset.Filename)
+		}
+		if exp.Folder != nil && asset.Folder != *exp.Folder {
+			fail("上传 %d：folder 期望 %q，实际 %q", i, *exp.Folder, asset.Folder)
 		}
 		if exp.URLStartsWith != "" && !strings.HasPrefix(asset.URL, exp.URLStartsWith) {
 			fail("上传 %d：url 期望以 %q 开头，实际 %q", i, exp.URLStartsWith, asset.URL)
@@ -431,41 +470,103 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 
 	// —— then 步骤 ——
 	for i, op := range tc.Then {
+		label := fmt.Sprintf("then %d（%s）", i, op.Op)
 		switch op.Op {
 		case "patch":
 			if !haveLast {
 				fail("then %d：没有可改的资产", i)
 				continue
 			}
-			before := last.URL
-			asset, perr := svc.Patch(ctx, last.ID, op.Body.Filename, op.Body.Alt)
-			if perr != nil {
-				fail("then %d：改展示名失败: %v", i, perr)
+			beforeURL, beforeStorage := last.URL, last.StoragePath
+			asset, perr := svc.Patch(ctx, last.ID, op.Body.Filename, op.Body.Alt, op.Body.Folder)
+			if !assertOutcome(fail, label, perr, op.Expect) {
 				continue
 			}
 			last = asset
 			if op.Expect.Filename != "" && asset.Filename != op.Expect.Filename {
 				fail("then %d：filename 期望 %q，实际 %q", i, op.Expect.Filename, asset.Filename)
 			}
+			if op.Expect.Folder != nil && asset.Folder != *op.Expect.Folder {
+				fail("then %d：folder 期望 %q，实际 %q", i, *op.Expect.Folder, asset.Folder)
+			}
 			if op.Expect.URLUnchanged != nil {
-				same := asset.URL == before
+				same := asset.URL == beforeURL
 				if same != *op.Expect.URLUnchanged {
-					fail("then %d：url_unchanged 期望 %v，实际 %v（改名前 %q，改名后 %q）", i, *op.Expect.URLUnchanged, same, before, asset.URL)
+					fail("then %d：url_unchanged 期望 %v，实际 %v（改前 %q，改后 %q）", i, *op.Expect.URLUnchanged, same, beforeURL, asset.URL)
+				}
+			}
+			if op.Expect.StoragePathUnchanged != nil {
+				same := asset.StoragePath == beforeStorage
+				if same != *op.Expect.StoragePathUnchanged {
+					fail("then %d：storage_path_unchanged 期望 %v，实际 %v（改前 %q，改后 %q）", i, *op.Expect.StoragePathUnchanged, same, beforeStorage, asset.StoragePath)
 				}
 			}
 		case "list":
-			list, lerr := svc.List(ctx, model.ListFilter{
+			filter := model.ListFilter{
 				Query:  op.Query,
 				Kinds:  splitKinds(op.Kind),
 				Prefix: op.Prefix,
+				// ⚠️ 指针原样传：nil / "" / "a/b" 是**三档不同语义**（R13）。
+				Folder: op.Folder,
+				Cursor: op.Cursor,
 				Limit:  200,
-			})
-			if lerr != nil {
-				fail("then %d：列表失败: %v", i, lerr)
+			}
+			if op.Limit > 0 {
+				filter.Limit = op.Limit
+			}
+			if op.Offset != nil {
+				filter.Offset = *op.Offset
+				filter.OffsetSet = true
+			}
+			list, lerr := svc.List(ctx, filter)
+			if !assertOutcome(fail, label, lerr, op.Expect) {
 				continue
 			}
 			if op.Expect.Total != nil && list.Total != *op.Expect.Total {
 				fail("then %d（q=%q）：total 期望 %d，实际 %d", i, op.Query, *op.Expect.Total, list.Total)
+			}
+			if op.Expect.ItemCount != nil && len(list.Items) != *op.Expect.ItemCount {
+				fail("then %d：item_count 期望 %d，实际 %d", i, *op.Expect.ItemCount, len(list.Items))
+			}
+		case "create_folder":
+			path, created, cerr := svc.CreateFolder(ctx, op.Path)
+			if !assertOutcome(fail, label, cerr, op.Expect) {
+				continue
+			}
+			if op.Expect.Created != nil && created != *op.Expect.Created {
+				fail("then %d：created 期望 %v，实际 %v（path=%q）", i, *op.Expect.Created, created, path)
+			}
+			if op.Expect.Folder != nil && path != *op.Expect.Folder {
+				fail("then %d：规范化后的 path 期望 %q，实际 %q", i, *op.Expect.Folder, path)
+			}
+		case "delete_folder":
+			derr := svc.DeleteFolder(ctx, op.Path)
+			assertOutcome(fail, label, derr, op.Expect)
+		case "list_folders":
+			limit := op.Limit
+			if limit <= 0 {
+				limit = 200
+			}
+			fl, ferr := svc.ListFolders(ctx, op.Parent, splitKinds(op.Kind), limit)
+			if !assertOutcome(fail, label, ferr, op.Expect) {
+				continue
+			}
+			if len(fl.Items) != len(op.Expect.Folders) {
+				fail("then %d：文件夹数期望 %d，实际 %d（%v）", i, len(op.Expect.Folders), len(fl.Items), folderPaths(fl.Items))
+			} else {
+				for idx, want := range op.Expect.Folders {
+					got := fl.Items[idx]
+					if got.Path != want.Path {
+						fail("then %d：第 %d 个文件夹期望 %q，实际 %q", i, idx, want.Path, got.Path)
+						continue
+					}
+					if want.AssetCount != nil && got.AssetCount != *want.AssetCount {
+						fail("then %d：%s 的 asset_count 期望 %d，实际 %d", i, got.Path, *want.AssetCount, got.AssetCount)
+					}
+					if want.FolderCount != nil && got.FolderCount != *want.FolderCount {
+						fail("then %d：%s 的 folder_count 期望 %d，实际 %d", i, got.Path, *want.FolderCount, got.FolderCount)
+					}
+				}
 			}
 		default:
 			fail("then %d：未知操作 %q", i, op.Op)
@@ -482,6 +583,49 @@ func widths(ds []model.Derivative) []int {
 		out = append(out, d.Width)
 	}
 	return out
+}
+
+// folderPaths 列出文件夹路径（失败信息里用）。
+func folderPaths(items []model.Folder) []string {
+	out := make([]string, 0, len(items))
+	for _, f := range items {
+		out = append(out, fmt.Sprintf("%s(%d/%d)", f.Path, f.AssetCount, f.FolderCount))
+	}
+	return out
+}
+
+// assertOutcome 按用例的期望判一次调用的结果：
+// - `expect.code` 为空 ⇒ 期望**成功**；
+// - 否则 ⇒ 期望 `errs.Error` 的码等于它（并可再断言 `detail.reason`）。
+func assertOutcome(fail func(string, ...any), label string, err error, exp expectation) bool {
+	if exp.Code == "" {
+		if err != nil {
+			fail("%s：期望成功，实际失败: %v", label, err)
+			return false
+		}
+		return true
+	}
+	if err == nil {
+		fail("%s：期望错误码 %s，实际成功", label, exp.Code)
+		return false
+	}
+	var e *errs.Error
+	if !errors.As(err, &e) {
+		fail("%s：期望错误码 %s，实际是普通错误: %v", label, exp.Code, err)
+		return false
+	}
+	if string(e.Code) != exp.Code {
+		fail("%s：期望错误码 %s，实际 %s", label, exp.Code, e.Code)
+		return false
+	}
+	if exp.Reason != "" {
+		got, _ := e.Detail["reason"].(string)
+		if got != exp.Reason {
+			fail("%s：期望 detail.reason=%q，实际 %q", label, exp.Reason, got)
+			return false
+		}
+	}
+	return true
 }
 
 // decodable 判断字节能否被真实解码器打开。
@@ -524,8 +668,8 @@ var mutations = []mutation{
 	{"R1-dir", "R1", "目录不用 YYYY/MM",
 		[]string{"storage-dir-is-utc-ym"},
 		func(r *media.Rules) { r.DirFormat = false }},
-	{"R2", "R2", "改名连寻址一起改",
-		[]string{"rename-keeps-url"},
+	{"R2", "R2", "改名/移动连寻址一起改（storage_path 与 url 都变）",
+		[]string{"rename-keeps-url", "asset-move-keeps-url"},
 		func(r *media.Rules) { r.RenameKeepsURL = false }},
 	{"R3", "R3", "类型不由 mime 推导",
 		[]string{"kind-derived-from-mime", "kind-video-from-mime", "kind-audio-from-mime"},
@@ -587,6 +731,28 @@ var mutations = []mutation{
 	{"D4", "D4", "假装非图片也需要派生图（视频会留下 derivative_error）",
 		[]string{"video-no-derivatives"},
 		func(r *media.Rules) { r.DeriveNonImage = true }},
+	// ── v0.5.0：素材文件夹与偏移分页（R13–R16） ──────────────
+	{"R13", "R13", "不规范化文件夹路径（原样落库）",
+		[]string{"folder-path-normalized"},
+		func(r *media.Rules) { r.FolderNormalizeDisabled = true }},
+	{"R14-create", "R14", "创建文件夹不幂等（已存在也报 created=true）",
+		[]string{"folder-create-idempotent"},
+		func(r *media.Rules) { r.FolderCreateNotIdempotent = true }},
+	{"R14-implicit", "R14", "上传时不隐式建目录（只给资产挂 folder）",
+		[]string{"folder-implicit-on-upload"},
+		func(r *media.Rules) { r.FolderNoImplicitCreate = true }},
+	{"R14-delete", "R14", "允许删非空文件夹",
+		[]string{"folder-delete-nonempty"},
+		func(r *media.Rules) { r.FolderDeleteAllowNonEmpty = true }},
+	{"R15-offset", "R15", "offset 当 0（永远返回首页）",
+		[]string{"list-offset-pagination"},
+		func(r *media.Rules) { r.ListIgnoreOffset = true }},
+	{"R15-conflict", "R15", "不拒绝 cursor 与 offset 同时出现",
+		[]string{"list-offset-cursor-conflict"},
+		func(r *media.Rules) { r.ListAllowCursorOffset = true }},
+	{"R16", "R16", "文件夹计数忽略 kind（退回全类型子树计数）",
+		[]string{"folders-list-kind-aware"},
+		func(r *media.Rules) { r.FolderCountAllKinds = true }},
 }
 
 // splitKinds 把用例里逗号分隔的 kind 拆成多值（`video,audio` ⇒ ["video","audio"]）。

@@ -83,8 +83,14 @@ func pngSample() []byte {
 	}
 }
 
-// upload 走 multipart 上传。
+// upload 走 multipart 上传（不带 folder ⇒ 落在根）。
 func upload(t *testing.T, ts *httptest.Server, token, filename string, data []byte) (*http.Response, []byte) {
+	t.Helper()
+	return uploadTo(t, ts, token, filename, data, "")
+}
+
+// uploadTo 同 upload，但可以带目标素材文件夹（R14：不存在时隐式创建）。
+func uploadTo(t *testing.T, ts *httptest.Server, token, filename string, data []byte, folder string) (*http.Response, []byte) {
 	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
@@ -97,6 +103,11 @@ func upload(t *testing.T, ts *httptest.Server, token, filename string, data []by
 	}
 	if err := mw.WriteField("filename", filename); err != nil {
 		t.Fatalf("写字段失败: %v", err)
+	}
+	if folder != "" {
+		if err := mw.WriteField("folder", folder); err != nil {
+			t.Fatalf("写 folder 字段失败: %v", err)
+		}
 	}
 	if err := mw.Close(); err != nil {
 		t.Fatalf("关表单失败: %v", err)
@@ -114,6 +125,36 @@ func upload(t *testing.T, ts *httptest.Server, token, filename string, data []by
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	return resp, body
+}
+
+// doJSON 发一个 JSON 请求并读回响应体。
+func doJSON(t *testing.T, method, url, token string, payload any) (*http.Response, []byte) {
+	t.Helper()
+	var body io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("编 JSON 失败: %v", err)
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, url, body)
+	if err != nil {
+		t.Fatalf("建请求失败: %v", err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("发请求失败: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp, raw
 }
 
 // TestUploadListGetDelete 走一遍主链路。
@@ -483,5 +524,394 @@ func TestCORS(t *testing.T) {
 	otherResp.Body.Close()
 	if got := otherResp.Header.Get("Access-Control-Allow-Origin"); got != "" {
 		t.Fatalf("不该放行的来源却拿到了 Allow-Origin: %q", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 素材文件夹（spec 0.5.0 / R13–R16）
+// ---------------------------------------------------------------------------
+
+// errDetail 解析错误体里的 code 与 detail.reason。
+type errDetail struct {
+	Code   string         `json:"code"`
+	Detail map[string]any `json:"detail"`
+}
+
+func parseErr(t *testing.T, body []byte) errDetail {
+	t.Helper()
+	var e errDetail
+	if err := json.Unmarshal(body, &e); err != nil {
+		t.Fatalf("解析错误体失败: %v（%s）", err, body)
+	}
+	return e
+}
+
+// reasonOf 取 detail.reason（没有时返回空串）。
+func reasonOf(body []byte) string {
+	var e errDetail
+	if err := json.Unmarshal(body, &e); err != nil {
+		return ""
+	}
+	if s, ok := e.Detail["reason"].(string); ok {
+		return s
+	}
+	return ""
+}
+
+// TestFolderCRUDAndDeleteNonEmpty 覆盖 PUT/POST/GET/DELETE /folders 的主路径（R14 / R16）。
+func TestFolderCRUDAndDeleteNonEmpty(t *testing.T) {
+	ts, token := setup(t)
+	base := ts.URL + "/api/v1/folders"
+
+	// ① 创建（mkdir -p）⇒ 200 ＋ created:true ＋ 规范化后的 path。
+	resp, body := doJSON(t, http.MethodPost, base, token, map[string]string{"path": "a/b"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("创建文件夹期望 200，实际 %d：%s", resp.StatusCode, body)
+	}
+	var created struct {
+		Path    string `json:"path"`
+		Created bool   `json:"created"`
+	}
+	_ = json.Unmarshal(body, &created)
+	if created.Path != "a/b" || !created.Created {
+		t.Fatalf("创建结果不对: %+v", created)
+	}
+
+	// ② 幂等：再建一次 ⇒ 200 ＋ created:false（**不是** 409）。
+	resp, body = doJSON(t, http.MethodPost, base, token, map[string]string{"path": "a/b"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("重复创建期望 200，实际 %d：%s", resp.StatusCode, body)
+	}
+	_ = json.Unmarshal(body, &created)
+	if created.Created {
+		t.Fatal("已存在时 created 应当是 false")
+	}
+
+	// ③ 列根的直接子级 ⇒ 只有 a（a/b 是更深层）。
+	resp, body = doJSON(t, http.MethodGet, base, token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("列文件夹期望 200，实际 %d：%s", resp.StatusCode, body)
+	}
+	var list struct {
+		Items []struct {
+			Path        string `json:"path"`
+			Name        string `json:"name"`
+			AssetCount  int    `json:"asset_count"`
+			FolderCount int    `json:"folder_count"`
+		} `json:"items"`
+		Truncated bool `json:"truncated"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("解析文件夹列表失败: %v（%s）", err, body)
+	}
+	if len(list.Items) != 1 || list.Items[0].Path != "a" || list.Items[0].FolderCount != 1 {
+		t.Fatalf("根应当只有 a（folder_count=1），实际 %+v", list.Items)
+	}
+	if list.Truncated {
+		t.Fatal("3 个以内不该被截断")
+	}
+
+	// ④ 删非空 ⇒ 409 folder_not_empty（a 有子文件夹）。
+	resp, body = doJSON(t, http.MethodDelete, base+"?path=a", token, nil)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("删非空期望 409，实际 %d：%s", resp.StatusCode, body)
+	}
+	if e := parseErr(t, body); e.Code != "folder_not_empty" {
+		t.Fatalf("错误码应当是 folder_not_empty：%s", body)
+	}
+
+	// ⑤ 删空 ⇒ 204；然后父级也空了 ⇒ 204。
+	resp, body = doJSON(t, http.MethodDelete, base+"?path=a/b", token, nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("删空文件夹期望 204，实际 %d：%s", resp.StatusCode, body)
+	}
+	resp, body = doJSON(t, http.MethodDelete, base+"?path=a", token, nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("删空的父文件夹期望 204，实际 %d：%s", resp.StatusCode, body)
+	}
+
+	// ⑥ 删不存在 ⇒ 404。
+	resp, body = doJSON(t, http.MethodDelete, base+"?path=nope", token, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("删不存在期望 404，实际 %d：%s", resp.StatusCode, body)
+	}
+
+	// ⑦ 缺 path ⇒ 400 field=path；写作用域不足 ⇒ 403。
+	resp, body = doJSON(t, http.MethodDelete, base, token, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("缺 path 期望 400，实际 %d：%s", resp.StatusCode, body)
+	}
+	readOnly := signToken(t, []string{"asset:read"})
+	resp, body = doJSON(t, http.MethodPost, base, readOnly, map[string]string{"path": "x"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("scope 不足期望 403，实际 %d：%s", resp.StatusCode, body)
+	}
+	// 读作用域够 GET。
+	resp, body = doJSON(t, http.MethodGet, base, readOnly, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET 只要求 asset:read，实际 %d：%s", resp.StatusCode, body)
+	}
+}
+
+// TestFolderPathNormalized 验证 R13 的规范化与三个原因码。
+func TestFolderPathNormalized(t *testing.T) {
+	ts, token := setup(t)
+	base := ts.URL + "/api/v1/folders"
+
+	var created struct {
+		Path    string `json:"path"`
+		Created bool   `json:"created"`
+	}
+	// 契约向量 `folder-path-normalized`：`"\a//b/./c"` ⇒ `a/b/c`。
+	resp, body := doJSON(t, http.MethodPost, base, token, map[string]string{"path": `\a//b/./c`})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("规范化创建期望 200，实际 %d：%s", resp.StatusCode, body)
+	}
+	_ = json.Unmarshal(body, &created)
+	if created.Path != "a/b/c" {
+		t.Fatalf("路径期望 a/b/c，实际 %q", created.Path)
+	}
+
+	// 大小写**不**归一：Photos 与 photos 是两个文件夹。
+	for _, p := range []string{"Photos", "photos"} {
+		if resp, body := doJSON(t, http.MethodPost, base, token, map[string]string{"path": p}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("建 %s 期望 200，实际 %d：%s", p, resp.StatusCode, body)
+		}
+	}
+
+	cases := []struct {
+		path   string
+		reason string
+	}{
+		{"a/b/c/d/e/f/g/h/i", "folder_too_deep"},
+		{strings.Repeat("x", 65), "folder_segment_too_long"},
+		{"bad\x01seg", "invalid_folder_path"},
+		{"zero\u200bwidth", "invalid_folder_path"},
+	}
+	for _, tc := range cases {
+		resp, body := doJSON(t, http.MethodPost, base, token, map[string]string{"path": tc.path})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("非法路径 %q 期望 400，实际 %d：%s", tc.path, resp.StatusCode, body)
+		}
+		if got := reasonOf(body); got != tc.reason {
+			t.Fatalf("非法路径 %q 的 reason 期望 %q，实际 %q：%s", tc.path, tc.reason, got, body)
+		}
+	}
+}
+
+// TestUploadImplicitFolder 验证上传带 folder ⇒ 隐式创建（R14）且资产落在该文件夹。
+func TestUploadImplicitFolder(t *testing.T) {
+	ts, token := setup(t)
+
+	resp, body := uploadTo(t, ts, token, "photo.png", pngSample(), "uploads/2026")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("上传失败: %d %s", resp.StatusCode, body)
+	}
+	var asset struct {
+		ID     string `json:"id"`
+		URL    string `json:"url"`
+		Folder string `json:"folder"`
+	}
+	_ = json.Unmarshal(body, &asset)
+	if asset.Folder != "uploads/2026" {
+		t.Fatalf("资产的 folder 期望 uploads/2026，实际 %q", asset.Folder)
+	}
+
+	// 文件夹（含祖先）被隐式创建出来了。
+	resp2, listBody := doJSON(t, http.MethodGet, ts.URL+"/api/v1/folders?parent=uploads", token, nil)
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("列文件夹失败: %d %s", resp2.StatusCode, listBody)
+	}
+	if !strings.Contains(string(listBody), `"path":"uploads/2026"`) {
+		t.Fatalf("隐式创建的文件夹没出现: %s", listBody)
+	}
+	// 资产计数是子树口径 ⇒ uploads/2026 上有 1 个。
+	var list struct {
+		Items []struct {
+			Path       string `json:"path"`
+			AssetCount int    `json:"asset_count"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal(listBody, &list)
+	if len(list.Items) != 1 || list.Items[0].AssetCount != 1 {
+		t.Fatalf("uploads/2026 的 asset_count 期望 1，实际 %+v", list.Items)
+	}
+
+	// 列表按 folder 精确过滤：子文件夹直属 ⇒ 1 条；根 ⇒ 0 条。
+	resp3, filtered := doJSON(t, http.MethodGet, ts.URL+"/api/v1/assets?folder=uploads/2026", token, nil)
+	if resp3.StatusCode != http.StatusOK || !strings.Contains(string(filtered), `"total":1`) {
+		t.Fatalf("按 folder 过滤期望 total=1，实际 %d：%s", resp3.StatusCode, filtered)
+	}
+	resp4, rootOnly := doJSON(t, http.MethodGet, ts.URL+"/api/v1/assets?folder=", token, nil)
+	if resp4.StatusCode != http.StatusOK || !strings.Contains(string(rootOnly), `"total":0`) {
+		t.Fatalf("只看根期望 total=0，实际 %d：%s", resp4.StatusCode, rootOnly)
+	}
+	// 不传 folder = 不筛 ⇒ 1 条。
+	resp5, all := doJSON(t, http.MethodGet, ts.URL+"/api/v1/assets", token, nil)
+	if resp5.StatusCode != http.StatusOK || !strings.Contains(string(all), `"total":1`) {
+		t.Fatalf("不传 folder 应当是全局，实际 %d：%s", resp5.StatusCode, all)
+	}
+}
+
+// TestMoveAssetKeepsURL 验证 R14 的移动语义：只改逻辑归类，不动 url／存储路径。
+func TestMoveAssetKeepsURL(t *testing.T) {
+	ts, token := setup(t)
+
+	resp, body := upload(t, ts, token, "a.png", pngSample())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("上传失败: %d %s", resp.StatusCode, body)
+	}
+	var asset struct {
+		ID     string `json:"id"`
+		URL    string `json:"url"`
+		Folder string `json:"folder"`
+	}
+	_ = json.Unmarshal(body, &asset)
+	if asset.Folder != "" {
+		t.Fatalf("默认应当落在根，实际 %q", asset.Folder)
+	}
+
+	// 目标文件夹必须已存在（与上传的隐式创建刻意不同）。
+	resp, body = doJSON(t, http.MethodPatch, ts.URL+"/api/v1/assets/"+asset.ID, token, map[string]string{"folder": "pics"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("移到不存在的文件夹期望 400，实际 %d：%s", resp.StatusCode, body)
+	}
+	if got := reasonOf(body); got != "folder_not_found" {
+		t.Fatalf("reason 期望 folder_not_found，实际 %q：%s", got, body)
+	}
+	if e := parseErr(t, body); e.Code != "invalid_request" {
+		t.Fatalf("错误码期望 invalid_request：%s", body)
+	}
+
+	// 建好再移 ⇒ 200，folder 变了，url 一个字符都没变。
+	if resp, body := doJSON(t, http.MethodPost, ts.URL+"/api/v1/folders", token, map[string]string{"path": "pics"}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("建文件夹失败: %d %s", resp.StatusCode, body)
+	}
+	resp, body = doJSON(t, http.MethodPatch, ts.URL+"/api/v1/assets/"+asset.ID, token, map[string]string{"folder": "pics"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("移动期望 200，实际 %d：%s", resp.StatusCode, body)
+	}
+	var moved struct {
+		URL    string `json:"url"`
+		Folder string `json:"folder"`
+	}
+	_ = json.Unmarshal(body, &moved)
+	if moved.Folder != "pics" {
+		t.Fatalf("folder 期望 pics，实际 %q", moved.Folder)
+	}
+	if moved.URL != asset.URL {
+		t.Fatalf("移动文件夹改了 url（违反 R13）：%s ⇒ %s", asset.URL, moved.URL)
+	}
+	// 原图仍按原 URL 可读。
+	if r, err := http.Get(ts.URL + asset.URL); err != nil || r.StatusCode != http.StatusOK {
+		t.Fatalf("移动后原图读不到了: %v", err)
+	} else {
+		r.Body.Close()
+	}
+}
+
+// TestListOffsetAndCursorConflict 验证 R15：offset 翻页与「二选一」。
+func TestListOffsetAndCursorConflict(t *testing.T) {
+	ts, token := setup(t)
+
+	ids := make([]string, 0, 3)
+	for i := 0; i < 3; i++ {
+		resp, body := upload(t, ts, token, "p.png", pngSample())
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("上传失败: %d %s", resp.StatusCode, body)
+		}
+		var a struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(body, &a)
+		ids = append(ids, a.ID)
+	}
+
+	type listResp struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	fetch := func(query string) (int, listResp, []byte) {
+		resp, body := doJSON(t, http.MethodGet, ts.URL+"/api/v1/assets"+query, token, nil)
+		var lr listResp
+		_ = json.Unmarshal(body, &lr)
+		return resp.StatusCode, lr, body
+	}
+
+	// 首页 offset=0 ≡ 不传。
+	code, first, body := fetch("?offset=0&limit=2")
+	if code != http.StatusOK || first.Total != 3 || len(first.Items) != 2 {
+		t.Fatalf("offset=0 期望 total=3 ＋ 2 条，实际 %d：%s", code, body)
+	}
+	code, second, body := fetch("?offset=2&limit=2")
+	if code != http.StatusOK || second.Total != 3 || len(second.Items) != 1 {
+		t.Fatalf("offset=2 期望 total=3 ＋ 1 条，实际 %d：%s", code, body)
+	}
+	if first.Items[0].ID == second.Items[0].ID {
+		t.Fatalf("两页返回了同一条（offset 没生效）：%s", first.Items[0].ID)
+	}
+
+	// 越界 ⇒ 空 items，total 照常。
+	code, far, body := fetch("?offset=99&limit=2")
+	if code != http.StatusOK || far.Total != 3 || len(far.Items) != 0 {
+		t.Fatalf("offset 越界期望空列表 ＋ total=3，实际 %d：%s", code, body)
+	}
+
+	// cursor ＋ offset 同时出现 ⇒ invalid_request ＋ reason=cursor_offset_conflict。
+	code, _, body = fetch("?cursor=whatever&offset=0")
+	if code != http.StatusBadRequest {
+		t.Fatalf("cursor+offset 期望 400，实际 %d：%s", code, body)
+	}
+	if got := reasonOf(body); got != "cursor_offset_conflict" {
+		t.Fatalf("reason 期望 cursor_offset_conflict，实际 %q：%s", got, body)
+	}
+
+	// 非法 offset ⇒ 400 field=offset。
+	if code, _, body = fetch("?offset=-1"); code != http.StatusBadRequest {
+		t.Fatalf("offset=-1 期望 400，实际 %d：%s", code, body)
+	}
+	if code, _, body = fetch("?offset=abc"); code != http.StatusBadRequest {
+		t.Fatalf("offset=abc 期望 400，实际 %d：%s", code, body)
+	}
+}
+
+// TestFoldersKindAwareAndLimit 验证 R16 的 kind 感知与 limit 边界。
+func TestFoldersKindAwareAndLimit(t *testing.T) {
+	ts, token := setup(t)
+
+	// pics 里放图，vids 里放视频（mp4 只验魔数，够用）。
+	if resp, body := uploadTo(t, ts, token, "p.png", pngSample(), "pics"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("上传图片失败: %d %s", resp.StatusCode, body)
+	}
+	mp4 := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
+		0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'm', 'p', '4', '1',
+		0x00, 0x00, 0x00, 0x08, 'f', 'r', 'e', 'e', 0x00, 0x00, 0x00, 0x00}
+	if resp, body := uploadTo(t, ts, token, "v.mp4", mp4, "vids"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("上传视频失败: %d %s", resp.StatusCode, body)
+	}
+
+	base := ts.URL + "/api/v1/folders"
+	var list struct {
+		Items []struct {
+			Path       string `json:"path"`
+			AssetCount int    `json:"asset_count"`
+		} `json:"items"`
+	}
+	resp, body := doJSON(t, http.MethodGet, base+"?kind=video", token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("按 kind 列文件夹失败: %d %s", resp.StatusCode, body)
+	}
+	_ = json.Unmarshal(body, &list)
+	if len(list.Items) != 1 || list.Items[0].Path != "vids" || list.Items[0].AssetCount != 1 {
+		t.Fatalf("kind=video 只该返回 vids，实际 %+v", list.Items)
+	}
+
+	// limit 边界：0 / 501 ⇒ 400；非法 kind ⇒ 400。
+	for _, q := range []string{"?limit=0", "?limit=501", "?kind=bogus"} {
+		if resp, body := doJSON(t, http.MethodGet, base+q, token, nil); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s 期望 400，实际 %d：%s", q, resp.StatusCode, body)
+		}
 	}
 }

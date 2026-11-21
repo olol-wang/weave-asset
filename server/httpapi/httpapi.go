@@ -39,6 +39,10 @@ const (
 	defaultLimit = 50
 	maxLimit     = 200
 
+	// 文件夹列表的分页边界（R16：v1 不分页，limit 只用于截断）。
+	defaultFolderLimit = 200
+	maxFolderLimit     = 500
+
 	// maxBodyBytes 是请求体硬上限（真正的大小限制由领域层按 MaxBytes 判定并返回 too_large）。
 	maxBodyBytes  = 64 << 20
 	maxPatchBytes = 64 << 10
@@ -95,10 +99,15 @@ func New(svc *media.Service, drv storage.Driver, verifier *auth.Verifier, opts O
 	mux.HandleFunc("PATCH "+apiPrefix+"/assets/{id}", h.patchAsset)
 	mux.HandleFunc("DELETE "+apiPrefix+"/assets/{id}", h.deleteAsset)
 	mux.HandleFunc("POST "+apiPrefix+"/assets/{id}/upload-url", h.uploadURL)
+	// 素材文件夹（R13–R16）：逻辑路径，与媒体字节无关。
+	mux.HandleFunc("GET "+apiPrefix+"/folders", h.listFolders)
+	mux.HandleFunc("POST "+apiPrefix+"/folders", h.createFolder)
+	mux.HandleFunc("DELETE "+apiPrefix+"/folders", h.deleteFolder)
 	// 方法兜底：避免 ServeMux 直接吐 405（那不是契约形状的响应体）。
 	mux.HandleFunc(apiPrefix+"/assets", h.methodNotAllowed)
 	mux.HandleFunc(apiPrefix+"/assets/{id}", h.methodNotAllowed)
 	mux.HandleFunc(apiPrefix+"/assets/{id}/upload-url", h.methodNotAllowed)
+	mux.HandleFunc(apiPrefix+"/folders", h.methodNotAllowed)
 
 	// 媒体公开托管（按 URL 取字节，不需要令牌）。
 	mediaPattern := h.publicPrefix + "{path...}"
@@ -205,6 +214,23 @@ func (h *handler) listAssets(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.Limit = n
 	}
+	// folder 有三档语义（openapi）：不传 = 不筛；`?folder=` = 只要根；`?folder=a/b` = 该文件夹直属。
+	// ⚠️ 只能用 Query().Has 判断「传没传」—— Get 对两者都返回 ""，会把「不筛」错当「只要根」。
+	// 规范化放在领域层（那里才有 R13 的反事实开关），这里原样透传。
+	if q.Has("folder") {
+		folder := q.Get("folder")
+		filter.Folder = &folder
+	}
+	// offset（R15）：0 是合法值 ⇒ 用 OffsetSet 记住「显式给了」。
+	// 与 cursor 的互斥判定在领域层（同样是契约开关的要求）。
+	if q.Has("offset") {
+		n, convErr := strconv.Atoi(strings.TrimSpace(q.Get("offset")))
+		if convErr != nil || n < 0 {
+			h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "offset", "min": 0}))
+			return
+		}
+		filter.Offset, filter.OffsetSet = n, true
+	}
 
 	// 令牌里的 folder 是目录前缀限制；与请求里的 prefix 取交集。
 	folder := normalizeFolder(claims.Folder)
@@ -295,6 +321,8 @@ func (h *handler) uploadAsset(w http.ResponseWriter, r *http.Request) {	claims, 
 	alt := firstValue(values["alt"])
 	filename := firstValue(values["filename"])
 	derivatives := firstValue(values["derivatives"])
+	// folder 缺省 = 根；不存在时由领域层隐式创建（R14）。
+	folder := firstValue(values["folder"])
 	switch derivatives {
 	case "", "sync", "async":
 	default:
@@ -326,6 +354,7 @@ func (h *handler) uploadAsset(w http.ResponseWriter, r *http.Request) {	claims, 
 		Alt:         alt,
 		ContentType: part.Header.Get("Content-Type"),
 		Data:        data,
+		Folder:      folder,
 		MaxBytes:    0, // <=0 ⇒ 用领域层的默认上限（由领域层判 too_large）
 		Derivatives: derivatives,
 	})
@@ -372,6 +401,8 @@ func (h *handler) patchAsset(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Filename *string `json:"filename"`
 		Alt      *string `json:"alt"`
+		// Folder 是**移动**（R14）：只改逻辑归类，storage_path 与 url 都不变。
+		Folder *string `json:"folder"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxPatchBytes)
 	dec := json.NewDecoder(r.Body)
@@ -380,7 +411,7 @@ func (h *handler) patchAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	asset, err := h.svc.Patch(r.Context(), id, body.Filename, body.Alt)
+	asset, err := h.svc.Patch(r.Context(), id, body.Filename, body.Alt, body.Folder)
 	if err != nil {
 		h.audit(claims.Subject, id, "asset.update", errCode(err))
 		h.writeError(w, err)
@@ -436,6 +467,93 @@ func (h *handler) uploadURL(w http.ResponseWriter, r *http.Request) {
 	}
 	h.audit(claims.Subject, asset.ID, "asset.upload_url", "ok")
 	h.writeJSON(w, http.StatusOK, target)
+}
+
+// ---------------------------------------------------------------------------
+// 端点：素材文件夹（R13–R16）
+// ---------------------------------------------------------------------------
+
+// listFolders 列 parent 的**直接**子文件夹（R16）。parent 缺省 = 根。
+func (h *handler) listFolders(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.authenticate(r, scopeRead); err != nil {
+		h.writeError(w, err)
+		return
+	}
+	q := r.URL.Query()
+	kinds, kindErr := parseKinds(q.Get("kind"))
+	if kindErr != nil {
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "kind"}))
+		return
+	}
+	limit := defaultFolderLimit
+	if raw := q.Get("limit"); raw != "" {
+		n, convErr := strconv.Atoi(strings.TrimSpace(raw))
+		if convErr != nil || n < 1 || n > maxFolderLimit {
+			h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{
+				"field": "limit", "min": 1, "max": maxFolderLimit,
+			}))
+			return
+		}
+		limit = n
+	}
+	list, err := h.svc.ListFolders(r.Context(), q.Get("parent"), kinds, limit)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	h.writeJSON(w, http.StatusOK, list)
+}
+
+// createFolder 创建文件夹（幂等 ＋ mkdir -p，R14）。已存在 ⇒ created:false，不是 409。
+func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.authenticate(r, scopeWrite)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	var body struct {
+		Path *string `json:"path"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxPatchBytes)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"reason": "invalid_json"}))
+		return
+	}
+	if body.Path == nil {
+		// openapi 里 path 是必填；缺字段与「传了空串」是两件事（空串 = 根）。
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "path"}))
+		return
+	}
+	path, created, cerr := h.svc.CreateFolder(r.Context(), *body.Path)
+	if cerr != nil {
+		h.audit(claims.Subject, "", "folder.create", errCode(cerr))
+		h.writeError(w, cerr)
+		return
+	}
+	h.audit(claims.Subject, "", "folder.create", "ok")
+	h.writeJSON(w, http.StatusOK, folderCreated{Path: path, Created: created})
+}
+
+// deleteFolder 删除空文件夹（R14）：非空 ⇒ 409 folder_not_empty。
+func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.authenticate(r, scopeWrite)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	q := r.URL.Query()
+	if !q.Has("path") {
+		// openapi 里 path 是必填（query 参数）。
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "path"}))
+		return
+	}
+	if derr := h.svc.DeleteFolder(r.Context(), q.Get("path")); derr != nil {
+		h.audit(claims.Subject, "", "folder.delete", errCode(derr))
+		h.writeError(w, derr)
+		return
+	}
+	h.audit(claims.Subject, "", "folder.delete", "ok")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---------------------------------------------------------------------------
@@ -553,6 +671,12 @@ type uploadTarget struct {
 	Headers   map[string]string `json:"headers,omitempty"`
 }
 
+// folderCreated 是创建文件夹的响应（R14）：created 表示这一次是否真的创建了。
+type folderCreated struct {
+	Path    string `json:"path"`
+	Created bool   `json:"created"`
+}
+
 func (h *handler) writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -603,6 +727,9 @@ func statusFor(code errs.Code) int {
 		return http.StatusNotFound
 	case errs.CodeNameTaken:
 		return http.StatusConflict
+	case errs.CodeFolderNotEmpty:
+		// R14：删非空文件夹 ⇒ 409（不做级联删除）。
+		return http.StatusConflict
 	case errs.CodeUnsupportedType, errs.CodeSVGNotAllowed:
 		return http.StatusUnsupportedMediaType
 	case errs.CodeTooLarge:
@@ -631,6 +758,8 @@ func defaultMessage(code errs.Code) string {
 		return "资产不存在"
 	case errs.CodeNameTaken:
 		return "同名资产已存在"
+	case errs.CodeFolderNotEmpty:
+		return "文件夹非空，不能删除"
 	case errs.CodeUnsupportedType:
 		return "不支持的文件类型"
 	case errs.CodeSVGNotAllowed:

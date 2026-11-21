@@ -78,6 +78,9 @@ type Asset struct {
 	Height          *int         `json:"height,omitempty"`
 	SHA256          string       `json:"sha256,omitempty"`
 	Alt             *string      `json:"alt,omitempty"`
+	// Folder 是素材文件夹的**逻辑路径**（R13），空串 = 根。
+	// ⚠️ 不参与寻址：改它不改 URL（R2 / R12），落盘位置仍只由 StoragePath 决定。
+	Folder          string       `json:"folder"`
 	State           State        `json:"state"`
 	Derivatives     []Derivative `json:"derivatives,omitempty"`
 	DerivativeError *ErrorInfo   `json:"derivative_error,omitempty"`
@@ -97,6 +100,9 @@ type UploadInput struct {
 	ContentType string
 	// Data 是文件字节。
 	Data []byte
+	// Folder 是目标素材文件夹的逻辑路径（R13），缺省 = 根。
+	// ⚠️ 不存在时**隐式创建**（`mkdir -p`，R14）—— 与 Patch 的移动语义刻意不同。
+	Folder string
 	// MaxBytes 是体积上限，<=0 时用服务默认（R6）。
 	MaxBytes int64
 	// Derivatives 是派生图生成时机："sync" / "async"，空串用服务默认。
@@ -118,10 +124,25 @@ type ListFilter struct {
 	// State 非空时按状态过滤（pending / ready / failed）。
 	// 异步派生图的崩溃恢复用它捞出「卡在 pending」的资产。
 	State string
+	// Folder 是素材文件夹的**精确**过滤（R13 / R14），三档语义别混：
+	//
+	//   - nil        ⇒ 不筛文件夹（全局，搜索用这个）；
+	//   - 指向 ""    ⇒ 只要**根**下的资产；
+	//   - 指向 "a/b" ⇒ 只要该文件夹**直属**的资产（不含子文件夹）。
+	//
+	// ⚠️ 用指针而不是空串，就是为了区分「没传」与「传了空串」——
+	// 两者在契约里意思完全不同（不筛 vs 只要根）。
+	Folder *string
 	// Limit 是每页条数，<=0 时按 50。
 	Limit int
 	// Cursor 是上一页返回的游标。
 	Cursor string
+	// Offset 是偏移分页（R15）。
+	//
+	// ⚠️ 0 是合法值 ⇒ 必须用 OffsetSet 区分「没传」与「传了 0」。
+	Offset int
+	// OffsetSet 表示请求里**显式**给了 offset。
+	OffsetSet bool
 }
 
 // AssetList 是列表响应。
@@ -129,4 +150,29 @@ type AssetList struct {
 	Items      []Asset `json:"items"`
 	Total      int     `json:"total"`
 	NextCursor string  `json:"next_cursor,omitempty"`
+}
+
+// Folder 是素材文件夹的一行（R16）。
+//
+// ⚠️ 它是**逻辑路径**，不进存储路径（R13）—— 对象存储里根本没有目录，
+// key 是扁平字符串，`/` 只是字符。
+type Folder struct {
+	// Path 是完整逻辑路径（无首尾斜杠、无空段 —— R13）。
+	Path string `json:"path"`
+	// Name 是最后一段，便于界面直接渲染。
+	Name string `json:"name"`
+	// AssetCount 是**子树内**资产数（R16）：给了 kind ⇒ 只数匹配 kind 的；
+	// 未给 ⇒ 子树总数。⚠️ 不是直属数 —— 算直属会让「图片全在子文件夹里」的
+	// 父目录显示 0 并被误藏。
+	AssetCount int `json:"asset_count"`
+	// FolderCount 是直接子文件夹数（界面据此判断「能不能删」，R14）。
+	FolderCount int `json:"folder_count"`
+}
+
+// FolderList 是文件夹列表响应。
+//
+// v1 不分页（R16）：超出 limit 按 path 升序截断，并用 Truncated **显式**告知（不静默）。
+type FolderList struct {
+	Items     []Folder `json:"items"`
+	Truncated bool     `json:"truncated"`
 }

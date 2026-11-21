@@ -18,6 +18,8 @@ const (
 	CodeForbidden        Code = "forbidden"
 	CodeNotFound         Code = "not_found"
 	CodeNameTaken        Code = "name_taken"
+	// CodeFolderNotEmpty：想删的文件夹里还有资产或子文件夹（R14，**不做级联删除**）。
+	CodeFolderNotEmpty Code = "folder_not_empty"
 	CodeUnsupportedType  Code = "unsupported_type"
 	CodeSVGNotAllowed    Code = "svg_not_allowed"
 	CodeTooLarge         Code = "too_large"
@@ -33,6 +35,7 @@ var messages = map[Code]string{
 	CodeForbidden:        "权限不足",
 	CodeNotFound:         "资产不存在",
 	CodeNameTaken:        "同名冲突",
+	CodeFolderNotEmpty:   "文件夹非空，不能删除",
 	CodeUnsupportedType:  "不支持的文件类型",
 	CodeSVGNotAllowed:    "SVG 不允许上传",
 	CodeTooLarge:         "文件超过体积上限",
@@ -97,6 +100,8 @@ func HTTPStatus(code Code) int {
 	case CodeNotFound:
 		return 404
 	case CodeNameTaken:
+		return 409
+	case CodeFolderNotEmpty:
 		return 409
 	case CodeTooLarge:
 		return 413

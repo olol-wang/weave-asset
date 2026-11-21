@@ -261,3 +261,183 @@ func TestUploadRejectsOversize(t *testing.T) {
 		t.Fatalf("错误码应是 too_large，实际 %v", err)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// v0.5.0 文件夹规则的**反事实开关**（R13–R16）
+// ---------------------------------------------------------------------------
+
+// tinyPNG 是一张能过二次解码的 1×1 PNG。
+func tinyPNG() []byte {
+	return []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+		0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+		0x44, 0xAE, 0x42, 0x60, 0x82,
+	}
+}
+
+// newServiceWithRules 建一套干净环境，但可以改规则开关（反向控制用）。
+//
+// 时钟注入成单调递增：否则同一毫秒入库的几条资产排序不确定，翻页断言会闪。
+func newServiceWithRules(t *testing.T, rules media.Rules) *media.Service {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.OpenSQLite(context.Background(), filepath.Join(dir, "meta.db"))
+	if err != nil {
+		t.Fatalf("开库失败: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	drv, err := storage.NewLocalDisk(filepath.Join(dir, "media"))
+	if err != nil {
+		t.Fatalf("建存储根失败: %v", err)
+	}
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	tick := 0
+	return media.New(st, drv, media.Options{
+		PublicPrefix: "/media/",
+		Rules:        &rules,
+		Now: func() time.Time {
+			tick++
+			return base.Add(time.Duration(tick) * time.Second)
+		},
+	})
+}
+
+// uploadN 上传 n 张图到指定文件夹，返回资产（按上传顺序）。
+func uploadN(t *testing.T, svc *media.Service, n int, folder string) []model.Asset {
+	t.Helper()
+	out := make([]model.Asset, 0, n)
+	for i := 0; i < n; i++ {
+		a, err := svc.Upload(context.Background(), model.UploadInput{
+			Filename: "p.png",
+			Data:     tinyPNG(),
+			Folder:   folder,
+		})
+		if err != nil {
+			t.Fatalf("上传失败: %v", err)
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// TestFolderRuleSwitches 证明五个契约开关**真的被 service 读到**。
+//
+// ⚠️ 这不是「测开关」而是**测规则**：每个开关打开后，它对应规则的观测量必须变。
+// 如果哪个开关关掉等于没关，`cmd/contract -mutations` 的那一条反证就是假红/假绿。
+func TestFolderRuleSwitches(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("FolderNormalizeDisabled（R13）", func(t *testing.T) {
+		normal := newServiceWithRules(t, media.DefaultRules())
+		got := uploadN(t, normal, 1, `\a//b/./c`)[0]
+		if got.Folder != "a/b/c" {
+			t.Fatalf("正常路径应当规范化成 a/b/c，实际 %q", got.Folder)
+		}
+
+		mutated := media.DefaultRules()
+		mutated.FolderNormalizeDisabled = true
+		raw := uploadN(t, newServiceWithRules(t, mutated), 1, `\a//b/./c`)[0]
+		if raw.Folder == "a/b/c" {
+			t.Fatalf("关掉 R13 规范化后不该还是 a/b/c，实际 %q", raw.Folder)
+		}
+	})
+
+	t.Run("FolderDeleteAllowNonEmpty（R14）", func(t *testing.T) {
+		normal := newServiceWithRules(t, media.DefaultRules())
+		uploadN(t, normal, 1, "pics")
+		err := normal.DeleteFolder(ctx, "pics")
+		if e, ok := errs.As(err); !ok || e.Code != errs.CodeFolderNotEmpty {
+			t.Fatalf("非空文件夹应当拒删（folder_not_empty），实际 %v", err)
+		}
+
+		mutated := media.DefaultRules()
+		mutated.FolderDeleteAllowNonEmpty = true
+		svc := newServiceWithRules(t, mutated)
+		uploadN(t, svc, 1, "pics")
+		if err := svc.DeleteFolder(ctx, "pics"); err != nil {
+			t.Fatalf("开关打开后应当允许删非空，实际 %v", err)
+		}
+	})
+
+	t.Run("FolderCountAllKinds（R16）", func(t *testing.T) {
+		video := []string{string(model.KindVideo)}
+		normal := newServiceWithRules(t, media.DefaultRules())
+		uploadN(t, normal, 1, "pics") // 只有图片
+		list, err := normal.ListFolders(ctx, "", video, 100)
+		if err != nil {
+			t.Fatalf("列文件夹失败: %v", err)
+		}
+		if len(list.Items) != 0 {
+			t.Fatalf("kind=video 时只有图片的文件夹不该出现，实际 %d 条", len(list.Items))
+		}
+
+		mutated := media.DefaultRules()
+		mutated.FolderCountAllKinds = true
+		svc := newServiceWithRules(t, mutated)
+		uploadN(t, svc, 1, "pics")
+		list, err = svc.ListFolders(ctx, "", video, 100)
+		if err != nil {
+			t.Fatalf("列文件夹失败: %v", err)
+		}
+		if len(list.Items) != 1 {
+			t.Fatalf("开关打开后应当忽略 kind，实际 %d 条", len(list.Items))
+		}
+	})
+
+	t.Run("ListIgnoreOffset（R15）", func(t *testing.T) {
+		normal := newServiceWithRules(t, media.DefaultRules())
+		assets := uploadN(t, normal, 3, "")
+		newest := assets[len(assets)-1].ID
+		page, err := normal.List(ctx, model.ListFilter{Limit: 1, Offset: 1, OffsetSet: true})
+		if err != nil {
+			t.Fatalf("列表失败: %v", err)
+		}
+		if len(page.Items) != 1 || page.Items[0].ID == newest {
+			t.Fatalf("offset=1 应当跳过最新一条，实际 %+v", page.Items)
+		}
+
+		mutated := media.DefaultRules()
+		mutated.ListIgnoreOffset = true
+		svc := newServiceWithRules(t, mutated)
+		assets = uploadN(t, svc, 3, "")
+		newest = assets[len(assets)-1].ID
+		page, err = svc.List(ctx, model.ListFilter{Limit: 1, Offset: 1, OffsetSet: true})
+		if err != nil {
+			t.Fatalf("列表失败: %v", err)
+		}
+		if len(page.Items) != 1 || page.Items[0].ID != newest {
+			t.Fatalf("关掉 offset 后应当返回首页（最新一条），实际 %+v", page.Items)
+		}
+	})
+
+	t.Run("ListAllowCursorOffset（R15）", func(t *testing.T) {
+		normal := newServiceWithRules(t, media.DefaultRules())
+		uploadN(t, normal, 3, "")
+		first, err := normal.List(ctx, model.ListFilter{Limit: 1})
+		if err != nil || first.NextCursor == "" {
+			t.Fatalf("取游标失败: %v（next_cursor=%q）", err, first.NextCursor)
+		}
+		_, err = normal.List(ctx, model.ListFilter{Limit: 1, Cursor: first.NextCursor, Offset: 1, OffsetSet: true})
+		if e, ok := errs.As(err); !ok || e.Code != errs.CodeInvalidRequest {
+			t.Fatalf("cursor+offset 应当报 invalid_request，实际 %v", err)
+		}
+
+		mutated := media.DefaultRules()
+		mutated.ListAllowCursorOffset = true
+		svc := newServiceWithRules(t, mutated)
+		uploadN(t, svc, 3, "")
+		first, err = svc.List(ctx, model.ListFilter{Limit: 1})
+		if err != nil || first.NextCursor == "" {
+			t.Fatalf("取游标失败: %v（next_cursor=%q）", err, first.NextCursor)
+		}
+		if _, err := svc.List(ctx, model.ListFilter{Limit: 1, Cursor: first.NextCursor, Offset: 1, OffsetSet: true}); err != nil {
+			t.Fatalf("开关打开后不该再拒绝 cursor+offset，实际 %v", err)
+		}
+	})
+}

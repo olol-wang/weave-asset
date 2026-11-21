@@ -1,0 +1,443 @@
+package store_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"gitee.com/juzee_admin/weave-asset/server/errs"
+	"gitee.com/juzee_admin/weave-asset/server/model"
+	"gitee.com/juzee_admin/weave-asset/server/store"
+)
+
+// legacyDDL 是 v0.4.0（spec 0.5.0 之前）的建表语句：**没有** folder 列，也没有 folders 表。
+//
+// ⚠️ 它必须逐字保留旧形状 —— 用它建出来的库就是「真老库」，
+// 新代码打开它时如果只跑 CREATE TABLE IF NOT EXISTS，folder 列永远不会出现。
+const legacyDDL = `CREATE TABLE assets (
+  id               TEXT PRIMARY KEY,
+  storage_path     TEXT NOT NULL,
+  filename         TEXT NOT NULL,
+  mime             TEXT NOT NULL,
+  byte_size        INTEGER NOT NULL,
+  width            INTEGER,
+  height           INTEGER,
+  sha256           TEXT,
+  alt              TEXT,
+  state            TEXT NOT NULL,
+  derivative_error TEXT,
+  derivatives      TEXT,
+  created_at       TIMESTAMP NOT NULL
+)`
+
+// openStore 开一个干净的库。
+func openStore(t *testing.T) *store.SQLite {
+	t.Helper()
+	st, err := store.OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "meta.db"))
+	if err != nil {
+		t.Fatalf("开库失败: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+// insertAsset 插一条资产（只填断言用得上的字段）。
+func insertAsset(t *testing.T, st *store.SQLite, id, folder, mime string, createdAt time.Time) {
+	t.Helper()
+	err := st.Insert(context.Background(), model.Asset{
+		ID:          id,
+		StoragePath: "2026/11/" + id + ".bin",
+		Filename:    id + ".bin",
+		Mime:        mime,
+		ByteSize:    1,
+		State:       model.StateReady,
+		Folder:      folder,
+		CreatedAt:   createdAt,
+	})
+	if err != nil {
+		t.Fatalf("插入资产 %s 失败: %v", id, err)
+	}
+}
+
+// TestMigrateLegacySchemaKeepsData 是老库升级的回归测试。
+//
+// ⚠️ 这条是**必须**的：老库上 `CREATE TABLE IF NOT EXISTS assets` 是 no-op，
+// 没有显式 ALTER 的话 folder 列不会出现，之后每一次读写都会 "no such column"。
+// 断言三件事：列出现了、老行 folder='' （落在根）、数据一个字段都没丢。
+func TestMigrateLegacySchemaKeepsData(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("打开老库失败: %v", err)
+	}
+	if _, err := legacy.ExecContext(ctx, legacyDDL); err != nil {
+		t.Fatalf("建老表失败: %v", err)
+	}
+	const createdAt = int64(1762000000000000000)
+	if _, err := legacy.ExecContext(ctx,
+		`INSERT INTO assets (id, storage_path, filename, mime, byte_size, width, height, sha256, alt, state, derivative_error, derivatives, created_at)
+		 VALUES ('01LEGACYASSET0000000000000', '2026/11/01LEGACYASSET0000000000000.jpg', 'old.jpg', 'image/jpeg', 1234, 8, 6, 'abc', '旧图', 'ready', NULL, '', ?)`,
+		createdAt); err != nil {
+		t.Fatalf("插入老行失败: %v", err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatalf("关老库失败: %v", err)
+	}
+
+	// 新代码打开老库 ⇒ 迁移必须补齐列与表。
+	st, err := store.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatalf("新代码打开老库失败: %v", err)
+	}
+	got, err := st.Get(ctx, "01LEGACYASSET0000000000000")
+	if err != nil {
+		st.Close()
+		t.Fatalf("读老行失败: %v", err)
+	}
+	if got.Folder != "" {
+		t.Errorf("老行的 folder 应当取默认值（根，空串），实际 %q", got.Folder)
+	}
+	if got.Filename != "old.jpg" || got.Mime != "image/jpeg" || got.ByteSize != 1234 {
+		t.Errorf("老行数据丢了: %+v", got)
+	}
+	if got.Width == nil || *got.Width != 8 || got.Height == nil || *got.Height != 6 {
+		t.Errorf("宽高丢了: %+v", got)
+	}
+	if got.SHA256 != "abc" || got.Alt == nil || *got.Alt != "旧图" {
+		t.Errorf("sha256/alt 丢了: %+v", got)
+	}
+	if got.CreatedAt.UnixNano() != createdAt {
+		t.Errorf("created_at 变了: %d", got.CreatedAt.UnixNano())
+	}
+	// folders 表也必须建出来（否则 /folders 直接 500）。
+	if _, err := st.ListFolders(ctx, "", nil, 10); err != nil {
+		st.Close()
+		t.Fatalf("迁移后 folders 表不可用: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("关库失败: %v", err)
+	}
+
+	// user_version 必须是 1（再开一次不会重复 ALTER）。
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("重开库失败: %v", err)
+	}
+	defer db.Close()
+	var version int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatalf("读 user_version 失败: %v", err)
+	}
+	if version != 1 {
+		t.Fatalf("user_version 期望 1，实际 %d", version)
+	}
+
+	// 再开一次应当完全无副作用（幂等）。
+	st2, err := store.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatalf("第二次打开失败（迁移不幂等）: %v", err)
+	}
+	defer st2.Close()
+}
+
+// TestEnsureFolderIdempotentWithAncestors 验证 R14 的幂等 ＋ mkdir -p。
+func TestEnsureFolderIdempotentWithAncestors(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+
+	created, err := st.EnsureFolder(ctx, "a/b/c")
+	if err != nil {
+		t.Fatalf("建文件夹失败: %v", err)
+	}
+	if !created {
+		t.Fatal("首次创建应当 created=true")
+	}
+	// 祖先必须一并建出来。
+	for _, p := range []string{"a", "a/b", "a/b/c"} {
+		ok, err := st.FolderExists(ctx, p)
+		if err != nil {
+			t.Fatalf("查 %s 失败: %v", p, err)
+		}
+		if !ok {
+			t.Fatalf("祖先 %s 没被隐式创建", p)
+		}
+	}
+	// 幂等：再建一次 created=false，且不报错。
+	created, err = st.EnsureFolder(ctx, "a/b/c")
+	if err != nil {
+		t.Fatalf("重复创建失败: %v", err)
+	}
+	if created {
+		t.Fatal("已存在时 created 应当为 false（不是 409）")
+	}
+	// 根不是 folders 表里的行。
+	created, err = st.EnsureFolder(ctx, "")
+	if err != nil || created {
+		t.Fatalf("根不该被建行：created=%v err=%v", created, err)
+	}
+}
+
+// TestDeleteFolderRules 验证 R14 的「只删空文件夹」。
+func TestDeleteFolderRules(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+
+	// ① 不存在 ⇒ ErrNotFound。
+	if err := st.DeleteFolder(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("删不存在的文件夹期望 ErrNotFound，实际 %v", err)
+	}
+
+	// ② 空文件夹 ⇒ 删得掉。
+	if _, err := st.EnsureFolder(ctx, "empty"); err != nil {
+		t.Fatalf("建文件夹失败: %v", err)
+	}
+	if err := st.DeleteFolder(ctx, "empty"); err != nil {
+		t.Fatalf("删空文件夹失败: %v", err)
+	}
+
+	// ③ 有直属资产 ⇒ folder_not_empty。
+	if _, err := st.EnsureFolder(ctx, "with-asset"); err != nil {
+		t.Fatalf("建文件夹失败: %v", err)
+	}
+	insertAsset(t, st, "01ASSETINFOLDER00000000000", "with-asset", "image/png", time.Now().UTC())
+	err := st.DeleteFolder(ctx, "with-asset")
+	de, ok := errs.As(err)
+	if !ok || de.Code != errs.CodeFolderNotEmpty {
+		t.Fatalf("有直属资产时期望 folder_not_empty，实际 %v", err)
+	}
+
+	// ④ 有子文件夹 ⇒ folder_not_empty（哪怕子文件夹是空的）。
+	if _, err := st.EnsureFolder(ctx, "parent/child"); err != nil {
+		t.Fatalf("建文件夹失败: %v", err)
+	}
+	err = st.DeleteFolder(ctx, "parent")
+	if de, ok := errs.As(err); !ok || de.Code != errs.CodeFolderNotEmpty {
+		t.Fatalf("有子文件夹时期望 folder_not_empty，实际 %v", err)
+	}
+	// 子文件夹自己还是空的 ⇒ 可以删；删完父目录也就空了。
+	if err := st.DeleteFolder(ctx, "parent/child"); err != nil {
+		t.Fatalf("删空子文件夹失败: %v", err)
+	}
+	if err := st.DeleteFolder(ctx, "parent"); err != nil {
+		t.Fatalf("删空的父文件夹失败: %v", err)
+	}
+}
+
+// TestListFoldersSubtreeCounts 验证 R16：只返直接子级 ＋ 子树计数 ＋ 排序 ＋ kind 感知。
+func TestListFoldersSubtreeCounts(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+
+	for _, p := range []string{"photos", "photos/2024", "photos/2024/deep", "docs", "empty"} {
+		if _, err := st.EnsureFolder(ctx, p); err != nil {
+			t.Fatalf("建 %s 失败: %v", p, err)
+		}
+	}
+	// photos 直属一张图；photos/2024 直属一段视频；photos/2024/deep 直属一张图；
+	// docs 直属一个 pdf。
+	insertAsset(t, st, "01IMGATPHOTOS000000000000", "photos", "image/png", time.Now().UTC())
+	insertAsset(t, st, "01VIDEOIN2024000000000000", "photos/2024", "video/mp4", time.Now().UTC())
+	insertAsset(t, st, "01IMGDEEP000000000000000", "photos/2024/deep", "image/jpeg", time.Now().UTC())
+	insertAsset(t, st, "01DOCINDOCS000000000000000", "docs", "application/pdf", time.Now().UTC())
+
+	// 根的直接子级：docs / empty / photos（path 升序），不含更深层。
+	list, err := st.ListFolders(ctx, "", nil, 100)
+	if err != nil {
+		t.Fatalf("列根文件夹失败: %v", err)
+	}
+	if list.Truncated {
+		t.Fatalf("3 个文件夹不该被 limit=100 截断")
+	}
+	var paths []string
+	for _, it := range list.Items {
+		paths = append(paths, it.Path)
+	}
+	want := []string{"docs", "empty", "photos"}
+	if len(paths) != len(want) {
+		t.Fatalf("根的直接子级期望 %v，实际 %v", want, paths)
+	}
+	for i := range want {
+		if paths[i] != want[i] {
+			t.Fatalf("排序/内容不对：期望 %v，实际 %v", want, paths)
+		}
+	}
+
+	byPath := map[string]model.Folder{}
+	for _, it := range list.Items {
+		byPath[it.Path] = it
+	}
+	// photos 的 asset_count 是**子树**口径：photos(1) + 2024(1) + deep(1) = 3。
+	if got := byPath["photos"].AssetCount; got != 3 {
+		t.Errorf("photos 的子树资产数期望 3，实际 %d", got)
+	}
+	if got := byPath["photos"].FolderCount; got != 1 {
+		t.Errorf("photos 的直接子文件夹数期望 1，实际 %d", got)
+	}
+	if got := byPath["empty"].AssetCount; got != 0 {
+		t.Errorf("empty 的资产数期望 0，实际 %d", got)
+	}
+
+	// kind=image ⇒ 只返回子树内有图片的文件夹，且计数只数图片。
+	img, err := st.ListFolders(ctx, "", []string{string(model.KindImage)}, 100)
+	if err != nil {
+		t.Fatalf("按 kind 列文件夹失败: %v", err)
+	}
+	imgByPath := map[string]model.Folder{}
+	for _, it := range img.Items {
+		imgByPath[it.Path] = it
+	}
+	if _, ok := imgByPath["docs"]; ok {
+		t.Error("docs 子树里没有图片，不该出现在 kind=image 的结果里")
+	}
+	if got := imgByPath["photos"].AssetCount; got != 2 {
+		t.Errorf("photos 子树图片数期望 2，实际 %d", got)
+	}
+
+	// photos/2024 的下级只有 deep（不含更深层）。
+	child, err := st.ListFolders(ctx, "photos/2024", nil, 100)
+	if err != nil {
+		t.Fatalf("列子级失败: %v", err)
+	}
+	if len(child.Items) != 1 || child.Items[0].Path != "photos/2024/deep" {
+		t.Fatalf("photos/2024 的子级期望只有 deep，实际 %+v", child.Items)
+	}
+	if child.Items[0].Name != "deep" {
+		t.Fatalf("name 应当是最后一段，实际 %q", child.Items[0].Name)
+	}
+
+	// limit 截断必须显式：limit=1 ⇒ 1 条 ＋ truncated=true。
+	cut, err := st.ListFolders(ctx, "", nil, 1)
+	if err != nil {
+		t.Fatalf("截断列文件夹失败: %v", err)
+	}
+	if len(cut.Items) != 1 || !cut.Truncated {
+		t.Fatalf("limit=1 期望 1 条 + truncated，实际 %d 条 / %v", len(cut.Items), cut.Truncated)
+	}
+}
+
+// TestListFoldersSubtreeMatchIsNotLike 守住「子树匹配不能用 LIKE」。
+//
+// ⚠️ 文件夹名里允许 `%` 与 `_`（R13 只排除控制字符/零宽字符）。
+// 用 LIKE 的话 `a%` 会匹配 `axxx`、`a_` 会匹配 `ab` ⇒ 计数虚高且跨目录串味。
+func TestListFoldersSubtreeMatchIsNotLike(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+
+	for _, p := range []string{"a%b", "axxb", "a_b", "acb"} {
+		if _, err := st.EnsureFolder(ctx, p); err != nil {
+			t.Fatalf("建 %s 失败: %v", p, err)
+		}
+		insertAsset(t, st, "01A"+p+"ASSET0000000000", p, "image/png", time.Now().UTC())
+	}
+
+	list, err := st.ListFolders(ctx, "", nil, 100)
+	if err != nil {
+		t.Fatalf("列文件夹失败: %v", err)
+	}
+	for _, it := range list.Items {
+		if it.AssetCount != 1 {
+			// 每个文件夹只有一个直属资产；LIKE 会把它变成 2/3。
+			t.Errorf("文件夹 %q 的子树资产数期望 1，实际 %d（有 LIKE 串味？）", it.Path, it.AssetCount)
+		}
+	}
+}
+
+// TestListFolderFilterAndOffset 验证 R14 的精确过滤与 R15 的 offset 分页。
+func TestListFolderFilterAndOffset(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	insertAsset(t, st, "01ROOTASSET100000000000000", "", "image/png", base.Add(1*time.Second))
+	insertAsset(t, st, "01ROOTASSET200000000000000", "", "image/png", base.Add(2*time.Second))
+	insertAsset(t, st, "01AFOLDERASSET000000000000", "a/b", "image/png", base.Add(3*time.Second))
+	insertAsset(t, st, "01AASSET000000000000000000", "a", "image/png", base.Add(4*time.Second))
+
+	// ① nil = 不筛 ⇒ 全部 4 条。
+	all, total, _, err := st.List(ctx, model.ListFilter{Limit: 10})
+	if err != nil || total != 4 || len(all) != 4 {
+		t.Fatalf("不筛文件夹期望 4 条，实际 total=%d len=%d err=%v", total, len(all), err)
+	}
+
+	// ② 指向 "" = 只要根。
+	root := ""
+	roots, total, _, err := st.List(ctx, model.ListFilter{Limit: 10, Folder: &root})
+	if err != nil || total != 2 || len(roots) != 2 {
+		t.Fatalf("根期望 2 条，实际 total=%d len=%d err=%v", total, len(roots), err)
+	}
+	for _, a := range roots {
+		if a.Folder != "" {
+			t.Fatalf("根结果里混进了 %q", a.Folder)
+		}
+	}
+
+	// ③ 指向 "a/b" = 只要该文件夹直属（不含子文件夹 —— 这里也没有）。
+	ab := "a/b"
+	items, total, _, err := st.List(ctx, model.ListFilter{Limit: 10, Folder: &ab})
+	if err != nil || total != 1 || len(items) != 1 || items[0].ID != "01AFOLDERASSET000000000000" {
+		t.Fatalf("a/b 期望 1 条，实际 total=%d len=%d err=%v", total, len(items), err)
+	}
+
+	// ④ offset：排序是 created_at DESC ⇒ 第 1 页最新的是 a（4s）。
+	first, total, _, err := st.List(ctx, model.ListFilter{Limit: 2})
+	if err != nil || total != 4 || len(first) != 2 {
+		t.Fatalf("首页失败: total=%d len=%d err=%v", total, len(first), err)
+	}
+	if first[0].ID != "01AASSET000000000000000000" {
+		t.Fatalf("首页第一条应当是最新的 a，实际 %s", first[0].ID)
+	}
+	page2, total, _, err := st.List(ctx, model.ListFilter{Limit: 2, Offset: 2, OffsetSet: true})
+	if err != nil || total != 4 || len(page2) != 2 {
+		t.Fatalf("第 2 页失败: total=%d len=%d err=%v", total, len(page2), err)
+	}
+	// 两页不重复、不遗漏。
+	seen := map[string]bool{}
+	for _, a := range append(append([]model.Asset{}, first...), page2...) {
+		if seen[a.ID] {
+			t.Fatalf("翻页重复了 %s", a.ID)
+		}
+		seen[a.ID] = true
+	}
+	if len(seen) != 4 {
+		t.Fatalf("两页合计应当 4 条，实际 %d", len(seen))
+	}
+
+	// ⑤ offset 超出总数 ⇒ 空 items，total 照常。
+	far, total, _, err := st.List(ctx, model.ListFilter{Limit: 2, Offset: 99, OffsetSet: true})
+	if err != nil || total != 4 || len(far) != 0 {
+		t.Fatalf("offset 越界期望空列表 + total=4，实际 total=%d len=%d err=%v", total, len(far), err)
+	}
+}
+
+// TestUpdateMetaMovesFolderOnly 守住 R13：移动文件夹不动存储路径（寻址不跟着变）。
+func TestUpdateMetaMovesFolderOnly(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	insertAsset(t, st, "01MOVEASSET000000000000000", "", "image/png", time.Now().UTC())
+	before, err := st.Get(ctx, "01MOVEASSET000000000000000")
+	if err != nil {
+		t.Fatalf("取资产失败: %v", err)
+	}
+
+	folder := "a/b"
+	after, err := st.UpdateMeta(ctx, before.ID, nil, nil, &folder)
+	if err != nil {
+		t.Fatalf("移动文件夹失败: %v", err)
+	}
+	if after.Folder != "a/b" {
+		t.Fatalf("folder 期望 a/b，实际 %q", after.Folder)
+	}
+	if after.StoragePath != before.StoragePath {
+		t.Fatalf("移动文件夹改了存储路径：%s ⇒ %s", before.StoragePath, after.StoragePath)
+	}
+	if after.Filename != before.Filename {
+		t.Fatalf("nil 字段不该被改动：%q ⇒ %q", before.Filename, after.Filename)
+	}
+}
