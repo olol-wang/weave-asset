@@ -188,9 +188,9 @@ pnpm build       # ESM + IIFE + d.ts
 **0.4.2（未发布，作废）**：曾 stage 修 0.4.1 的「点一下筛选 tab 整排消失」缺陷；0.5.0 用侧栏替掉了那排 tab，
 该缺陷自然消失 ⇒ 按计划**不再批准 0.4.2**。⚠️ 0.4.1 也在 registry 上被 stage 过、内容带缺陷，**不要批准它**。
 
-⚠️ **这两条 staged 记录截至 0.5.0 发布时仍在 registry 的 staging 上**（`npm stage list` 可见）。
-`npm stage reject` 需要一次性口令（实测令牌报 `EOTP`）⇒ 只能由人在浏览器完成：
-`npm stage reject 843016e3-…`（0.4.1）、`npm stage reject 49840f96-…`（0.4.2）。
+✅ **两条记录已于 2026-11-21 `npm stage reject` 掉**（`npm stage list` 现在返回 `No staged packages found`），
+registry 上的版本表没有变化 ⇒ 拒绝动作只清了队列，没有发布任何东西。
+⚠️ `npm stage reject` 需要一次性口令（实测令牌报 `EOTP`）⇒ 只能由人在浏览器完成；下次再遇到同样情况别指望令牌。
 
 发布前检查：
 
