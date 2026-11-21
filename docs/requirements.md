@@ -133,7 +133,7 @@
 | A2 | **反向控制通过**：删掉任一规则 ⇒ 恰有以它为 `decider` 的用例变红 |
 | A3 | 面板在 Vue 里能选图并回传 URL；且**脱离 Vue 也能用** · ✅ Vue 宿主 2 条（`vue-host.spec.ts`，假后端）＋ 脱离 Vue 走 IIFE（`iife.spec.ts` ＋ 纯 HTML 演示页）＋ 真浏览器跨源验收（多选 / 方向键 / 英文包） |
 | A4 | 面板只依赖 HTTP API —— 换一个假后端也能工作 · ✅ 假后端跑 47 条 DOM 断言；另有 `integration.spec.ts` 打**真 Go 服务**（上传 → 列表 → 选中 → 按回传的相对路径取到媒体字节 200，51 passed） |
-| A5 | weave-editor 带 `pickAsset` prop，内核里能选到素材库里的图 · 🟡 **内核侧接缝已完成并推送**（`b039948`：`AssetPickerHandler` / `PickedAsset` / 「从素材库选」入口 / 两个错误码）；剩下的不是代码而是**联调**：把面板真挂进编辑器、在编辑器里真选一张（宿主胶水从没在真浏览器里跑过） |
+| A5 | weave-editor 带 `pickAsset` prop，内核里能选到素材库里的图 · ✅ **已完成**：内核接缝（`b039948`）＋ 面板 0.4.0（`af6d8d5`）＋ weave-editor 的 `/asset-picker` 演示页真浏览器验收 —— 图片入口只列图片、媒体入口只列视频/音频、面板主题跟随编辑器、选中后回填并插入 `<img>` / `<video>` |
 | A6 | cms-kny 接入后，编辑器里能选到素材库图，且存量媒体不受影响 |
 | A7 | **与 cms-kny 的差异已显式登记**（`spec/provenance.md`）**且 cms-kny 现有测试继续全绿**（v0.2.0 改写：原「字节级一致」已被证伪 —— cms-kny 对 JPEG/PNG/GIF 是重编码，weave-asset 按 R7 走保字节） |
 | A8 | **R10 的三条部署期检查在 Linux 上全部通过**（落盘文件 0640 / 目录 0750、请求目录 404、上传目录不被当脚本执行）—— 由实现提供的自检命令执行（`weave-asset doctor`），**Windows 上必须显式 SKIP 而非假绿** |

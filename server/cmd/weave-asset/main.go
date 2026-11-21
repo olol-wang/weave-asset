@@ -12,7 +12,8 @@
 //	WEAVE_ASSET_DB           SQLite 文件路径
 //	WEAVE_ASSET_LISTEN       监听地址，默认 :8080
 //	WEAVE_ASSET_PUBLIC_PREFIX 媒体公开路径前缀，默认 /media/
-//	WEAVE_ASSET_MAX_BYTES    上传体积上限（字节），默认 20 MiB
+//	WEAVE_ASSET_MAX_BYTES    上传体积上限（字节）。⚠️ 设了它 = **关掉 R6 的分档**
+//	                          （所有类型共用这一个值）；不设则用 spec 默认分档（视频 50 MiB、其余 20 MiB）
 //	WEAVE_ASSET_DERIVATIVES  派生图默认时机：async（默认）或 sync
 package main
 

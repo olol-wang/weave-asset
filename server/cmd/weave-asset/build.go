@@ -26,8 +26,11 @@ func build(ctx context.Context, cfg config) (*media.Service, func(), error) {
 		_ = st.Close()
 		return nil, nil, fmt.Errorf("建存储根: %w", err)
 	}
+	// ⚠️ 显式设了 WEAVE_ASSET_MAX_BYTES ⇒ 关掉分档：老部署的直觉是「一个数就是全局上限」，
+	//    别让它因为视频单独一档而失效（否则「设 20 MiB」在视频上变成 50 MiB）。
 	svc := media.New(st, drv, media.Options{
 		MaxBytes:           cfg.MaxBytes,
+		DisableKindLimits:  cfg.MaxBytes > 0,
 		DefaultDerivatives: cfg.Derivatives,
 		PublicPrefix:       cfg.PublicPrefix,
 		Logger:             slog.Default(),

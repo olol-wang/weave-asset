@@ -24,8 +24,20 @@ import (
 	"gitee.com/juzee_admin/weave-asset/server/store"
 )
 
-// DefaultMaxBytes 是默认体积上限（R6：20 MiB）。
+// DefaultMaxBytes 是默认体积上限（R6：图片 / 文档 / 音频 20 MiB）。
 const DefaultMaxBytes = 20 * 1024 * 1024
+
+// DefaultMaxBytesByKind 是 R6 的**默认分档**（v0.4.0）。
+//
+// 只有视频单独一档：它比图片大一个数量级，共用 20 MiB 要么挡死视频、
+// 要么把图片的闸放到没有意义。⚠️ 50 MiB 必须小于 HTTP 层的请求体硬上限
+// （`httpapi.maxBodyBytes` = 64 MiB），否则视频会先被 413 挡住、走不到 `too_large`。
+var DefaultMaxBytesByKind = map[string]int64{
+	string(model.KindImage):    20 * 1024 * 1024,
+	string(model.KindDocument): 20 * 1024 * 1024,
+	string(model.KindAudio):    20 * 1024 * 1024,
+	string(model.KindVideo):    50 * 1024 * 1024,
+}
 
 // DefaultPublicPrefix 是媒体公开路径前缀。
 const DefaultPublicPrefix = "/media/"
@@ -100,6 +112,11 @@ type Options struct {
 	// ⚠️ v0.4.0 之前只有单一上限 —— 视频比图片大一个数量级，共用一档要么挡死视频、
 	// 要么把图片的闸放到没有意义。
 	MaxBytesByKind map[string]int64
+	// DisableKindLimits 关掉 R6 的分档，退回「所有 kind 共用 MaxBytes」。
+	//
+	// 部署方**显式**设了 WEAVE_ASSET_MAX_BYTES 时用它：一个数就是全局上限，
+	// 不该因为视频单独一档而失效（否则「设 20 MiB」在视频上变成 50 MiB）。
+	DisableKindLimits bool
 	// DefaultDerivatives 是派生图默认时机："async"（默认）或 "sync"。
 	DefaultDerivatives string
 	// PublicPrefix 是媒体公开路径前缀。
@@ -139,6 +156,12 @@ type asyncTask struct {
 func New(st store.Store, drv storage.Driver, opts Options) *Service {
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = DefaultMaxBytes
+	}
+	// R6 的默认分档（v0.4.0）。调用方没给分档 ⇒ 用 spec 的默认值，
+	// 否则 `MaxBytes`（20 MiB）会连视频一起卡住 —— 那等于把「按 kind 分档」这条规则
+	// 在部署层悄悄退化成单一阈值。
+	if len(opts.MaxBytesByKind) == 0 && !opts.DisableKindLimits {
+		opts.MaxBytesByKind = DefaultMaxBytesByKind
 	}
 	if opts.DefaultDerivatives == "" {
 		opts.DefaultDerivatives = "async"
@@ -190,7 +213,7 @@ func (s *Service) Driver() storage.Driver { return s.drv }
 // 优先级：Options.MaxBytesByKind[kind] > Options.MaxBytes > DefaultMaxBytes。
 // ⚠️ 调用点必须**在类型判定之后** —— 这次上传的 kind 就是选档依据。
 func (s *Service) limitFor(kind model.Kind) int64 {
-	if s.rules.SizePerKind {
+	if s.rules.SizePerKind && !s.opts.DisableKindLimits {
 		if v, ok := s.opts.MaxBytesByKind[string(kind)]; ok && v > 0 {
 			return v
 		}
