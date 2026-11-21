@@ -2071,6 +2071,27 @@ export class WeaveAssetPickerElement extends LitElement {
       .sort__select {
         max-width: 112px;
       }
+      /* 搜索框独占首行：它是最常用的入口，窄容器里值得一整行 */
+      .search {
+        flex: 1 1 100%;
+      }
+    }
+    /*
+     * 再窄一档（手机竖屏）：把计数让出来。
+     *
+     * ⚠️ 用 visually-hidden 而不是 display:none —— 它是 role="status" 的 live region，
+     *    从 DOM 里藏掉会让读屏用户彻底听不到「共 N 项」。这里只是视觉让位。
+     */
+    @container (max-width: 560px) {
+      .count {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
     }
     .main {
       display: flex;
@@ -2164,8 +2185,18 @@ export class WeaveAssetPickerElement extends LitElement {
       background: var(--wa-bg);
       color: var(--wa-fg);
       font: inherit;
+      /*
+       * ⚠️ 按钮里的文字**不折行**：中文没有空格，浏览器可以在任意字间断行 ——
+       *    被 flex 压窄时「新建文件夹」会变成竖排单列（真机截图见过）。
+       *    宁可让按钮变宽、由容器换行，也不要让文案碎成一列。
+       */
+      white-space: nowrap;
       cursor: pointer;
       transition: background var(--wa-dur) var(--wa-ease), border-color var(--wa-dur) var(--wa-ease);
+    }
+    /* 顶栏的按钮不参与压缩：宁可换行，不要压扁（见 .topbar 的说明）。 */
+    .topbar .btn {
+      flex: 0 0 auto;
     }
     .btn:hover:not([disabled]) {
       background: var(--wa-hover);
@@ -2201,10 +2232,20 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     /* ── 顶部：搜索 / 计数 / 上传 / 新建 ───────────────────── */
+    /*
+     * 顶部：搜索 / 排序 / 计数 / 新建 / 上传。
+     *
+     * ⚠️ 必须允许换行：窄容器（手机、编辑器侧栏）里这一行放不下五个东西，
+     *    不换行时 flex 会把每个按钮压到「一个字宽」——
+     *    真机实测「新建文件夹」被压成竖排单列、「上传」直接被挤出可视区。
+     *    换行后放不下的元素整块掉到下一行，比压扁可读得多。
+     */
     .topbar {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 8px;
+      row-gap: 6px;
       padding: 8px 10px;
       border-bottom: 1px solid var(--wa-separator);
       background: var(--wa-surface);
@@ -2900,6 +2941,7 @@ export class WeaveAssetPickerElement extends LitElement {
     }
     .modal__foot {
       display: flex;
+      flex-wrap: wrap;
       justify-content: flex-end;
       gap: 8px;
       margin-top: 12px;
