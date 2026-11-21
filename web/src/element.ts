@@ -144,6 +144,9 @@ const ICONS: Record<string, string> = {
   cornerUp: '<path d="M9 5 4 10l5 5" /><path d="M4 10h11a5 5 0 0 1 5 5v4" />',
   plus: '<path d="M12 5v14M5 12h14" />',
   minus: '<path d="M5 12h14" />',
+  // Lucide 的 refresh-cw：重试失败项用（不是「撤销」，别拿 cornerUp 凑）
+  refresh:
+    '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" /><path d="M21 21v-5h-5" />',
 }
 
 /**
@@ -288,6 +291,15 @@ type DialogState =
   | { kind: 'createFolder' }
   | null
 
+/** 一次上传的计划项（失败后要能原样重发，所以 `File` 与目标目录都得留着）。 */
+interface UploadItem {
+  file: File
+  /** 目标素材文件夹（文件夹上传时是相对子目录，R14 隐式建）。 */
+  folder: string
+  /** 失败清单里显示的相对路径（`photos/2024/a.jpg`）或文件名。 */
+  label: string
+}
+
 export class WeaveAssetPickerElement extends LitElement {
   static override properties = {
     /** API 基址，例如 `/api/v1`。 */
@@ -408,6 +420,10 @@ export class WeaveAssetPickerElement extends LitElement {
   declare private uploadTotal: number
   /** 上传失败的清单（每行一条，可复制）。 */
   declare private uploadFailures: string[]
+  /** 失败项（连 `File` 一起留着，供「重试失败项」原样重发）。 */
+  private failedUploads: UploadItem[] = []
+  /** 上传的中止控制器（没在传就是 null）。 */
+  private uploadAbort: AbortController | null = null
   declare private errorText: string
   declare private noticeText: string
   /** 已选资产 id（多选用；单选也记一个，用来画高亮与头部动作条）。 */
@@ -486,6 +502,14 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 打开对话框前焦点在哪（对话框关掉时归还，别把焦点丢给 body）。 */
   private dialogReturnFocus: HTMLElement | null = null
+
+  /**
+   * 预览切图是否正在跨页（正在等那一页的数据）。
+   *
+   * ⚠️ 连按 ← → 时如果没有这个闸，两次按键会各自发起一次翻页请求，
+   *    回来顺序不同就会「跳到隔一张」—— 和网格方向键当初踩的是同一类问题。
+   */
+  private previewStepping = false
 
   /** `document` 级的焦点陷阱是否已挂上（开层时挂、全关掉时摘）。 */
   private trapAttached = false
@@ -982,14 +1006,19 @@ export class WeaveAssetPickerElement extends LitElement {
   }
 
 
-  /** 翻页（页码 0 基）。 */
-  private goPage(next: number): void {
+  /**
+   * 翻页（页码 0 基）。
+   *
+   * 返回的 Promise 在**这一页的数据回来之后**才 resolve —— 预览的跨页切图要靠它
+   * （不然切完立刻读 `items` 还是上一页的）。
+   */
+  private goPage(next: number): Promise<void> {
     const target = Math.min(Math.max(0, next), this.pages - 1)
-    if (target === this.pageIndex) return
+    if (target === this.pageIndex) return Promise.resolve()
     this.page = target
     this.selectedIds = []
     this.activeIndex = 0
-    void this.fetchAssets()
+    return this.fetchAssets()
   }
 
   /** 搜索框输入 ⇒ 防抖后改 `query`（改 `query` 后重新拉 —— 它不是「属性」）。 */
@@ -1054,38 +1083,51 @@ export class WeaveAssetPickerElement extends LitElement {
    *   （本地 `photos/2024/a.jpg` ⇒ 库里 `photos/2024/a.jpg` 所在的文件夹）。
    *
    * ⚠️ **串行**上传：低配后端（2C2G）＋ 异步派生图，并发只会互相拖慢。
-   * ⚠️ 单个失败**不中断整批**：失败项收集起来给一份可复制的清单。
+   * ⚠️ 单个失败**不中断整批**：失败项连 `File` 一起留着，可以一键重试。
    */
   private async uploadFiles(files: File[], keepStructure = false): Promise<void> {
     if (!files.length) return
+    const plan: UploadItem[] = files.map((file) => {
+      const relative =
+        keepStructure && typeof (file as File & { webkitRelativePath?: string }).webkitRelativePath === 'string'
+          ? ((file as File & { webkitRelativePath?: string }).webkitRelativePath ?? '')
+          : ''
+      const segments = relative.split('/').filter(Boolean)
+      // 去掉文件名本身，剩下的就是相对目录（可能为空）。
+      const folder = segments.length > 1 ? joinFolder(this.folder, segments.slice(0, -1).join('/')) : this.folder
+      return { file, folder, label: relative || file.name }
+    })
+    await this.runUploads(plan)
+  }
+
+  /**
+   * 跑一批上传（首传与「重试失败项」共用）。
+   *
+   * ⚠️ 取消用 `AbortController`：`signal.aborted` 之后**不再发下一个文件**，
+   *    并且**不把中断记成失败** —— 用户主动取消不该在失败清单里看到自己刚砍掉的东西。
+   */
+  private async runUploads(plan: UploadItem[]): Promise<void> {
+    if (!plan.length) return
     this.uploading = true
     this.errorText = ''
     this.uploadFailures = []
-    this.uploadTotal = files.length
+    this.failedUploads = []
+    this.uploadTotal = plan.length
     this.uploadDone = 0
+    const controller = new AbortController()
+    this.uploadAbort = controller
     try {
-      for (const file of files) {
-        const relative =
-          keepStructure && typeof (file as File & { webkitRelativePath?: string }).webkitRelativePath === 'string'
-            ? ((file as File & { webkitRelativePath?: string }).webkitRelativePath ?? '')
-            : ''
-        const segments = relative.split('/').filter(Boolean)
-        // 去掉文件名本身，剩下的就是相对目录（可能为空）。
-        const target = segments.length > 1 ? joinFolder(this.folder, segments.slice(0, -1).join('/')) : this.folder
+      for (const item of plan) {
+        if (controller.signal.aborted) break
         try {
-          await this.client().upload(file, { filename: file.name, folder: target })
+          await this.client().upload(item.file, {
+            filename: item.file.name,
+            folder: item.folder,
+            signal: controller.signal,
+          })
         } catch (caught) {
-          const shaped = caught as { code?: unknown; detail?: unknown }
-          const code = typeof shaped?.code === 'string' ? shaped.code : 'storage_error'
-          const detail =
-            typeof shaped?.detail === 'object' && shaped.detail !== null
-              ? (shaped.detail as Record<string, unknown>)
-              : undefined
-          const fallback = caught instanceof Error ? caught.message : this.t.errors.storage_error
-          this.uploadFailures = [
-            ...this.uploadFailures,
-            `${relative || file.name} — ${this.describeFailure(code, fallback, detail)}`,
-          ]
+          if (controller.signal.aborted) break
+          this.recordUploadFailure(item, caught)
         }
         this.uploadDone += 1
       }
@@ -1093,7 +1135,35 @@ export class WeaveAssetPickerElement extends LitElement {
     } finally {
       this.uploading = false
       this.uploadMenuOpen = false
+      this.uploadAbort = null
     }
+  }
+
+  /** 记一条失败（文本给复制清单，原样的 `File` 留给重试）。 */
+  private recordUploadFailure(item: UploadItem, caught: unknown): void {
+    const shaped = caught as { code?: unknown; detail?: unknown }
+    const code = typeof shaped?.code === 'string' ? shaped.code : 'storage_error'
+    const detail =
+      typeof shaped?.detail === 'object' && shaped.detail !== null
+        ? (shaped.detail as Record<string, unknown>)
+        : undefined
+    const fallback = caught instanceof Error ? caught.message : this.t.errors.storage_error
+    this.failedUploads = [...this.failedUploads, item]
+    this.uploadFailures = [...this.uploadFailures, `${item.label} — ${this.describeFailure(code, fallback, detail)}`]
+  }
+
+  /** 用户点「取消上传」：中止在途请求，后面的文件不再发。 */
+  private cancelUpload(): void {
+    if (!this.uploading) return
+    this.uploadAbort?.abort()
+    this.notice(this.t.uploadCancelled)
+  }
+
+  /** 重试失败项（只重发失败的那些，成功的不重来）。 */
+  private async retryFailed(): Promise<void> {
+    const plan = this.failedUploads
+    if (!plan.length || this.uploading) return
+    await this.runUploads(plan)
   }
 
   private onUploadPicked(event: Event): void {
@@ -1278,15 +1348,48 @@ export class WeaveAssetPickerElement extends LitElement {
    * ⚠️ 只在首尾之间走、**不循环**：循环时「到头了」这个信息会消失，
    *    用户会一直按下去以为后面还有。
    */
-  private stepPreview(delta: number): void {
+  /**
+   * 切到相邻的图片（`delta` = ±1）。
+   *
+   * - 当前页内能走就走；
+   * - 走到**页边界** ⇒ 翻**相邻一页**再看（跨页切图，一次按键最多一个请求）；
+   * - 相邻那页一张图都没有（比如整页文档）⇒ **退回原页**，别把用户丢在一个
+   *   他看不见的空页码上（预览关掉时才会发现列表被翻走了）；
+   * - 不做循环：到第一页 / 末页就停住（循环会让「到头了」这个信息消失）。
+   */
+  private async stepPreview(delta: number): Promise<void> {
+    if (this.previewStepping) return
     const images = this.previewImages
-    if (images.length < 2) return
     const current = this.previewImageIndex
-    const from = current < 0 ? 0 : current
-    const next = Math.min(images.length - 1, Math.max(0, from + delta))
-    if (next === current) return
-    const target = images[next]
-    if (target) this.showPreview(target)
+    if (images.length) {
+      const next = current + delta
+      if (current >= 0 && next >= 0 && next < images.length) {
+        const target = images[next]
+        if (target) this.showPreview(target)
+        return
+      }
+      if (current < 0) {
+        const edge = delta > 0 ? images[0] : images[images.length - 1]
+        if (edge) this.showPreview(edge)
+        return
+      }
+    }
+    const from = this.pageIndex
+    const target = from + (delta > 0 ? 1 : -1)
+    if (target < 0 || target > this.pages - 1) return
+    this.previewStepping = true
+    try {
+      await this.goPage(target)
+      const landed = this.previewImages
+      const next = delta > 0 ? landed[0] : landed[landed.length - 1]
+      if (next) {
+        this.showPreview(next)
+        return
+      }
+      await this.goPage(from)
+    } finally {
+      this.previewStepping = false
+    }
   }
 
   private closePreview(): void {
@@ -2808,6 +2911,11 @@ export class WeaveAssetPickerElement extends LitElement {
             ? t.loading
             : formatMessage(t.count, { total: this.total })}</span
       >
+      ${this.uploading
+        ? html`<button class="btn" type="button" @click=${() => this.cancelUpload()}>
+            ${icon('close', 14)}<span>${t.cancelUpload}</span>
+          </button>`
+        : nothing}
       ${this.allowManage
         ? html`<button class="btn" type="button" @click=${() => this.openCreateFolder()}>
             ${icon('folderPlus')}<span>${t.newFolder}</span>
@@ -3045,7 +3153,10 @@ export class WeaveAssetPickerElement extends LitElement {
         ? html`<div class="report">
             <div class="report__head">
               <span>${formatMessage(t.reportTitle, { count: this.uploadFailures.length })}</span>
-              <button class="btn" type="button" @click=${() => void this.copyReport()}>
+
+              <button class="btn btn--primary" type="button" @click=${() => void this.retryFailed()}>
+                ${icon('refresh', 14)}<span>${t.retryFailed}</span>
+              </button>              <button class="btn" type="button" @click=${() => void this.copyReport()}>
                 ${icon('copy', 14)}<span>${t.copyReport}</span>
               </button>
             </div>
@@ -3215,13 +3326,18 @@ export class WeaveAssetPickerElement extends LitElement {
   /**
    * 预览层的「上一张 / 下一张」。
    *
-   * ⚠️ 只在**多于一张图**时出现：只有一张时这两个按钮永远是禁用态，
-   *    除了把工具栏挤满没有任何信息量。
+   * ⚠️ 只在**真有别的东西可切**时出现：本页只有一张图、但还有别的页 ⇒ 照样出现
+   *    （否则键盘能跨页、鼠标只能干瞪眼）。
+   * ⚠️ 首尾禁用的判据必须把**页码**算进去：本页最后一张 + 后面还有页 ⇒ 不该禁用。
    */
   private renderPreviewNav(): TemplateResult | typeof nothing {
     const images = this.previewImages
-    if (images.length < 2) return nothing
+    const page = this.pageIndex
+    const pages = this.pages
+    if (images.length <= 1 && pages <= 1) return nothing
     const index = this.previewImageIndex
+    const atFirst = index <= 0 && page <= 0
+    const atLast = index >= images.length - 1 && page >= pages - 1
     const t = this.t
     return html`<div class="preview__nav" role="group" aria-label=${t.previewNav}>
       <button
@@ -3229,8 +3345,8 @@ export class WeaveAssetPickerElement extends LitElement {
         type="button"
         aria-label=${t.previewPrev}
         title=${t.previewPrev}
-        ?disabled=${index <= 0}
-        @click=${() => this.stepPreview(-1)}
+        ?disabled=${atFirst}
+        @click=${() => void this.stepPreview(-1)}
       >
         ${icon('chevronLeft', 16)}
       </button>
@@ -3240,8 +3356,8 @@ export class WeaveAssetPickerElement extends LitElement {
         type="button"
         aria-label=${t.previewNext}
         title=${t.previewNext}
-        ?disabled=${index >= images.length - 1}
-        @click=${() => this.stepPreview(1)}
+        ?disabled=${atLast}
+        @click=${() => void this.stepPreview(1)}
       >
         ${icon('chevronRight', 16)}
       </button>
@@ -3252,7 +3368,8 @@ export class WeaveAssetPickerElement extends LitElement {
   private renderPreview(asset: Asset): TemplateResult {
     const t = this.t
     /** 能切图吗（只有图片有多张时才有意义）。 */
-    const navable = asset.kind === 'image' && this.previewImages.length > 1
+    // 本页只有一张也算「可切」——只要还有别的页（跨页切图）。
+    const navable = asset.kind === 'image' && (this.previewImages.length > 1 || this.pages > 1)
     return html`<div
       class="overlay overlay--front"
       @keydown=${(event: KeyboardEvent) => {
@@ -3269,7 +3386,7 @@ export class WeaveAssetPickerElement extends LitElement {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
         event.preventDefault()
         event.stopPropagation()
-        this.stepPreview(event.key === 'ArrowLeft' ? -1 : 1)
+        void this.stepPreview(event.key === 'ArrowLeft' ? -1 : 1)
       }}
       @mousedown=${this.onOverlayMouseDown}
     >

@@ -930,6 +930,104 @@ describe('面板 · 预览切图（← → 在图片之间走）', () => {
     expect(titleOf(el)).toBe('v.mp4')
   })
 
+  it('到本页最后一张按 → 会翻到下一页并落在该页第一张上（跨页切图）', async () => {
+    const four = [
+      makeAsset({ id: '01IMG0000000000000000011', url: '/media/2026/11/a.png', filename: 'a.png' }),
+      makeAsset({ id: '01IMG0000000000000000012', url: '/media/2026/11/b.png', filename: 'b.png' }),
+      makeAsset({ id: '01IMG0000000000000000013', url: '/media/2026/11/c.png', filename: 'c.png' }),
+      makeAsset({ id: '01IMG0000000000000000014', url: '/media/2026/11/d.png', filename: 'd.png' }),
+    ]
+    const el = await mount({
+      baseUrl: '/api/v1',
+      fetchImpl: createFakeBackend({ assets: four }).fetch,
+      limit: 2,
+    })
+    await openNth(el, 0)
+    expect(titleOf(el)).toBe('a.png')
+    expect(posOf(el)).toBe('1 / 2')
+
+    arrow(el, 'ArrowRight')
+    await el.updateComplete
+    expect(titleOf(el)).toBe('b.png')
+
+    /*
+     * 本页最后一张再按 → ：判据是**页码**还在不在末尾 ——
+     * 按钮若按「本页最后一张」就禁用，鼠标用户永远跨不到下一页（键盘却能）。
+     */
+    const next = () => el.shadowRoot?.querySelector('button[aria-label="下一张"]') as HTMLButtonElement
+    expect(next().disabled).toBe(false)
+
+    arrow(el, 'ArrowRight')
+    await vi.waitFor(() => expect(titleOf(el)).toBe('c.png'), { timeout: 1000 })
+    expect(posOf(el)).toBe('1 / 2')
+  })
+
+  it('相邻那页没有图片 ⇒ 退回原页，预览停在原地（不把用户丢在空页码上）', async () => {
+    const mixed = [
+      makeAsset({ id: '01IMG0000000000000000021', url: '/media/2026/11/a.png', filename: 'a.png' }),
+      makeAsset({ id: '01IMG0000000000000000022', url: '/media/2026/11/b.png', filename: 'b.png' }),
+      makeAsset({
+        id: '01DOC0000000000000000001',
+        url: '/media/2026/11/doc.pdf',
+        filename: 'doc.pdf',
+        kind: 'document',
+        mime: 'application/pdf',
+      }),
+      makeAsset({
+        id: '01DOC0000000000000000002',
+        url: '/media/2026/11/doc2.pdf',
+        filename: 'doc2.pdf',
+        kind: 'document',
+        mime: 'application/pdf',
+      }),
+    ]
+    const backend = createFakeBackend({ assets: mixed })
+    const el = await mount({
+      baseUrl: '/api/v1',
+      fetchImpl: backend.fetch,
+      limit: 2,
+    })
+    await openNth(el, 0)
+    arrow(el, 'ArrowRight')
+    await el.updateComplete
+    expect(titleOf(el)).toBe('b.png')
+
+    arrow(el, 'ArrowRight')
+    /*
+     * ⚠️ 不能拿 `.preview__pos` 当等待条件：翻页前它就已经是 `2 / 2`，
+     *    `waitFor` 会立刻返回，读到的正是「翻过去、还没翻回来」的中间态。
+     *    这里等**两次**列表请求都落地（翻过去 1 次 + 退回 1 次）。
+     */
+    const before = assetCalls(backend.calls).length
+    arrow(el, 'ArrowRight')
+    await vi.waitFor(() => expect(assetCalls(backend.calls).length).toBe(before + 2), { timeout: 1500 })
+    await el.updateComplete
+
+    expect(titleOf(el)).toBe('b.png')
+    const pagerInput = el.shadowRoot?.querySelector('.pager input') as HTMLInputElement
+    expect(pagerInput.value).toBe('1')
+  })
+
+  it('第一页第一张按 ← 不翻页（跨页也不循环）', async () => {
+    const four = [
+      makeAsset({ id: '01IMG0000000000000000031', url: '/media/2026/11/a.png', filename: 'a.png' }),
+      makeAsset({ id: '01IMG0000000000000000032', url: '/media/2026/11/b.png', filename: 'b.png' }),
+      makeAsset({ id: '01IMG0000000000000000033', url: '/media/2026/11/c.png', filename: 'c.png' }),
+    ]
+    const el = await mount({
+      baseUrl: '/api/v1',
+      fetchImpl: createFakeBackend({ assets: four }).fetch,
+      limit: 2,
+    })
+    await openNth(el, 0)
+    expect(titleOf(el)).toBe('a.png')
+
+    arrow(el, 'ArrowLeft')
+    await el.updateComplete
+    expect(titleOf(el)).toBe('a.png')
+    expect(posOf(el)).toBe('1 / 2')
+  })
+
   it('关掉预览后焦点回到**当前这一张**所在的格子（切过图也不回到旧的那张）', async () => {
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend({ assets: images }).fetch })
     await openNth(el, 0)
@@ -993,6 +1091,83 @@ describe('面板 · 上传（场景 B）', () => {
   it('没开 allowUpload 就不出现上传入口', async () => {
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
     expect(el.shadowRoot?.querySelector('.upload')).toBeNull()
+  })
+
+  it('上传中点「取消」⇒ 在途请求中止、后续文件不发，且**不算失败**', async () => {
+    // 每次上传加 120ms 延迟：给我们点得到「取消」的窗口。
+    const backend = createFakeBackend({ uploadDelayMs: 120 })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowUpload: true })
+    await openUploadMenu(el)
+
+    const files = ['a.png', 'b.png', 'c.png'].map(
+      (name) => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], name, { type: 'image/png' }),
+    )
+    const input = uploadInputs(el)[0] as HTMLInputElement
+    Object.defineProperty(input, 'files', { value: files, configurable: true })
+    input.dispatchEvent(new Event('change'))
+
+    const cancel = await vi.waitFor(() => {
+      const button = Array.from(el.shadowRoot?.querySelectorAll('button') ?? []).find((node) =>
+        (node.textContent ?? '').includes('取消上传'),
+      )
+      expect(button, '上传中应该出现「取消上传」').toBeTruthy()
+      return button as HTMLButtonElement
+    })
+
+    cancel.click()
+    /*
+     * ⚠️ 必须**等过延迟窗口**再断言：假后端把人造延迟放在「落库之前」，
+     *    点完取消立刻读只能读到「还没来得及落库」的中间态 —— 那样无论有没有真的
+     *    中止，断言都会绿（探针实测：不传 signal 时立刻断言仍然绿）。
+     */
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    await el.updateComplete
+
+    const posts = backend.calls.filter((call) => call.method === 'POST')
+    expect(posts).toHaveLength(1)
+    /*
+     * 关键判据：**在途那个请求也必须被中止**。
+     * 只断言「后续文件没发」不够 —— 光靠循环开头的 `aborted` 判断也能做到，
+     * 那样第一个请求会照常跑完、资产照常落库。
+     */
+    expect(backend.assets.some((asset) => asset.filename === 'uploaded.png')).toBe(false)
+    expect(el.shadowRoot?.textContent).not.toContain('uploaded.png')
+    // 取消**不是失败**：不该留下失败清单
+    expect(el.shadowRoot?.querySelector('.report')).toBeNull()
+    // 也没卡在「上传中」
+    expect(
+      Array.from(el.shadowRoot?.querySelectorAll('button') ?? []).some((node) =>
+        (node.textContent ?? '').includes('取消上传'),
+      ),
+    ).toBe(false)
+    // 也没卡在「上传中」：进度文案回到条数
+    expect(el.shadowRoot?.querySelector('.count')?.textContent).not.toContain('已传')
+  })
+
+  it('失败项可以一键重试：只重发失败的那个，成功后清单清空', async () => {
+    // 前 1 次上传强制失败 ⇒ 第一次留失败清单，重试那次成功。
+    const backend = createFakeBackend({ uploadFailFirstN: 1 })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowUpload: true })
+    await openUploadMenu(el)
+
+    const input = uploadInputs(el)[0] as HTMLInputElement
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'retry.png', { type: 'image/png' })
+    Object.defineProperty(input, 'files', { value: [file], configurable: true })
+    input.dispatchEvent(new Event('change'))
+
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.report pre')).not.toBeNull(), { timeout: 3000 })
+    const retry = Array.from(el.shadowRoot?.querySelectorAll('button') ?? []).find((node) =>
+      (node.textContent ?? '').includes('重试失败项'),
+    ) as HTMLButtonElement
+    expect(retry, '失败面板里应该有「重试失败项」').toBeTruthy()
+
+    retry.click()
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.report')).toBeNull(), { timeout: 3000 })
+
+    // 第一次失败 + 重试成功 = 两次 POST
+    expect(backend.calls.filter((call) => call.method === 'POST')).toHaveLength(2)
+    // 重试成功后列表刷新出上传结果
+    await vi.waitFor(() => expect(el.shadowRoot?.textContent).toContain('uploaded.png'), { timeout: 3000 })
   })
 })
 

@@ -37,6 +37,12 @@ export interface PickerMessages {
   uploadFolder: string
   /** 上传中。 */
   uploading: string
+  /** 取消上传。 */
+  cancelUpload: string
+  /** 上传被用户取消（一次性提示）。 */
+  uploadCancelled: string
+  /** 重试失败项。 */
+  retryFailed: string
   /** 上传进度，格式 `正在上传 {done} / {total}`。 */
   uploadProgress: string
   /** 加载中。 */
@@ -200,6 +206,9 @@ export const ZH_MESSAGES: PickerMessages = {
   uploadFile: '文件上传',
   uploadFolder: '文件夹上传',
   uploading: '上传中…',
+  cancelUpload: '取消上传',
+  uploadCancelled: '已取消上传（未完成的不算失败）',
+  retryFailed: '重试失败项',
   uploadProgress: '正在上传 {done} / {total}',
   loading: '加载中…',
   empty: '还没有素材',
@@ -298,6 +307,9 @@ export const EN_MESSAGES: PickerMessages = {
   uploadFile: 'File upload',
   uploadFolder: 'Folder upload',
   uploading: 'Uploading…',
+  cancelUpload: 'Cancel upload',
+  uploadCancelled: 'Upload cancelled (unfinished files are not failures)',
+  retryFailed: 'Retry failed',
   uploadProgress: 'Uploading {done} / {total}',
   loading: 'Loading…',
   empty: 'No assets yet',

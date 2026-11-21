@@ -57,6 +57,10 @@ export interface FakeBackendOptions {
   uploaded?: Asset
   /** 上传接口要返回的错误（模拟 413 / 415 / 422）。 */
   uploadFailWith?: { status: number; code: string; message?: string; detail?: Record<string, unknown> }
+  /** 前 N 次上传强制失败（用来验「重试失败项」）。 */
+  uploadFailFirstN?: number
+  /** 上传的人为延迟（毫秒）。配合 `init.signal` 用来验「取消」。 */
+  uploadDelayMs?: number
   /** PATCH 要返回的错误。 */
   patchFailWith?: { status: number; code: string; message?: string; detail?: Record<string, unknown> }
   /** 删除资产要返回的错误。 */
@@ -96,6 +100,8 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
   const folders = [...(options.folders ?? [])]
   const calls: RecordedCall[] = []
   const pageSize = options.pageSize ?? 50
+  /** 上传尝试次数（`uploadFailFirstN` 用）。 */
+  let uploadAttempts = 0
 
   const fetchImpl: FetchLike = async (input, init) => {
     const method = init?.method ?? 'GET'
@@ -183,6 +189,23 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
 
     // ── 上传（POST /assets）─────────────────────────────
     if (method === 'POST' && url.pathname.endsWith('/assets')) {
+      if (options.uploadDelayMs) {
+        // 与浏览器 fetch 同形状：signal 中止 ⇒ 抛 AbortError。
+        const signal = init?.signal ?? null
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, options.uploadDelayMs)
+          signal?.addEventListener('abort', () => {
+            clearTimeout(timer)
+            const error = new Error('Aborted')
+            error.name = 'AbortError'
+            reject(error)
+          })
+        })
+      }
+      uploadAttempts += 1
+      if (options.uploadFailFirstN && uploadAttempts <= options.uploadFailFirstN) {
+        return jsonResponse(500, { code: 'storage_error', message: 'upload boom' })
+      }
       if (options.uploadFailWith) {
         const { status, code, message, detail } = options.uploadFailWith
         return jsonResponse(status, { code, message: message ?? code, detail })

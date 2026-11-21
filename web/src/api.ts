@@ -61,6 +61,12 @@ export interface UploadOptions {
   folder?: string
   /** 派生图时机；不传就用服务端默认（async）。 */
   derivatives?: 'sync' | 'async'
+  /**
+   * 中止信号（面板的「取消上传」用它）。
+   *
+   * ⚠️ 取消**不是错误**：调用方要自己区分 `AbortError`，别把它塞进失败清单。
+   */
+  signal?: AbortSignal
 }
 
 /** 改资产时可提交的字段（PATCH /assets/{id}）。 */
@@ -180,11 +186,13 @@ export class AssetApi {
     if (options.derivatives) form.append('derivatives', options.derivatives)
 
     // ⚠️ 不设 Content-Type：让运行时自己带 multipart boundary（手设会漏 boundary）。
-    const response = await this.fetchImpl(`${this.baseUrl}/assets`, {
+    const init: RequestInit = {
       method: 'POST',
       headers: await this.authHeaders(),
       body: form,
-    })
+    }
+    if (options.signal) init.signal = options.signal
+    const response = await this.fetchImpl(`${this.baseUrl}/assets`, init)
     return this.parse<Asset>(response)
   }
 
