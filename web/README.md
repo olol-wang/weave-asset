@@ -51,7 +51,7 @@ const picker = useTemplateRef<{
 | 属性 / 属性名 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `base-url` | `string` | `/api/v1` | API 基址。⚠️ 面板**不猜**部署域名 —— 拓扑 A（前端直连）与 B（宿主代理）形状相同，只是基址不同 |
-| `kind` | `'' \| AssetKind \| "video,audio"` | `''` | 按类型筛选。**非空 ⇒ 锁定**：不渲染切类 tab（宿主指定类型就是「这个入口只能选这类」；否则用户点「全部」就能把 mp4 填进 `<img>`）。**支持多值**（逗号分隔、「或」关系）—— 编辑器的「插入视频/音频」是一个入口，传 `video,audio` |
+| `kind` | `'' \| AssetKind \| "video,audio"` | `''` | 按类型筛选。**非空 ⇒ 锁定**：不渲染切类 tab（宿主指定类型就是「这个入口只能选这类」；否则用户点「全部」就能把 mp4 填进 `<img>`）。面板内部的切类 tab 只改**用户自己的筛选**，不会写回这个属性 ⇒ 不传 `kind` 的入口（如“插入链接”）永远是五个 tab，选中项高亮。**支持多值**（逗号分隔、「或」关系）—— 编辑器的「插入视频/音频」是一个入口，传 `video,audio` |
 | `theme` | `'auto' \| 'light' \| 'dark'` | `'auto'` | 主题。⚠️ 宿主应传**自己实际生效**的那个值（编辑器把 auto 解析成 light/dark 之后别再传 auto，否则两边可能一个跟系统、一个跟宿主） |
 | `prefix` | `string` | `''` | 目录前缀过滤（如 `2026/11`） |
 | `limit` | `number` | `24` | 每页条数（契约上限 200） |
@@ -123,7 +123,7 @@ weave-asset-picker {
 
 ```bash
 pnpm install
-pnpm test        # 51 条：契约（假后端 47）＋ 产物（真 IIFE 1）＋ Vue 宿主（真 createApp 2）
+pnpm test        # 67 条：契约（假后端 63）＋ 产物（真 IIFE 1）＋ Vue 宿主（真 createApp 2）＋ 联调（1，默认跳过）
                  # 另有 1 条打真 Go 服务的联调，未设环境变量时**跳过**（不假装通过）
 pnpm typecheck   # 0 错误
 pnpm build       # ESM + IIFE + d.ts
@@ -147,12 +147,16 @@ pnpm build       # ESM + IIFE + d.ts
 
 **已发布**：`@juzee/weave-asset-picker@0.4.0`（2026-11-21，`latest`，MIT；新增五类资产、多值 kind、theme 属性）。上一版 0.3.0 仍是可用的历史版本。
 
+**0.4.2（待批准）**：修 0.4.1 引入的真机缺陷 —— 用户点一下切类 tab，`kind` 就被写非空 ⇒ 「锁定」判据成立 ⇒ 整排 tab 消失（「插入链接」入口只能显示成“筛选条件没了、只剩某一类素材”）。现在把**宿主意图**（`kind` 属性）与**用户筛选**（内部 `filter`）拆开；同时模态每次打开都从「全部」开始，不残留上一轮的筛选。
+
+⚠️ 0.4.1 已在 registry 上被 stage 但**未批准**，内容带上述缺陷 ⇒ 不要批准它，直接发 0.4.2。
+
 发布前检查：
 
-1. `pnpm typecheck`（0 错误）＋ `pnpm test`（50 passed ｜ 1 skipped；带上联调环境变量则 51）＋ `pnpm build`
+1. `pnpm typecheck`（0 错误）＋ `pnpm test`（66 passed ｜ 1 skipped；带上联调环境变量则 67）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
-3. 包名 `@juzee/weave-asset-picker`，版本跟 spec 走（当前 **0.4.0**）
+3. 包名 `@juzee/weave-asset-picker`，面板版本（当前 **0.4.2**；spec 仍是 **0.4.0** —— 0.4.1/0.4.2 都只改实现，契约没变）
 4. ⚠️ `<script>` 分发要**自托管**产物（走 unpkg/jsdelivr 会违反 N9）
 
 ⚠️ **直发是不行的**（实测），本包走的是「暂存 → 浏览器批准」两步：

@@ -887,3 +887,95 @@ describe('面板 · 五类资产与主题（v0.4.0）', () => {
 
     expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(0)
   })
+
+describe('面板 · 用户切类 ≠ 宿主锁定（0.4.2 回归）', () => {
+  const mixed = () => [
+    makeAsset({ id: 'p1', kind: 'image', mime: 'image/png', filename: 'photo.png' }),
+    makeAsset({ id: 'v1', kind: 'video', mime: 'video/mp4', filename: 'clip.mp4', width: null, height: null }),
+    makeAsset({ id: 'a1', kind: 'audio', mime: 'audio/mpeg', filename: 'voice.mp3', width: null, height: null }),
+  ]
+
+  /** 按可见文案点一个切类 tab（文案来自内置中文包）。 */
+  async function clickTab(el: WeaveAssetPickerElement, label: string): Promise<void> {
+    const target = Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('button.tab') ?? []).find(
+      (button) => button.textContent?.trim() === label,
+    )
+    expect(target, `没找到「${label}」按钮`).toBeTruthy()
+    target?.click()
+    await settle(el)
+  }
+
+  const tabStates = (el: WeaveAssetPickerElement): Array<string | null> =>
+    Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('button.tab') ?? []).map((button) =>
+      button.getAttribute('aria-pressed'),
+    )
+
+  /*
+   * 缺陷现场（0.4.1）：`setKind()` 把用户点的 tab 直接写进 `kind` 属性，而「是否锁定」
+   * 的判据正是 `kind` 非空 ⇒ 点第一下筛选就把整排 tab 锁没了，用户看到的是
+   * 「筛选条件消失、只剩某一类的素材」（真机截图 bug）。
+   * 契约：不传 kind 的入口（如「插入链接」）必须一直显示五个 tab，选中项高亮。
+   */
+  it('点「视频」后五个 tab 全在，且只有「视频」高亮', async () => {
+    const backend = createFakeBackend({ assets: mixed() })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    await clickTab(el, '视频')
+
+    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(5)
+    expect(tabStates(el)).toEqual(['false', 'false', 'true', 'false', 'false'])
+  })
+
+  it('点「视频」真的按 kind=video 去查（不是只换个高亮）', async () => {
+    const backend = createFakeBackend({ assets: mixed() })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    await clickTab(el, '视频')
+
+    const last = backend.calls[backend.calls.length - 1]
+    expect(new URL(String(last?.url), 'http://fake.local').searchParams.get('kind')).toBe('video')
+    expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
+  })
+
+  it('点「视频」再点「全部」⇒ 回到不限，tab 仍是五个', async () => {
+    const backend = createFakeBackend({ assets: mixed() })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    await clickTab(el, '视频')
+    await clickTab(el, '全部')
+
+    expect(tabStates(el)).toEqual(['true', 'false', 'false', 'false', 'false'])
+    // 不限 ⇒ 三类都在（假后端按 kind 过滤，没要素材才算过）
+    expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(3)
+  })
+
+  it('用户切过类之后，宿主设 kind 仍然能锁定；清空 kind 后 tab 回来', async () => {
+    const backend = createFakeBackend({ assets: mixed() })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    await clickTab(el, '音频')
+    el.kind = 'image'
+    await settle(el)
+    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(0)
+
+    el.kind = ''
+    await settle(el)
+    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(5)
+  })
+
+  it('模态每次打开都从「全部」开始（上一轮的筛选不残留）', async () => {
+    const backend = createFakeBackend({ assets: mixed() })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    await clickTab(el, '视频')
+    // 模拟宿主入口（插入链接）打开面板
+    const pending = el.pickAsset()
+    await settle(el)
+    expect(tabStates(el)).toEqual(['true', 'false', 'false', 'false', 'false'])
+
+    // 收尾：取消这次模态，别让 Promise 悬挂
+    ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement | null)?.click()
+    await expect(pending).resolves.toBeNull()
+  })
+})
+

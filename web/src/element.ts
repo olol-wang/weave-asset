@@ -168,6 +168,7 @@ export class WeaveAssetPickerElement extends LitElement {
     previewAsset: { state: true },
     modalOpen: { state: true },
     dragging: { state: true },
+    filter: { state: true },
   }
 
   declare baseUrl: string
@@ -209,6 +210,14 @@ export class WeaveAssetPickerElement extends LitElement {
   declare private modalOpen: boolean
   /** 是否正有文件被拖到面板上。 */
   declare private dragging: boolean
+  /**
+   * **用户**在切类 tab 里选的那一类（`''` = 全部）。
+   *
+   * ⚠️ 必须与 `kind` 属性分开存：`kind` 是**宿主的意图**（非空 ⇒ 锁定类型），
+   *   `filter` 是**用户的行为**。两者共用一个字段会导致「用户一点筛选，就把自己
+   *   锁掉」—— tab 会因为 `kind` 非空而整排消失（0.4.1 的真机缺陷）。
+   */
+  declare private filter: AssetKind | ''
 
   /**
    * 首次更新是否已经走完。
@@ -260,6 +269,7 @@ export class WeaveAssetPickerElement extends LitElement {
     this.previewAsset = null
     this.modalOpen = false
     this.dragging = false
+    this.filter = ''
   }
 
   /**
@@ -356,6 +366,8 @@ export class WeaveAssetPickerElement extends LitElement {
     this.modalOpen = true
     this.errorText = ''
     this.selectedIds = []
+    // 每次从宿主入口打开都从「全部」开始：上一轮残留的类型筛选会让人以为素材丢了。
+    this.filter = ''
     await this.reload()
     await this.updateComplete
     this.modalRoot?.focus()
@@ -407,6 +419,16 @@ export class WeaveAssetPickerElement extends LitElement {
     })
   }
 
+  /**
+   * 真正发给服务端的类型筛选：**宿主锁定优先**，否则看用户选的 tab。
+   *
+   * ⚠️ 所有「按类型」的判断（请求 / `accept` / tab 高亮）都必须走这里，
+   *   别再直接读 `this.kind` —— 那样又会把两个概念混回去。
+   */
+  private get activeKind(): string {
+    return this.kind || this.filter
+  }
+
   /** 拉一页（首页或「加载更多」）。 */
   private fetchPage(): Promise<void> {
     // 已经在拉 ⇒ 同一轮，直接复用（别并发打两次）。
@@ -414,7 +436,7 @@ export class WeaveAssetPickerElement extends LitElement {
     this.loading = true
     const run = this.client()
       .list({
-        kind: this.kind || undefined,
+        kind: this.activeKind || undefined,
         q: this.query || undefined,
         prefix: this.prefix || undefined,
         limit: this.limit,
@@ -528,8 +550,17 @@ export class WeaveAssetPickerElement extends LitElement {
     this.settlePicker(null)
   }
 
-  private setKind(kind: AssetKind | ''): void {
-    this.kind = kind
+  /**
+   * 用户点了切类 tab。
+   *
+   * ⚠️ 只写 `filter`，**不动** `kind` 属性：`kind` 是宿主的意图，改了它会把
+   *   「锁定」的判据也一起改掉（tab 整排消失）。手动 `queueReload()`：
+   *   `filter` 不是对外属性，不会触发 `updated()` 里的那条重新加载。
+   */
+  private setFilter(kind: AssetKind | ''): void {
+    if (this.filter === kind) return
+    this.filter = kind
+    this.queueReload()
   }
 
   /** 搜索框输入 ⇒ 防抖后改 `query`（改 `query` 后手动 reload —— 它不是「属性」）。 */
@@ -1061,7 +1092,7 @@ export class WeaveAssetPickerElement extends LitElement {
       audio: 'audio/mpeg,audio/wav,audio/ogg',
       document: '.pdf,.doc,.docx,.xls,.xlsx',
     }
-    const active = String(this.kind ?? '')
+    const active = String(this.activeKind ?? '')
       .split(',')
       .map((part) => part.trim())
       .filter(Boolean)
@@ -1092,8 +1123,12 @@ export class WeaveAssetPickerElement extends LitElement {
      * 插出来的东西必然裂图（真浏览器验收时踩到过）。
      * 要「默认某一类、但允许切换」的场景，界面上没有这个开关：那种场景应当由宿主
      * 决定传不传 kind，而不是让面板再去猜。
+     *
+     * ⚠️ 判据只能是**属性** `kind`（宿主意图）。点击 tab 改的是 `filter`
+     *   （用户行为），两者共用一个字段会让 tab 在第一次点击后整排消失。
      */
     const locked = Boolean(this.kind)
+    const active = this.activeKind
     return html`<div class="toolbar" role="toolbar" aria-label="${t.searchLabel}">
       ${locked
         ? nothing
@@ -1101,8 +1136,8 @@ export class WeaveAssetPickerElement extends LitElement {
             (tab) => html`<button
               class="tab"
               type="button"
-              aria-pressed=${this.kind === tab.value ? 'true' : 'false'}
-              @click=${() => this.setKind(tab.value)}
+              aria-pressed=${active === tab.value ? 'true' : 'false'}
+              @click=${() => this.setFilter(tab.value)}
             >
               ${tab.label}
             </button>`,
