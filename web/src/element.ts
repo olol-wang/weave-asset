@@ -1084,17 +1084,29 @@ export class WeaveAssetPickerElement extends LitElement {
       { value: 'audio', label: t.tabs.audio },
       { value: 'document', label: t.tabs.document },
     ]
+    /*
+     * kind 非空 ⇒ **锁定**：不渲染切类 tab。
+     *
+     * 宿主指定了类型，就说明「这个入口只能选这一类」（插入图片 / 插入视频）。
+     * 再给一排 tab 等于把限制做成摆设 —— 用户点「全部」就能把 mp4 填进 `<img>`，
+     * 插出来的东西必然裂图（真浏览器验收时踩到过）。
+     * 要「默认某一类、但允许切换」的场景，界面上没有这个开关：那种场景应当由宿主
+     * 决定传不传 kind，而不是让面板再去猜。
+     */
+    const locked = Boolean(this.kind)
     return html`<div class="toolbar" role="toolbar" aria-label="${t.searchLabel}">
-      ${tabs.map(
-        (tab) => html`<button
-          class="tab"
-          type="button"
-          aria-pressed=${this.kind === tab.value ? 'true' : 'false'}
-          @click=${() => this.setKind(tab.value)}
-        >
-          ${tab.label}
-        </button>`,
-      )}
+      ${locked
+        ? nothing
+        : tabs.map(
+            (tab) => html`<button
+              class="tab"
+              type="button"
+              aria-pressed=${this.kind === tab.value ? 'true' : 'false'}
+              @click=${() => this.setKind(tab.value)}
+            >
+              ${tab.label}
+            </button>`,
+          )}
       <input
         class="search"
         type="search"

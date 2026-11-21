@@ -775,7 +775,7 @@ describe('面板 · 五类资产与主题（v0.4.0）', () => {
   })
 
   it('kind 多值原样发给服务端（视频/音频是同一个入口）', async () => {
-    const backend = createFakeBackend({ assets: [video, audio] })
+    const backend = createFakeBackend({ assets: [makeAsset({ id: 'v1', kind: 'video', mime: 'video/mp4', filename: 'clip.mp4', width: null, height: null }), makeAsset({ id: 'a1', kind: 'audio', mime: 'audio/mpeg', filename: 'voice.mp3', width: null, height: null })] })
     await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'video,audio' })
 
     const url = backend.calls[0]?.url ?? ''
@@ -798,7 +798,7 @@ describe('面板 · 五类资产与主题（v0.4.0）', () => {
   })
 
   it('预览视频用原生播放器，不是 <img>', async () => {
-    const backend = createFakeBackend({ assets: [video] })
+    const backend = createFakeBackend({ assets: [makeAsset({ id: 'v1', kind: 'video', mime: 'video/mp4', filename: 'clip.mp4', width: null, height: null })] })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'video' })
 
     el.shadowRoot?.querySelector<HTMLElement>('.zoom')?.click()
@@ -863,3 +863,27 @@ describe('面板 · 五类资产与主题（v0.4.0）', () => {
     expect(accept).not.toContain('image/png')
   })
 })
+
+  it('kind 非空时**不渲染**切类 tab（宿主指定类型 = 锁定，用户不能绕到「全部」）', async () => {
+    const backend = createFakeBackend({ assets: [makeAsset({ id: 'v1', kind: 'video', mime: 'video/mp4', filename: 'clip.mp4', width: null, height: null }), makeAsset({ id: 'a1', kind: 'audio', mime: 'audio/mpeg', filename: 'voice.mp3', width: null, height: null })] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'image' })
+
+    // 0 个切类按钮 —— 否则用户点「全部」就能把 mp4 填进 <img>
+    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(0)
+    // 搜索框与计数仍在（锁的是类型，不是整个工具栏）
+    expect(el.shadowRoot?.querySelector('input.search')).toBeTruthy()
+  })
+
+  it('kind 为空时保留全部五个切类 tab', async () => {
+    const backend = createFakeBackend({ assets: [makeAsset({ id: 'v1', kind: 'video', mime: 'video/mp4', filename: 'clip.mp4', width: null, height: null })] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(5)
+  })
+
+  it('多值 kind 同样锁定（媒体入口是一个入口，但不能切到图片）', async () => {
+    const backend = createFakeBackend({ assets: [makeAsset({ id: 'v1', kind: 'video', mime: 'video/mp4', filename: 'clip.mp4', width: null, height: null }), makeAsset({ id: 'a1', kind: 'audio', mime: 'audio/mpeg', filename: 'voice.mp3', width: null, height: null })] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'video,audio' })
+
+    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(0)
+  })
