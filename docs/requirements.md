@@ -147,10 +147,10 @@
 | --- | --- | --- |
 | S0 | `spec/` 契约包（含契约测试向量） | ✅ 已完成并推送（v0.1.0 → **v0.5.0**） |
 | S1 | Go 实现（对照 spec 写，跑 testdata 自证） | ✅ **完成** · A1 **47/47 绿** ＋ A2 **32 变异全证伪**（Windows 与 Linux 一致）· R10 三条部署期检查在 **Linux 全过** · **已在阿里云 ECS 真机部署并跑通真实上传**（容器内 doctor 3/3）· spec **v0.5.0** |
-| S2 | 选择器面板 | ✅ **已落地并发布**（20 张票全 resolved：`web/` 自定义元素 + lit 3，ESM ＋ IIFE ＋ `.d.ts`）· 假后端 87 条 ＋ 真后端联调 1 条 ＋ 真浏览器跨源验收 · npm **`@juzee/weave-asset-picker@0.4.0`**（`npm stage publish` → 浏览器批准；直发被 `E_STAGE_REQUIRED` 挡） |
+| S2 | 选择器面板 | ✅ **已落地并发布**（20 张票全 resolved：`web/` 自定义元素 + lit 3，ESM ＋ IIFE ＋ `.d.ts`）· 假后端 87 条 ＋ 真后端联调 1 条 ＋ 真浏览器跨源验收 · npm **`@juzee/weave-asset-picker@0.4.0`**（`npm stage publish` → 浏览器批准；直发被 `E_STAGE_REQUIRED` 挡）· 后续版本见 S5 |
 | S3 | weave-editor 加 `AssetPickerHandler` / `pickAsset` prop（**另一个仓**） | ✅ **内核侧完成并推送**（`b039948`，门禁全绿：types 0 错误 / 563 条 DOM 断言 / locale 12+6 条 / theme / print）· 未发版 |
 | S4 | cms-kny 接入（第一个消费方） | ⬜ |
-| S5 | 素材管理器（**0.5.0**）：逻辑文件夹 + 页码分页 + 文件/文件夹上传 + 管理动作 | ✅ **代码完成**（47 向量 / 32 变异 / **108** 面板断言全绿 ＋ 真浏览器逐项验收）· 待 npm 发布 |
+| S5 | 素材管理器（**0.5.0**）：逻辑文件夹 + 页码分页 + 文件/文件夹上传 + 管理动作 | ✅ **代码完成**（47 向量 / 32 变异 / **108** 面板断言全绿 ＋ 真浏览器逐项验收）· **已发布 `@juzee/weave-asset-picker@0.5.0`**（`latest`，干净目录安装逐文件 SHA256 一致） |
 
 ## 11. 风险与已知弱点
 

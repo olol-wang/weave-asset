@@ -6,7 +6,7 @@
 
 **weave-asset** —— 资产库（素材库）的**通用库**：一份语言无关的契约（`spec/`，v0.5.0）＋ 一个框架无关的选择器面板（`web/`，lit 3 自定义元素）＋ 一个 Go 参考实现（`server/`，已上 ECS 真机）。
 
-⚠️ 动手前先确认目标是否已存在：面板与服务**都已实现**、面板也已发 npm（`@juzee/weave-asset-picker@0.4.0`），缺口只剩「cms-kny 未接入」这一处（面板↔编辑器的联调已在 weave-editor 的 `/asset-picker` 演示页跑通，含视频/音频与主题跟随；见 `docs/requirements.md` §10 / §12）。
+⚠️ 动手前先确认目标是否已存在：面板与服务**都已实现**、面板也已发 npm（`@juzee/weave-asset-picker@0.5.0`），缺口只剩「cms-kny 未接入」这一处（面板↔编辑器的联调已在 weave-editor 的 `/asset-picker` 演示页跑通，含视频/音频与主题跟随；见 `docs/requirements.md` §10 / §12）。
 
 ## 先读什么
 

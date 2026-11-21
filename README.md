@@ -2,7 +2,7 @@
 
 **资产库（素材库）的通用库** —— 一份**语言无关的契约** ＋ 一个**框架无关的选择器面板** ＋ 一个 Go 参考实现（可独立跑成服务）。
 
-> **当前状态**：`spec/` **v0.4.0**（契约向量 39 用例全绿 ＋ 25 变异反向控制）· Go 参考实现 `server/` 已跑通并**在阿里云 ECS 真机部署** · 选择器面板 `web/` **已发布 npm**（`@juzee/weave-asset-picker@0.4.0`）· weave-editor **联调已跑通**（`/asset-picker` 演示页：图片入口只列图片、媒体入口只列视频/音频，主题跟随编辑器）· cms-kny 接入未开始。
+> **当前状态**：`spec/` **v0.5.0**（契约向量 47 用例全绿 ＋ 32 变异反向控制）· Go 参考实现 `server/` 已跑通并**在阿里云 ECS 真机部署**（⚠️ 那台上仍是旧二进制，0.5.0 与它的库迁移都还没上线）· 选择器面板 `web/` **已发布 npm**（`@juzee/weave-asset-picker@0.5.0`，选择器 ＋ 素材管理器）· weave-editor **联调已跑通**（`/asset-picker` 演示页：图片入口只列图片、媒体入口只列视频/音频，主题跟随编辑器）· cms-kny 接入未开始。
 
 ## 为什么是「库」而不是「某个项目的功能」
 
@@ -22,11 +22,11 @@
 
 | 你是… | 怎么用 |
 | --- | --- |
-| Go 项目 | `go get gitee.com/<账号>/weave-asset/server@v0.1.0` |
+| Go 项目 | `go get gitee.com/juzee_admin/weave-asset/server` |
 | Vue 项目 | `npm i @juzee/weave-asset-picker`（面板与内核、与后端都解耦） |
 | 其它语言 | 读 `spec/openapi.yaml` 实现，**并用 `spec/testdata/cases.json` 自证一致** |
 
-⚠️ 账号与路径**待定**（见 `spec/README.md` §6）。
+账号与路径**已定**：`gitee.com/juzee_admin/weave-asset`（见 `spec/README.md` §6）。
 
 ## 与 weave-editor 的关系
 
@@ -66,11 +66,12 @@ weave-asset/
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| **S0** | `spec/` 契约包 | ✅ v0.4.0 |
-| **S1** | Go 实现（对照 spec 写，跑 testdata 自证） | ✅ 39/39 ＋ 25 变异全证伪 ；已上 ECS 真机 |
-| **S2** | 选择器面板 | ✅ 已落地并**发布 npm**（`@juzee/weave-asset-picker@0.4.0`；假后端 ＋ 真后端联调 ＋ 真浏览器验收） |
-| **S3** | weave-editor 加 `pickAsset` prop（另一个仓） | 🟡 内核接缝已推送；把面板挂进编辑器真选一张还没做 |
+| **S0** | `spec/` 契约包 | ✅ v0.5.0 |
+| **S1** | Go 实现（对照 spec 写，跑 testdata 自证） | ✅ 47/47 ＋ 32 变异全证伪；已上 ECS 真机（旧二进制） |
+| **S2** | 选择器面板 | ✅ 已落地并**发布 npm**（`@juzee/weave-asset-picker@0.5.0`；108 断言 ＋ 真后端联调 ＋ 真浏览器验收） |
+| **S3** | weave-editor 加 `pickAsset` prop（另一个仓） | ✅ 内核接缝已推送；`/asset-picker` 演示页真机选图插入跑通 |
 | **S4** | cms-kny 接入（第一个消费方） | ⬜ |
+| **S5** | 素材管理器（spec 0.5.0 ＋ 面板 0.5.0） | ✅ 已发布 npm（文件夹 / 页码分页 / 双上传 / 管理动作 / 焦点陷阱） |
 
 ## 样本从哪来
 
