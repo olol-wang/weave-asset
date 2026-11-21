@@ -1646,6 +1646,20 @@ export class WeaveAssetPickerElement extends LitElement {
     this.moveFolders = []
     this.openDialog({ kind: 'move', asset })
     await this.loadMoveFolders()
+    /*
+     * 文件夹是**异步**回来的：打开那一刻列表还是空的，`openDialog` 只能先落到
+     * 「新建文件夹」输入框上。列表到了之后把焦点挪到第一项 —— 用户来这里是选
+     * 去处，不是来新建。
+     *
+     * ⚠️ 只在焦点**还停在** `.move__create` 里时才挪：别抢已经开始打字的人。
+     */
+    void this.updateComplete.then(() => {
+      const root = this.shadowRoot
+      if (!root || this.dialog?.kind !== 'move') return
+      const active = root.activeElement as HTMLElement | null
+      if (!active || !active.closest('.move__create')) return
+      root.querySelector<HTMLElement>('.move__item')?.focus()
+    })
   }
 
   private async loadMoveFolders(): Promise<void> {

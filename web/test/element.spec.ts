@@ -1884,6 +1884,28 @@ describe('面板 · 管理动作（allow-manage + canDelete，ADR-0006）', () =
     expect(backend.assets[0]?.folder).toBe('archive')
     expect(backend.assets[0]?.url).toBe(originalUrl)
   })
+
+  it('移动对话框：文件夹异步回来后焦点落到第一个文件夹项（不是「新建文件夹」输入框）', async () => {
+    const backend = createFakeBackend({ assets: [one()], folders: ['archive'] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowManage: true })
+
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('button[aria-label="移动"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.move__item')).not.toBeNull(), {
+      timeout: 3000,
+    })
+    await el.updateComplete
+    await el.updateComplete
+
+    /*
+     * 反例：不挪 ⇒ 焦点留在「新建文件夹」输入框里，而用户来这里是**选去处**。
+     * （真机验收抓到的落点不合理；只在焦点还在 `.move__create` 时才挪，
+     *   已经开始打字的人不会被抢。）
+     */
+    const first = el.shadowRoot?.querySelector('.move__item') as HTMLElement
+    expect(el.shadowRoot?.activeElement).toBe(first)
+  })
 })
 
 describe('面板 · 文件夹上传（保留子目录结构）', () => {
