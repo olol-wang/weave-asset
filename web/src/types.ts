@@ -135,7 +135,25 @@ export interface ListQuery {
   cursor?: string
   /** 偏移分页（R15）。⚠️ 与 `cursor` **二选一**，同时给 ⇒ `invalid_request`。 */
   offset?: number
+  /**
+   * 排序字段（R15 / v0.6.0）。缺省 `created_at`。
+   * ⚠️ 自定义排序**不能配** `cursor`（游标编码的是 created_at 序）⇒ `sort_cursor_conflict`。
+   */
+  sort?: AssetSort
+  /** 排序方向（R15 / v0.6.0）。缺省 `desc`。 */
+  order?: SortOrder
 }
+
+/**
+ * 排序字段白名单（R15 / v0.6.0）。
+ *
+ * ⚠️ 面板只发这三值，服务端白名单外会回 `invalid_request{field:"sort"}` ——
+ * 不要在这里加「本地排序」之类的第四种值，那会与服务端契约脱节。
+ */
+export type AssetSort = 'created_at' | 'filename' | 'byte_size'
+
+/** 排序方向白名单（R15 / v0.6.0）。 */
+export type SortOrder = 'asc' | 'desc'
 
 /** 文件夹列表的查询参数（R16）。 */
 export interface FolderQuery {

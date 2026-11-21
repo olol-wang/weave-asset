@@ -231,6 +231,10 @@ func (h *handler) listAssets(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.Offset, filter.OffsetSet = n, true
 	}
+	// 排序（R15 / v0.6.0）：白名单校验与 cursor 互斥判定都在领域层
+	// （那里才有契约开关）⇒ 这里**原样透传**，不解析、不纠错。
+	filter.Sort = q.Get("sort")
+	filter.Order = q.Get("order")
 
 	// 令牌里的 folder 是目录前缀限制；与请求里的 prefix 取交集。
 	folder := normalizeFolder(claims.Folder)

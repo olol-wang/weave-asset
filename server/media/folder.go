@@ -15,13 +15,14 @@ const (
 	MaxFolderSegmentLen = 64
 )
 
-// detail.reason 的取值（R13 / R14）。
+// detail.reason 的取值（R13 / R14 / R15）。
 const (
 	ReasonFolderInvalidPath     = "invalid_folder_path"
 	ReasonFolderTooDeep         = "folder_too_deep"
 	ReasonFolderSegmentTooLong  = "folder_segment_too_long"
 	ReasonFolderNotFound        = "folder_not_found"
 	ReasonCursorOffsetConflict  = "cursor_offset_conflict"
+	ReasonSortCursorConflict    = "sort_cursor_conflict"
 )
 
 // NormalizeFolder 按 R13 的**固定顺序**规范化素材文件夹逻辑路径。

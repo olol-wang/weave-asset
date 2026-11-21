@@ -48,7 +48,15 @@ import {
   type PickerMessages,
   type PickerMessagesOverrides,
 } from './i18n.ts'
-import type { Asset, AssetKind, Folder, PickedAsset, PickerTheme } from './types.ts'
+import type {
+  Asset,
+  AssetKind,
+  AssetSort,
+  Folder,
+  PickedAsset,
+  PickerTheme,
+  SortOrder,
+} from './types.ts'
 
 /** 单选：面板选中一张时派发。 */
 export const PICK_EVENT = 'pick'
@@ -375,6 +383,8 @@ export class WeaveAssetPickerElement extends LitElement {
     modalOpen: { state: true },
     dragging: { state: true },
     filter: { state: true },
+    sort: { state: true },
+    order: { state: true },
     sidebarCollapsed: { state: true },
     uploadMenuOpen: { state: true },
     dialog: { state: true },
@@ -450,6 +460,15 @@ export class WeaveAssetPickerElement extends LitElement {
    *   锁掉」—— tab 会因为 `kind` 非空而整排消失（0.4.1 的真机缺陷）。
    */
   declare private filter: AssetKind | ''
+  /**
+   * 排序（R15 / v0.6.0）。缺省 = `created_at` + `desc`（与 0.5.0 行为一致）。
+   *
+   * ⚠️ 只作为**请求参数**发给服务端，**不在本地重排**：本地排会让
+   * 「服务端分页顺序」与「屏幕上的顺序」变成两套，翻页后就会看到重复或漏项。
+   */
+  declare private sort: AssetSort
+  /** 排序方向（与 `sort` 一起决定 ORDER BY，缺省 `desc`）。 */
+  declare private order: SortOrder
   /** 侧栏是否收起（`sidebar` 属性可强制）。 */
   declare private sidebarCollapsed: boolean
   /** 上传菜单是否展开。 */
@@ -547,6 +566,8 @@ export class WeaveAssetPickerElement extends LitElement {
     this.modalOpen = false
     this.dragging = false
     this.filter = ''
+    this.sort = 'created_at'
+    this.order = 'desc'
     this.sidebarCollapsed = false
     this.uploadMenuOpen = false
     this.dialog = null
@@ -764,6 +785,29 @@ export class WeaveAssetPickerElement extends LitElement {
     return Math.min(Math.max(0, this.page), this.pages - 1)
   }
 
+  /**
+   * 排序下拉的选项：`value` 是 `sort:order`，与契约的两个参数一一对应。
+   *
+   * ⚠️ 只列白名单内的组合。`created_at asc`（最早优先）也留着 ——
+   * 它与 `desc` 成对，缺了会让「副序」无法验证；但**不**列 `byte_size asc` 之外的自造值。
+   */
+  private get sortOptions(): Array<{ value: string; label: string }> {
+    const t = this.t
+    return [
+      { value: 'created_at:desc', label: t.sortCreatedDesc },
+      { value: 'created_at:asc', label: t.sortCreatedAsc },
+      { value: 'filename:asc', label: t.sortFilenameAsc },
+      { value: 'filename:desc', label: t.sortFilenameDesc },
+      { value: 'byte_size:desc', label: t.sortSizeDesc },
+      { value: 'byte_size:asc', label: t.sortSizeAsc },
+    ]
+  }
+
+  /** 当前排序对应的 option value（`sort:order`）。 */
+  private get sortValue(): string {
+    return `${this.sort}:${this.order}`
+  }
+
   /** 侧栏分类（受宿主的 `kind` 锁定约束）。 */
   private get categories(): Array<{ value: AssetKind | ''; label: string; icon: keyof typeof ICONS }> {
     const locked = String(this.kind ?? '')
@@ -828,6 +872,9 @@ export class WeaveAssetPickerElement extends LitElement {
         ...(this.query ? {} : { folder: this.folder }),
         limit: this.pageSize,
         offset: this.pageIndex * this.pageSize,
+        // 排序原样发给服务端（R15 / v0.6.0）—— 本地不重排，见 `sort` 字段的注释。
+        sort: this.sort,
+        order: this.order,
       })
       .then((pageResult) => {
         this.items = pageResult.items
@@ -1041,6 +1088,31 @@ export class WeaveAssetPickerElement extends LitElement {
     this.selectedIds = []
     const input = this.shadowRoot?.querySelector('.search') as HTMLInputElement | null
     if (input) input.value = ''
+    this.queueReload()
+  }
+
+  /**
+   * 切换排序（R15 / v0.6.0）。
+   *
+   * ⚠️ 必须**回第 1 页**：offset 是按旧顺序算的，留在第 3 页会看到「换序后
+   * 莫名其妙的一段」—— 用户会以为素材丢了。
+   *
+   * ⚠️ 但**保留 `selectedIds`**：选中是按 id 记的，与顺序无关。排序只是换展示次序，
+   * 顺手清空会把「已勾了 6 张再调个顺序」变成一次误伤（D18 同族取舍）。
+   */
+  private onSortChange(event: Event): void {
+    const raw = (event.currentTarget as HTMLSelectElement).value
+    const [sort, order] = raw.split(':') as [AssetSort, SortOrder]
+    if (sort === this.sort && order === this.order) return
+    this.sort = sort
+    this.order = order
+    this.activeIndex = 0
+    /*
+     * 回第 1 页由 `queueReload()` → `reload()` 负责（那里是唯一的归零点）。
+     * 不在这里重复写 `this.page = 0`：写了也是空转，反而让「谁在归零」变得暧昧。
+     * ⚠️ 但这条行为**有断言守着**（切排序后请求必须带 `offset=0`）——
+     *    哪天 reload 改成「原地刷新」，那条会立刻红。
+     */
     this.queueReload()
   }
 
@@ -1965,6 +2037,13 @@ export class WeaveAssetPickerElement extends LitElement {
       .sidebar__toggle-label {
         display: none;
       }
+      /* 排序：窄容器只留下拉（可访问名称靠 select 的 aria-label） */
+      .sort__label {
+        display: none;
+      }
+      .sort__select {
+        max-width: 112px;
+      }
     }
     .main {
       display: flex;
@@ -2122,6 +2201,37 @@ export class WeaveAssetPickerElement extends LitElement {
       color: var(--wa-muted);
       font-size: 12px;
       white-space: nowrap;
+    }
+    /*
+     * 排序（R15 / v0.6.0）：窄容器下只留下拉，把文字标签藏掉 ——
+     * 搜索框要留住宽度（它带 min-width），排序本身靠 select 的
+     * aria-label 仍有可访问名称。
+     */
+    .sort {
+      display: flex;
+      flex: 0 0 auto;
+      align-items: center;
+      gap: 6px;
+    }
+    .sort__label {
+      color: var(--wa-muted);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .sort__select {
+      max-width: 132px;
+      min-height: 30px;
+      padding: 0 6px;
+      border: 1px solid var(--wa-border);
+      border-radius: var(--wa-radius);
+      background: var(--wa-bg);
+      color: var(--wa-fg);
+      font: inherit;
+      font-size: 12px;
+    }
+    .sort__select:focus-visible {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: 1px;
     }
 
     /* 上传：菜单按钮 + 两个隐藏 file input */
@@ -2904,6 +3014,17 @@ export class WeaveAssetPickerElement extends LitElement {
         aria-label=${t.searchLabel}
         @input=${this.onSearchInput}
       />
+      <div class="sort">
+        <span class="sort__label" aria-hidden="true">${t.sortLabel}</span>
+        <select class="sort__select" aria-label=${t.sortLabel} @change=${this.onSortChange}>
+          ${this.sortOptions.map(
+            (option) =>
+              html`<option value=${option.value} ?selected=${option.value === this.sortValue}>
+                ${option.label}
+              </option>`,
+          )}
+        </select>
+      </div>
       <span class="count" role="status" aria-live="polite"
         >${this.uploading
           ? formatMessage(t.uploadProgress, { done: this.uploadDone, total: this.uploadTotal })

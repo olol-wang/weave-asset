@@ -125,6 +125,9 @@ export class AssetApi {
     if (query.cursor) params.set('cursor', query.cursor)
     // `offset` 同理：0 是合法值（第一页），不能用真值判断。
     if (typeof query.offset === 'number') params.set('offset', String(query.offset))
+    // 排序（R15 / v0.6.0）：只发白名单值，校验由服务端做（不在这里猜）。
+    if (query.sort) params.set('sort', query.sort)
+    if (query.order) params.set('order', query.order)
     const qs = params.toString()
     return this.request<AssetList>(`/assets${qs ? `?${qs}` : ''}`)
   }

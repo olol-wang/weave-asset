@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: weave-asset API
-  version: 0.5.0
+  version: 0.6.0
   summary: 资产库（素材库）服务契约 —— 语言无关
   description: |
     **这份 OpenAPI 是契约，不是实现文档。**
@@ -83,7 +83,11 @@ paths:
             maximum: 200
         - name: cursor
           in: query
-          description: 上一页返回的 `next_cursor`；首页不传
+          description: |
+            上一页返回的 `next_cursor`；首页不传。
+            ⚠️ 游标编码的是**默认排序**（`created_at DESC`）下的位置 ⇒
+            自定义排序（`sort` 或 `order` 偏离缺省）时不能用，请改用 `offset`
+            （见 `sort` 参数）。两者同时给 ⇒ `invalid_request`（`detail.reason = sort_cursor_conflict`）。
           schema:
             type: string
         - name: offset
@@ -91,10 +95,33 @@ paths:
           description: |
             偏移分页（R15）。**与 `cursor` 二选一** —— 同时出现 ⇒ `invalid_request`
             （`detail.reason = cursor_offset_conflict`）。
-            ⚠️ 排序是 `created_at DESC, id DESC`（确定的），否则翻页会重复或漏项。
+            ⚠️ 排序是确定的（排序列 ＋ `id` 兜底），否则翻页会重复或漏项。
           schema:
             type: integer
             minimum: 0
+        - name: sort
+          in: query
+          description: |
+            排序字段（R15），**白名单**，不接受任意列名。缺省 `created_at`。
+
+            ⚠️ `filename` 一律按 **UTF-8 编码字节序**（等价 SQLite `COLLATE BINARY`）
+            比较，**不依赖服务器 locale**（不能用拼音、大小写折叠或语言相关 collation）——
+            否则同一条契约向量在不同语言实现上会给出不同顺序。
+
+            ⚠️ 自定义排序（`sort` 或 `order` 偏离缺省）**不能配 `cursor`**（见 `cursor` 参数）。
+          schema:
+            type: string
+            enum: [created_at, filename, byte_size]
+            default: created_at
+        - name: order
+          in: query
+          description: |
+            排序方向（R15）。缺省 `desc`；只给 `order` 不给 `sort` ⇒ 对缺省字段
+            `created_at` 生效（即 `created_at asc`）。
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
       responses:
         '200':
           description: OK

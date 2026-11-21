@@ -114,7 +114,10 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
     const first = assetCalls(backend.calls)[0]
     expect(first?.method).toBe('GET')
     // 0.5.0：浏览态必须带 `folder=`（空串 = 只要根）与 `offset`（页码分页）。
-    expect(first?.url).toBe('/api/v1/assets?folder=&limit=24&offset=0')
+    // 0.6.0：排序**显式发**（`sort` + `order`）—— 下拉上写着「最新优先」，
+    //        就该把这份意图说出口。不发等于在猜服务端默认值，默认一变，
+    //        屏幕上的顺序会悄悄跟着变而界面还说「最新优先」。
+    expect(first?.url).toBe('/api/v1/assets?folder=&limit=24&offset=0&sort=created_at&order=desc')
     // 同时要拉当前层的文件夹（R16）。
     expect(backend.calls.some((call) => call.url.includes('/folders?'))).toBe(true)
   })
@@ -157,6 +160,61 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
     expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
     expect(el.shadowRoot?.querySelector('.pager')?.textContent).toContain('第 2 / 2 页')
     expect((el.shadowRoot?.querySelector('.pager__page') as HTMLInputElement).value).toBe('2')
+  })
+
+  it('排序：切下拉 ⇒ 带 sort/order 重拉，并回到第 1 页（R15 / v0.6.0）', async () => {
+    const assets = Array.from({ length: 30 }, (_, i) =>
+      makeAsset({ id: `01J8ZQ3K7YB2M4N6P8R0T2W${String(i).padStart(2, '0')}`, filename: `s${i}.png` }),
+    )
+    const backend = createFakeBackend({ assets })
+    const el = await mount({ baseUrl: '/api/v1', limit: 12, fetchImpl: backend.fetch })
+
+    // 先翻到第 2 页：offset 是按**旧顺序**算的，换序必须回第 1 页，
+    // 否则用户会看到「换了个排序，素材凭空少了一截」。
+    const pagerButtons = Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.pager .btn') ?? [])
+    pagerButtons[2]?.click()
+    await settle(el)
+    expect(paramOf(lastAssetCall(backend.calls), 'offset')).toBe('12')
+
+    const select = el.shadowRoot?.querySelector('.sort__select') as HTMLSelectElement
+    expect(select).toBeTruthy()
+    // 默认值就是契约缺省（`created_at` + `desc`），不是「第一个选项恰好是它」的巧合。
+    expect(select.value).toBe('created_at:desc')
+
+    select.value = 'filename:asc'
+    select.dispatchEvent(new Event('change'))
+    await settle(el)
+
+    const last = lastAssetCall(backend.calls)
+    expect(paramOf(last, 'sort')).toBe('filename')
+    expect(paramOf(last, 'order')).toBe('asc')
+    expect(paramOf(last, 'offset')).toBe('0')
+    // 下拉要显示当前生效的那个选项（不被重渲染打回第一项）
+    expect((el.shadowRoot?.querySelector('.sort__select') as HTMLSelectElement).value).toBe('filename:asc')
+  })
+
+  it('排序下拉只列白名单组合（自造值会被服务端 400 挡掉）', async () => {
+    const backend = createFakeBackend()
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const select = el.shadowRoot?.querySelector('.sort__select') as HTMLSelectElement
+    const values = Array.from(select.options).map((option) => option.value)
+    expect(values).toEqual([
+      'created_at:desc',
+      'created_at:asc',
+      'filename:asc',
+      'filename:desc',
+      'byte_size:desc',
+      'byte_size:asc',
+    ])
+    // 每个值都要能被 `sort` / `order` 两个白名单接住 —— 这条是「面板别自造参数」的守门人。
+    for (const value of values) {
+      const [sort, order] = value.split(':')
+      expect(['created_at', 'filename', 'byte_size']).toContain(sort)
+      expect(['asc', 'desc']).toContain(order)
+    }
+    // 可见标签走 i18n（英文宿主不该看到中文）
+    expect(select.options[0]?.textContent?.trim()).toBe('最新优先')
   })
 
   it('页码框里回车跳页；超出范围夹到末页；不按回车就离开会回到当前页', async () => {

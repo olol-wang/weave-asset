@@ -3,6 +3,10 @@
 > 每条规则带编号。实现里若与本文不一致，**默认是 spec 错了**，而不是「实现不一样」。
 > `testdata/cases.json` 的每条用例标注 `covers`（守哪条）与 `decider`（哪条规则决定结果）。
 >
+> **v0.6.0 变更**：**R15 扩展出可选排序** —— 新增 `sort`（字段白名单）与 `order`（方向），
+> 缺省仍是 `created_at desc`（0.5.0 的行为**一个字都没动**，旧客户端与旧向量照旧）。
+> ⚠️ 排序**只用 `sort`/`order` 两个参数**，不开放任意列名、不开放多键、不接受 locale collation。
+>
 > **v0.5.0 变更**：新增 **R13 素材文件夹路径** / **R14 文件夹操作** / **R15 分页与排序** / **R16 文件夹列表**，
 > 以及错误码 `folder_not_empty`。⚠️ **落盘口径一个字都没动** —— 文件夹是**逻辑路径**，
 > 不进存储路径（R1 的 `YYYY/MM` 照旧），因此已发布内容的 URL 不受影响。动机见
@@ -266,9 +270,27 @@
 - `limit` ＋ **二选一**：`cursor`（游标）或 `offset`（偏移）。
   - 两者**同时出现** ⇒ `invalid_request`（`detail.reason = cursor_offset_conflict`）。
   - `offset` 必须是 `>= 0` 的整数。
-- **排序必须确定**：`created_at DESC, id DESC`（现有实现即此）。
-  ⚠️ 只用 `created_at` 排序不够 —— 同一毫秒入库的两条会在翻页时**重复或漏掉**。
-- `total` = **同一组筛选**下的资产总数（**文件夹不计入**）。
+- **排序由两个白名单参数决定**（v0.6.0），**不接受任意列名**：
+  - `sort ∈ {created_at, filename, byte_size}`，缺省 `created_at`；
+  - `order ∈ {asc, desc}`，缺省 `desc`；
+  - 只给 `order` 不给 `sort` ⇒ 对缺省字段 `created_at` 生效（`created_at asc`）。
+  - **白名单外 ⇒ `invalid_request`**（`detail.field = "sort"` / `"order"`）。
+    ⚠️ 不静默回退默认值 —— 拼错 `sort=sise` 却拿到「看起来正常」的列表，比报错更难查。
+- `filename` 一律按 **UTF-8 编码字节序**比较（等价 SQLite `COLLATE BINARY`）：
+  - 大小写敏感（`A` < `a`）；
+  - 中文按码点字节序，**不是拼音序**；
+  - 空 `filename` 按空串参与排序（排在最前）。
+  ⚠️ 不许用 locale collation / 拼音 / 大小写折叠：同一条向量在不同语言实现上会给出不同顺序，
+  契约就不可复现了。
+- **排序必须确定**：`<排序列> <order>, id <order>`（同值行靠 `id` 同向定序）。
+  ⚠️ 不加 `id` 兜底 ⇒ 同纳秒入库 / 同体积的两条会在翻页时**重复或漏掉**。
+  缺省排序即 `created_at DESC, id DESC`（0.5.0 行为，不变）。
+- **`cursor` 只适用于缺省排序**：游标编码的是 `created_at DESC` 下的位置。
+  - `cursor` ＋ `sort` 或 `order` **偏离缺省**（即 `sort` 存在且 ≠ `created_at`，或
+    `order` 存在且 ≠ `desc`）⇒ `invalid_request`（`detail.reason = sort_cursor_conflict`）。
+  - 显式给 `sort=created_at&order=desc` 配 `cursor` ⇒ **合法**（与缺省等价，不报错）。
+  - 自定义排序请用 `offset`。
+- `total` = **同一组筛选**下的资产总数（**文件夹不计入**）。排序与分页都不改变 `total`。
 - `offset` 超出总数 ⇒ 返回空 `items`，`total` 照常。
 
 ## R16 文件夹列表
@@ -311,6 +333,7 @@
 | **R13 文件夹路径规范化** | `folder-path-normalized` | `"\a//b/./c"` ⇒ `a/b/c`；超段数 / 非法段 ⇒ `invalid_request` ＋ `detail.reason` |
 | **R14 文件夹操作** | `folder-create-idempotent` ＋ `folder-delete-nonempty` ＋ `asset-move-keeps-url` ＋ `folder-implicit-on-upload` | 幂等创建（`created` 两次不同）、非空拒删（409）、移动后 `url` / `storage_path` 不变 |
 | **R15 分页** | `list-offset-pagination` ＋ `list-offset-cursor-conflict` | offset 切片与 `total` 对得上；`offset`＋`cursor` 同时给 ⇒ `invalid_request` |
+| **R15 排序**（v0.6.0） | `list-sort-default-created-desc` ＋ `list-sort-filename-bytes` ＋ `list-sort-byte-size` ＋ `list-sort-invalid` ＋ `list-order-invalid` ＋ `list-sort-cursor-conflict` | 缺省序不变；`filename` 按**字节序**（`A` < `a`、中文非拼音）；`byte_size` 序；白名单外 ⇒ `invalid_request{field}`；自定义排序配 `cursor` ⇒ `sort_cursor_conflict` |
 | **R16 文件夹列表** | `folders-list-kind-aware` | 只返直接子级；`kind` 感知的**子树**计数；`folder_count` |
 | **R10 落盘权限 / 目录 404** | ⚠️ **部署期检查**（`cases.json` 的 `deployment_checks`） | API 看不到文件权限 ⇒ 不在 API 用例内；由实现提供的自检命令覆盖 |
 | **D1 派生图档位与命名** | `derivative-naming-and-tiers` | 同目录同词干 `<词干>_<宽度>.<扩展名>` |

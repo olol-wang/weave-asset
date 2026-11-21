@@ -69,6 +69,6 @@
 | `corrupt_image` | 提示「文件内容不是有效图片」 |
 | `storage_error` / `derivative_failed` | 提示可重试 |
 | `folder_not_empty` | 提示「文件夹里还有素材或子文件夹，先移走或删空」 |
-| `invalid_request`（看 `detail.reason`） | `folder_not_found` / `folder_too_deep` / `folder_segment_too_long` / `invalid_folder_path` 都有具体文案；`cursor_offset_conflict` 说明分页参数冲突 |
+| `invalid_request`（看 `detail.reason`） | `folder_not_found` / `folder_too_deep` / `folder_segment_too_long` / `invalid_folder_path` 都有具体文案；`cursor_offset_conflict` 说明分页参数冲突；`sort_cursor_conflict` 说明「自定义排序不能用游标，请用 offset」；`detail.field`（`sort` / `order`）说明排序参数非法 |
 
 ⚠️ 面板**不得**把这些码翻译成英文再显示给中文用户；`message` 是中文兜底，��码表由面板自己的 i18n 决定。

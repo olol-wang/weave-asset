@@ -1,5 +1,5 @@
 {
-  "spec_version": "0.5.0",
+  "spec_version": "0.6.0",
   "isolation": "each-case",
   "note": [
     "每个用例必须在**干净环境**（空库 + 空存储）里独立跑 —— 否则 total 之类的断言会互相污染。",
@@ -10,7 +10,9 @@
     "⚠️ 新增断言字段（0.2.0）：pixel_bytes_identical（剥离 EXIF 后图像数据逐字节未变）、",
     "    derivatives（期望存在的派生图：width ＋ url_pattern 正则）、derivative_count（派生图总数）。",
     "⚠️ 新增断言字段（0.5.0）：folder（资产所属逻辑文件夹）、item_count（列表条数）、created（文件夹是否真的创建）、",
-    "    reason（错误体的 detail.reason）、storage_path_unchanged（移动不动落盘位置）、folders（/folders 的期望）。"
+    "    reason（错误体的 detail.reason）、storage_path_unchanged（移动不动落盘位置）、folders（/folders 的期望）。",
+    "⚠️ 新增断言字段（0.6.0）：filenames（list 返回的 filename 序列，用来锁**排序**；只断序列，不断 ULID）、",
+    "    field（invalid_request 的 detail.field，用来锁「哪个参数非法」）。then 的 sort / order 是请求参数。"
   ],
   "cases": [
     {
@@ -819,6 +821,83 @@
           "cursor": "0",
           "expect": { "code": "invalid_request", "reason": "cursor_offset_conflict" }
         }
+      ]
+    },
+    {
+      "id": "list-sort-default-created-desc",
+      "covers": ["R15"],
+      "decider": "R15",
+      "why": "不传 sort/order ⇒ created_at DESC（0.5.0 的行为不变）；order=asc 反向。文件名序（alpha<mike<zeta）与创建序刻意相反 —— 默认序若被改成按文件名，第一条断言立刻红。",
+      "uploads": [
+        { "file": "ok.png", "submitted_filename": "alpha.png", "expect": { "accepted": true } },
+        { "file": "ok.jpg", "submitted_filename": "mike.jpg", "expect": { "accepted": true } },
+        { "file": "ok.pdf", "submitted_filename": "zeta.pdf", "expect": { "accepted": true } }
+      ],
+      "then": [
+        { "op": "list", "expect": { "total": 3, "filenames": ["zeta.pdf", "mike.jpg", "alpha.png"] } },
+        { "op": "list", "sort": "created_at", "order": "desc", "expect": { "filenames": ["zeta.pdf", "mike.jpg", "alpha.png"] } },
+        { "op": "list", "sort": "created_at", "order": "asc", "expect": { "filenames": ["alpha.png", "mike.jpg", "zeta.pdf"] } }
+      ]
+    },
+    {
+      "id": "list-sort-filename-bytes",
+      "covers": ["R15"],
+      "decider": "R15",
+      "why": "filename 按 UTF-8 字节序：大小写敏感（A<a<b），中文按码点字节序（中 U+4E2D < 阿 U+963F），不是拼音序（拼音会把「阿」排前）。",
+      "uploads": [
+        { "file": "ok.png", "submitted_filename": "b.png", "expect": { "accepted": true } },
+        { "file": "ok.png", "submitted_filename": "A.png", "expect": { "accepted": true } },
+        { "file": "ok.png", "submitted_filename": "a.png", "expect": { "accepted": true } },
+        { "file": "ok.png", "submitted_filename": "中.png", "expect": { "accepted": true } },
+        { "file": "ok.png", "submitted_filename": "阿.png", "expect": { "accepted": true } }
+      ],
+      "then": [
+        { "op": "list", "sort": "filename", "order": "asc", "expect": { "total": 5, "filenames": ["A.png", "a.png", "b.png", "中.png", "阿.png"] } },
+        { "op": "list", "sort": "filename", "order": "desc", "expect": { "filenames": ["阿.png", "中.png", "b.png", "a.png", "A.png"] } }
+      ]
+    },
+    {
+      "id": "list-sort-byte-size",
+      "covers": ["R15"],
+      "decider": "R15",
+      "why": "byte_size 排序：样本体积 636(ok.jpg) > 310(ok.pdf) > 82(ok.png)。上传顺序刻意是「大→小」，所以创建序与体积序**相反** —— 忽略 sort 时 desc 断言必红。",
+      "uploads": [
+        { "file": "ok.jpg", "submitted_filename": "big.jpg", "expect": { "accepted": true } },
+        { "file": "ok.pdf", "submitted_filename": "mid.pdf", "expect": { "accepted": true } },
+        { "file": "ok.png", "submitted_filename": "small.png", "expect": { "accepted": true } }
+      ],
+      "then": [
+        { "op": "list", "sort": "byte_size", "order": "desc", "expect": { "total": 3, "filenames": ["big.jpg", "mid.pdf", "small.png"] } },
+        { "op": "list", "sort": "byte_size", "order": "asc", "expect": { "filenames": ["small.png", "mid.pdf", "big.jpg"] } }
+      ]
+    },
+    {
+      "id": "list-sort-invalid",
+      "covers": ["R15"],
+      "decider": "R15",
+      "why": "白名单外（含大小写不符）⇒ invalid_request 且 detail.field=sort；不静默回退默认值。",
+      "then": [
+        { "op": "list", "sort": "sise", "expect": { "code": "invalid_request", "field": "sort" } },
+        { "op": "list", "sort": "FILENAME", "expect": { "code": "invalid_request", "field": "sort" } }
+      ]
+    },
+    {
+      "id": "list-order-invalid",
+      "covers": ["R15"],
+      "decider": "R15",
+      "why": "order 白名单外 ⇒ invalid_request 且 detail.field=order。",
+      "then": [
+        { "op": "list", "order": "sideways", "expect": { "code": "invalid_request", "field": "order" } }
+      ]
+    },
+    {
+      "id": "list-sort-cursor-conflict",
+      "covers": ["R15"],
+      "decider": "R15",
+      "why": "游标编码的是 created_at DESC 位置 ⇒ 自定义排序配 cursor 必须报 sort_cursor_conflict。不静默忽略 sort，否则用户翻页会翻到错位置。",
+      "then": [
+        { "op": "list", "sort": "filename", "cursor": "0", "expect": { "code": "invalid_request", "reason": "sort_cursor_conflict" } },
+        { "op": "list", "order": "asc", "cursor": "0", "expect": { "code": "invalid_request", "reason": "sort_cursor_conflict" } }
       ]
     },
     {

@@ -1,8 +1,15 @@
 # weave-asset 契约包（spec）
 
-> **状态：v0.5.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
+> **状态：v0.6.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
 > npm 包名与仓库地址待定（只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
+
+> **v0.6.0 变更（minor）**：`GET /assets` 新增**可选排序** ——
+> `sort`（`created_at` / `filename` / `byte_size`）＋ `order`（`asc` / `desc`），
+> 缺省仍是 `created_at DESC, id DESC`。影响面：**R15 扩展**（白名单、UTF-8 字节序、
+> 稳定 tie-break、`cursor` 与自定义排序互斥）、新 reason `sort_cursor_conflict`。
+> 判级依据：**只新增可选参数；不给时行为一个字都没变** ⇒ 旧客户端与已发布内容不受影响，属 minor。
+> ⚠️ 排序白名单**不开放任意列名**，也不接受 locale collation —— 见 R15。
 
 > **v0.5.0 变更（minor）**：新增**素材文件夹**与**偏移分页**。
 > 影响面：`Asset.folder`（**可选**字段）、`PATCH /assets/{id}` 接受 `folder`（移动）、

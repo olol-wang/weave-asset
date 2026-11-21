@@ -55,6 +55,19 @@ export interface PickerMessages {
   count: string
   /** （已弃用，0.5.0 起用页码分页；保留键名避免宿主覆盖报类型错。） */
   loadMore: string
+  /**
+   * 排序控件（R15 / v0.6.0）。
+   *
+   * 六个选项对应契约的 `sort` ＋ `order` 组合；面板只做「发给服务端」，
+   * 不在本地重排（本地排会把服务端分页顺序与显示顺序搞成两套）。
+   */
+  sortLabel: string
+  sortCreatedDesc: string
+  sortCreatedAsc: string
+  sortFilenameAsc: string
+  sortFilenameDesc: string
+  sortSizeDesc: string
+  sortSizeAsc: string
   /** 预览按钮（无障碍名称 + title），格式 `预览 {name}`。 */
   preview: string
   /** 关闭。 */
@@ -215,6 +228,13 @@ export const ZH_MESSAGES: PickerMessages = {
   emptyFolder: '这个文件夹是空的',
   count: '共 {total} 项',
   loadMore: '加载更多',
+  sortLabel: '排序',
+  sortCreatedDesc: '最新优先',
+  sortCreatedAsc: '最早优先',
+  sortFilenameAsc: '名称 A→Z',
+  sortFilenameDesc: '名称 Z→A',
+  sortSizeDesc: '最大优先',
+  sortSizeAsc: '最小优先',
   preview: '预览 {name}',
   close: '关闭',
   cancel: '取消',
@@ -316,6 +336,13 @@ export const EN_MESSAGES: PickerMessages = {
   emptyFolder: 'This folder is empty',
   count: '{total} in total',
   loadMore: 'Load more',
+  sortLabel: 'Sort',
+  sortCreatedDesc: 'Newest first',
+  sortCreatedAsc: 'Oldest first',
+  sortFilenameAsc: 'Name A→Z',
+  sortFilenameDesc: 'Name Z→A',
+  sortSizeDesc: 'Largest first',
+  sortSizeAsc: 'Smallest first',
   preview: 'Preview {name}',
   close: 'Close',
   cancel: 'Cancel',

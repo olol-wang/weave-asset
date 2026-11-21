@@ -108,6 +108,24 @@ type Rules struct {
 	// FolderNoImplicitCreate：R14「上传时隐式建目录」的反事实开关。
 	// true ⇒ 上传只给资产挂 folder、不建 `folders` 行 ⇒ `folder-implicit-on-upload` 变红。
 	FolderNoImplicitCreate bool
+
+	// —— v0.6.0 排序（R15 扩展）——
+	//
+	// 下面四个同样是**契约规则开关，供 cmd/contract 的 -mutations 反证用**。
+	// 正常部署一律保持默认值（全部 false）。
+
+	// ListSortInvalidFallback：白名单外**不报错**、静默回退缺省的反事实开关。
+	// true ⇒ `list-sort-invalid` / `list-order-invalid` 变红。
+	ListSortInvalidFallback bool
+	// ListSortIgnored：忽略 sort（一律按 created_at）的反事实开关。
+	// true ⇒ `list-sort-filename-bytes` / `list-sort-byte-size` 变红。
+	ListSortIgnored bool
+	// ListOrderIgnored：忽略 order（一律 desc）的反事实开关。
+	// true ⇒ `list-sort-default-created-desc` 的 asc 断言变红。
+	ListOrderIgnored bool
+	// ListSortAllowCursor：R15「自定义排序不能配 cursor」的反事实开关。
+	// true ⇒ 不报 sort_cursor_conflict ⇒ `list-sort-cursor-conflict` 变红。
+	ListSortAllowCursor bool
 }
 
 // DefaultRules 返回全部开启的规则集。
@@ -597,6 +615,30 @@ func (s *Service) List(ctx context.Context, f model.ListFilter) (model.AssetList
 		// 反向控制的变异：offset 当 0（返回首页）。
 		f.Offset, f.OffsetSet = 0, false
 	}
+	// R15（v0.6.0）：排序参数收敛成白名单枚举。
+	//
+	// ⚠️ 判定同样放 service 而不是 httpapi：`ListSortInvalidFallback` 等开关
+	// 必须在 service 层被真正读取，否则 -mutations 的排序反证不成立。
+	sortKey, orderBy, serr := s.normalizeSort(f.Sort, f.Order)
+	if serr != nil {
+		return model.AssetList{}, serr
+	}
+	// R15：游标编码的是 `created_at DESC` 下的位置 ⇒ 自定义排序配 cursor 必须拒绝。
+	// ⚠️ 这里用**收敛后的请求值**判定（变异开关只影响最终 ORDER BY，不影响冲突语义），
+	// 否则 `ListSortIgnored` 会把 `list-sort-cursor-conflict` 一起带红 —— 那就不是「恰好」了。
+	if !s.rules.ListSortAllowCursor && f.Cursor != "" &&
+		(sortKey != model.SortCreatedAt || orderBy != model.OrderDesc) {
+		return model.AssetList{}, folderError(ReasonSortCursorConflict)
+	}
+	if s.rules.ListSortIgnored {
+		// 反向控制的变异：sort 当缺省。
+		sortKey = model.SortCreatedAt
+	}
+	if s.rules.ListOrderIgnored {
+		// 反向控制的变异：order 当缺省。
+		orderBy = model.OrderDesc
+	}
+	f.Sort, f.Order = sortKey, orderBy
 	// folder 三档语义由指针表达（nil / "" / "a/b"），这里只做 R13 规范化。
 	if f.Folder != nil {
 		norm, err := s.normalizeFolder(*f.Folder)
@@ -627,6 +669,41 @@ func (s *Service) List(ctx context.Context, f model.ListFilter) (model.AssetList
 		items[i].URL = s.publicURL(items[i].StoragePath)
 	}
 	return model.AssetList{Items: items, Total: total, NextCursor: next}, nil
+}
+
+// normalizeSort 把请求里的 sort/order 收敛成白名单枚举（R15 / v0.6.0）。
+//
+// 空串 = 缺省（`created_at` / `desc`）。白名单外 ⇒ `invalid_request` ＋ `detail.field`
+// （指明是哪个参数非法），**不静默回退默认值** —— 拼错 `sort=sise` 却拿到
+// 「看起来正常」的列表，比直接报错更难查。
+func (s *Service) normalizeSort(rawSort, rawOrder string) (string, string, error) {
+	sortKey, orderBy := rawSort, rawOrder
+	if sortKey == "" {
+		sortKey = model.SortCreatedAt
+	}
+	if orderBy == "" {
+		orderBy = model.OrderDesc
+	}
+	validSort := sortKey == model.SortCreatedAt ||
+		sortKey == model.SortFilename || sortKey == model.SortByteSize
+	validOrder := orderBy == model.OrderAsc || orderBy == model.OrderDesc
+	if s.rules.ListSortInvalidFallback {
+		// 反向控制的变异：非法值静默回退缺省。
+		if !validSort {
+			sortKey = model.SortCreatedAt
+		}
+		if !validOrder {
+			orderBy = model.OrderDesc
+		}
+		return sortKey, orderBy, nil
+	}
+	if !validSort {
+		return "", "", errs.New(errs.CodeInvalidRequest, map[string]any{"field": "sort"})
+	}
+	if !validOrder {
+		return "", "", errs.New(errs.CodeInvalidRequest, map[string]any{"field": "order"})
+	}
+	return sortKey, orderBy, nil
 }
 
 // Get 取资产详情。

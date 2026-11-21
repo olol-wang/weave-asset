@@ -109,6 +109,19 @@ type UploadInput struct {
 	Derivatives string
 }
 
+// 排序字段白名单（R15 / v0.6.0）。store 只接受这三个值。
+const (
+	SortCreatedAt = "created_at"
+	SortFilename  = "filename"
+	SortByteSize  = "byte_size"
+)
+
+// 排序方向白名单（R15 / v0.6.0）。
+const (
+	OrderAsc  = "asc"
+	OrderDesc = "desc"
+)
+
 // ListFilter 是列表查询条件。
 type ListFilter struct {
 	// Kinds 非空时按类型过滤，**多值是「或」的关系**（如 `video,audio` = 媒体）。
@@ -143,6 +156,13 @@ type ListFilter struct {
 	Offset int
 	// OffsetSet 表示请求里**显式**给了 offset。
 	OffsetSet bool
+	// Sort / Order 是排序（v0.6.0 / R15），取值必须在白名单内。
+	//
+	// 空串 = 缺省（created_at / desc）⇒ 与 0.5.0 的行为完全一致。
+	// ⚠️ 白名单校验在领域层（那里才有 R15 的反事实开关），store 只接收
+	// 收敛过的枚举值 —— 不允许把请求里的字符串直接拼进 SQL。
+	Sort  string
+	Order string
 }
 
 // AssetList 是列表响应。

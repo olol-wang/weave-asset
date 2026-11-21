@@ -333,7 +333,8 @@ func (s *SQLite) List(ctx context.Context, f model.ListFilter) ([]model.Asset, i
 		if err != nil {
 			return nil, 0, "", err
 		}
-		// 排序是 DESC ⇒ 翻页条件用「小于」。
+		// 游标只编码 created_at 位置 ⇒ 只有缺省排序（created_at DESC）能用。
+		// 领域层已拒绝「自定义排序 ＋ cursor」（R15），这里按缺省语义拼条件。
 		conds = append(conds, `(created_at < ? OR (created_at = ? AND id < ?))`)
 		listArgs = append(append([]any{}, args...), c.createdAt, c.createdAt, c.id)
 	}
@@ -341,7 +342,7 @@ func (s *SQLite) List(ctx context.Context, f model.ListFilter) ([]model.Asset, i
 	pageClause, pageArgs := listPage(limit, f)
 
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+assetColumns+` FROM assets`+listWhere+` ORDER BY created_at DESC, id DESC`+pageClause,
+		`SELECT `+assetColumns+` FROM assets`+listWhere+orderClause(f.Sort, f.Order)+pageClause,
 		append(listArgs, pageArgs...)...)
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("store: list assets: %w", err)
@@ -382,6 +383,31 @@ func listPage(limit int, f model.ListFilter) (string, []any) {
 		args = append(args, f.Offset)
 	}
 	return clause, args
+}
+
+// orderClause 把白名单枚举映射成 ORDER BY 子句（R15 / v0.6.0）。
+//
+// ⚠️ 只认 `model` 里的常量；未知值（或空串）回落到缺省 `created_at DESC`。
+// 领域层已做过白名单校验 —— 这里的回落是**防御**，绝不允许把请求字符串拼进 SQL。
+//
+// ⚠️ `filename` 显式写 `COLLATE BINARY`：契约要求 UTF-8 字节序，不能依赖库的默认
+// collation（某些构建/迁移会带上 locale 相关的 collation）⇒ 那样同一条契约向量
+// 在不同实现上会给出不同顺序。
+// ⚠️ 末尾的 `id <方向>` 是同值行的兜底：少了它，同纳秒入库 / 同体积 / 同名（不同目录）
+// 的行在翻页时会**重复或漏掉**。
+func orderClause(sortKey, orderBy string) string {
+	col := "created_at"
+	switch sortKey {
+	case model.SortFilename:
+		col = "filename COLLATE BINARY"
+	case model.SortByteSize:
+		col = "byte_size"
+	}
+	dir := "DESC"
+	if orderBy == model.OrderAsc {
+		dir = "ASC"
+	}
+	return " ORDER BY " + col + " " + dir + ", id " + dir
 }
 
 // UpdateMeta 改展示名、alt 与所属素材文件夹；nil 表示该字段不改。

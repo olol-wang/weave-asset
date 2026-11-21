@@ -127,6 +127,10 @@ type thenSpec struct {
 	Cursor string `json:"cursor"`
 	Offset *int   `json:"offset"`
 	Limit  int    `json:"limit"`
+	// Sort / Order 是排序请求参数（R15 / v0.6.0）。原样透传给领域层，
+	// 白名单校验与 cursor 互斥都在 service 层（契约开关所在处）。
+	Sort   string      `json:"sort"`
+	Order  string      `json:"order"`
 	Expect expectation `json:"expect"`
 }
 
@@ -186,6 +190,13 @@ type expectation struct {
 	StoragePathUnchanged *bool `json:"storage_path_unchanged"`
 	// Folders 断言 `/folders` 的返回（R16）。
 	Folders []expectedFolder `json:"folders"`
+	// ── v0.6.0：排序 ──────────────────────────────────────────
+	//
+	// Filenames 断言 list 返回的 **filename 序列**（R15 排序的唯一可移植断言面）。
+	// ⚠️ 只断序列、不断 ULID / created_at：那些是实现细节，写成期望会把用例焊死。
+	Filenames []string `json:"filenames"`
+	// Field 断言错误体的 `detail.field`（用来区分「哪个参数非法」）。
+	Field string `json:"field"`
 }
 
 // expectedFolder 是对 `/folders` 一项的期望。
@@ -509,7 +520,10 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 				// ⚠️ 指针原样传：nil / "" / "a/b" 是**三档不同语义**（R13）。
 				Folder: op.Folder,
 				Cursor: op.Cursor,
-				Limit:  200,
+				// 排序原样透传（R15 / v0.6.0）：白名单校验在领域层。
+				Sort:  op.Sort,
+				Order: op.Order,
+				Limit: 200,
 			}
 			if op.Limit > 0 {
 				filter.Limit = op.Limit
@@ -527,6 +541,17 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 			}
 			if op.Expect.ItemCount != nil && len(list.Items) != *op.Expect.ItemCount {
 				fail("then %d：item_count 期望 %d，实际 %d", i, *op.Expect.ItemCount, len(list.Items))
+			}
+			// filenames 是排序的唯一可移植断言面（R15 / v0.6.0）：
+			// 断整个序列，而不是单独断某一条 —— 排序错位往往只表现为「换了位置」。
+			if op.Expect.Filenames != nil {
+				got := make([]string, 0, len(list.Items))
+				for _, it := range list.Items {
+					got = append(got, it.Filename)
+				}
+				if !sameStrings(got, op.Expect.Filenames) {
+					fail("then %d：filename 序列期望 %v，实际 %v", i, op.Expect.Filenames, got)
+				}
 			}
 		case "create_folder":
 			path, created, cerr := svc.CreateFolder(ctx, op.Path)
@@ -622,6 +647,27 @@ func assertOutcome(fail func(string, ...any), label string, err error, exp expec
 		got, _ := e.Detail["reason"].(string)
 		if got != exp.Reason {
 			fail("%s：期望 detail.reason=%q，实际 %q", label, exp.Reason, got)
+			return false
+		}
+	}
+	// detail.field 用来锁「哪个参数非法」（R15 的 sort / order）。
+	if exp.Field != "" {
+		got, _ := e.Detail["field"].(string)
+		if got != exp.Field {
+			fail("%s：期望 detail.field=%q，实际 %q", label, exp.Field, got)
+			return false
+		}
+	}
+	return true
+}
+
+// sameStrings 逐个比较两个字符串切片（顺序敏感）。
+func sameStrings(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
 			return false
 		}
 	}
@@ -753,6 +799,19 @@ var mutations = []mutation{
 	{"R16", "R16", "文件夹计数忽略 kind（退回全类型子树计数）",
 		[]string{"folders-list-kind-aware"},
 		func(r *media.Rules) { r.FolderCountAllKinds = true }},
+	// ── v0.6.0：排序（R15 扩展） ─────────────────────────────
+	{"R15-sort-invalid", "R15", "白名单外的 sort/order 静默回退缺省（不报 400）",
+		[]string{"list-sort-invalid", "list-order-invalid"},
+		func(r *media.Rules) { r.ListSortInvalidFallback = true }},
+	{"R15-sort-ignored", "R15", "忽略 sort（一律 created_at）",
+		[]string{"list-sort-filename-bytes", "list-sort-byte-size"},
+		func(r *media.Rules) { r.ListSortIgnored = true }},
+	{"R15-order-ignored", "R15", "忽略 order（一律 desc）",
+		[]string{"list-sort-default-created-desc", "list-sort-filename-bytes", "list-sort-byte-size"},
+		func(r *media.Rules) { r.ListOrderIgnored = true }},
+	{"R15-sort-cursor", "R15", "不拒绝「自定义排序 ＋ cursor」（游标会被当缺省序用）",
+		[]string{"list-sort-cursor-conflict"},
+		func(r *media.Rules) { r.ListSortAllowCursor = true }},
 }
 
 // splitKinds 把用例里逗号分隔的 kind 拆成多值（`video,audio` ⇒ ["video","audio"]）。
