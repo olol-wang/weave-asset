@@ -3222,15 +3222,20 @@ export class WeaveAssetPickerElement extends LitElement {
         border-top: 1px solid var(--wa-separator);
       }
       .sidebar__nav {
+        flex: 1 1 auto;
         flex-direction: row;
-        gap: 4px;
+        /* 居中而不是撑满：分类数是宿主配的，只有 2 项时撑满会变成两个巨块。 */
+        justify-content: center;
+        gap: 6px;
       }
       .sidebar__spacer {
         display: none;
       }
+      /* 固定 48px 一档（命中区 48×32，触屏再涨），条数多了一整条横向滚动。 */
       .nav-item {
-        width: auto;
-        min-width: 40px;
+        flex: 0 0 auto;
+        width: 48px;
+        min-width: 48px;
         justify-content: center;
         padding: 6px;
       }
@@ -3259,6 +3264,14 @@ export class WeaveAssetPickerElement extends LitElement {
       }
       .sort__select {
         max-width: 96px;
+      }
+      /*
+       * 间距从 8 收到 6：顶栏在这样的宽度上本来就差几像素就能少占一行
+       * （375 屏的模态里 8px ⇒ 上传单独一行，6px ⇒ 与排序/新建并排）。
+       */
+      .topbar {
+        gap: 6px;
+        row-gap: 6px;
       }
       .crumbs__note {
         max-width: 100%;
