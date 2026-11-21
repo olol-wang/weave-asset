@@ -1,5 +1,5 @@
 {
-  "spec_version": "0.3.0",
+  "spec_version": "0.4.0",
   "isolation": "each-case",
   "note": [
     "每个用例必须在**干净环境**（空库 + 空存储）里独立跑 —— 否则 total 之类的断言会互相污染。",
@@ -130,10 +130,10 @@
       "id": "fake-doc",
       "covers": ["R5.3"],
       "decider": "R5.3",
-      "why": "纯文本改名 .doc ⇒ 无 OLE2 魔数 ⇒ unsupported_type。",
+      "why": "纯文本改名 .doc ⇒ 无 OLE2 魔数 ⇒ unsupported_type。磁盘名用 .bin（生成器写 .doc 会被本机策略终止），被测的提交名仍是 doc.doc。",
       "uploads": [
         {
-          "file": "fake.doc",
+          "file": "fake-doc.bin",
           "submitted_filename": "doc.doc",
           "expect": { "accepted": false, "code": "unsupported_type" }
         }
@@ -421,6 +421,254 @@
               { "width": 768, "url_pattern": "_768\\.png$" },
               { "width": 1600, "url_pattern": "_1600\\.png$" }
             ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ok-mp4",
+      "covers": ["R1", "R3", "R4", "R5.1", "R5.4"],
+      "decider": "R4",
+      "why": "video/mp4 在白名单内。落盘扩展名 .mp4（R1：由判定结果决定）；kind 必须是 video，不是 document。",
+      "uploads": [
+        {
+          "file": "ok.mp4",
+          "submitted_filename": "clip.mp4",
+          "derivatives": "sync",
+          "expect": {
+            "accepted": true,
+            "kind": "video",
+            "mime": "video/mp4",
+            "storage_name_pattern": "^[0-9A-HJKMNP-TV-Z]{26}\\.mp4$",
+            "derivative_count": 0,
+            "state": "ready"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ok-webm",
+      "covers": ["R4", "R5.1", "D4"],
+      "decider": "R4",
+      "why": "video/webm 在白名单内：EBML 头 ＋ 头 64 字节内出现 webm 字样。",
+      "uploads": [
+        {
+          "file": "ok.webm",
+          "submitted_filename": "clip.webm",
+          "derivatives": "sync",
+          "expect": {
+            "accepted": true,
+            "kind": "video",
+            "mime": "video/webm",
+            "storage_name_pattern": "^[0-9A-HJKMNP-TV-Z]{26}\\.webm$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ok-mp3",
+      "covers": ["R4", "R5.1"],
+      "decider": "R4",
+      "why": "audio/mpeg 在白名单内：ID3v2 头即判 mp3。",
+      "uploads": [
+        {
+          "file": "ok.mp3",
+          "submitted_filename": "voice.mp3",
+          "derivatives": "sync",
+          "expect": {
+            "accepted": true,
+            "kind": "audio",
+            "mime": "audio/mpeg",
+            "storage_name_pattern": "^[0-9A-HJKMNP-TV-Z]{26}\\.mp3$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ok-wav",
+      "covers": ["R4", "R5.1"],
+      "decider": "R4",
+      "why": "audio/wav 在白名单内。⚠️ 与 WebP 共用 RIFF 前缀 ⇒ 必须看第 9–12 字节是 WAVE 而不是 WEBP，否则会把 wav 判成 webp。",
+      "uploads": [
+        {
+          "file": "ok.wav",
+          "submitted_filename": "voice.wav",
+          "derivatives": "sync",
+          "expect": {
+            "accepted": true,
+            "kind": "audio",
+            "mime": "audio/wav"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ok-ogg",
+      "covers": ["R4", "R5.1"],
+      "decider": "R4",
+      "why": "audio/ogg 在白名单内：OggS ＋ 第 5 字节版本号 0。",
+      "uploads": [
+        {
+          "file": "ok.ogg",
+          "submitted_filename": "voice.ogg",
+          "derivatives": "sync",
+          "expect": {
+            "accepted": true,
+            "kind": "audio",
+            "mime": "audio/ogg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "kind-video-from-mime",
+      "covers": ["R3"],
+      "decider": "R3",
+      "why": "**R3 的专属探针（视频）**：kind 由 mime 推导 ⇒ video/mp4 必须落成 video。若实现把「非图片」一律当 document ⇒ 视频会出现在文档筛选里 ⇒ 红。",
+      "uploads": [
+        {
+          "file": "ok.mp4",
+          "submitted_filename": "clip.mp4",
+          "derivatives": "sync",
+          "expect": { "accepted": true, "kind": "video", "mime": "video/mp4" }
+        }
+      ]
+    },
+    {
+      "id": "kind-audio-from-mime",
+      "covers": ["R3"],
+      "decider": "R3",
+      "why": "**R3 的专属探针（音频）**：audio/mpeg 必须落成 audio。",
+      "uploads": [
+        {
+          "file": "ok.mp3",
+          "submitted_filename": "voice.mp3",
+          "derivatives": "sync",
+          "expect": { "accepted": true, "kind": "audio", "mime": "audio/mpeg" }
+        }
+      ]
+    },
+    {
+      "id": "fake-mp4",
+      "covers": ["R5.1"],
+      "decider": "R5.1",
+      "why": "纯文本改名 .mp4 ⇒ 没有 ftyp ⇒ unsupported_type（视频不解码，所以不会是 corrupt_*）。",
+      "uploads": [
+        {
+          "file": "fake.mp4",
+          "submitted_filename": "clip.mp4",
+          "expect": { "accepted": false, "code": "unsupported_type" }
+        }
+      ]
+    },
+    {
+      "id": "fake-mp3",
+      "covers": ["R5.1"],
+      "decider": "R5.1",
+      "why": "纯文本改名 .mp3 ⇒ 既无 ID3 头也无帧同步 ⇒ unsupported_type。这是音频魔数检查的专属探针（关掉 MagicAudio 后它会因扩展名兜底被接受 ⇒ 变红）。",
+      "uploads": [
+        {
+          "file": "fake.mp3",
+          "submitted_filename": "voice.mp3",
+          "expect": { "accepted": false, "code": "unsupported_type" }
+        }
+      ]
+    },
+    {
+      "id": "mkv-as-webm",
+      "covers": ["R5.1"],
+      "decider": "R5.1",
+      "why": "EBML 头 ＋ DocType=matroska ⇒ 与 WebM 共用魔数，但头里没有 webm 字样 ⇒ 必须拒（否则 MKV 会被当 WebM 收下）。",
+      "uploads": [
+        {
+          "file": "mkv-as-webm",
+          "submitted_filename": "clip.webm",
+          "expect": { "accepted": false, "code": "unsupported_type" }
+        }
+      ]
+    },
+    {
+      "id": "video-not-decoded",
+      "covers": ["R5.4"],
+      "decider": "R5.4",
+      "why": "**R5.4 的专属探针**：样本只有 24 字节、根本不可播放。若实现对视频偷偷做二次解码 ⇒ 本用例必红；被接受才是对的（R5.4 就是这条语义）。",
+      "uploads": [
+        {
+          "file": "ok.mp4",
+          "submitted_filename": "clip.mp4",
+          "derivatives": "sync",
+          "expect": { "accepted": true, "kind": "video", "derivative_count": 0 }
+        }
+      ]
+    },
+    {
+      "id": "video-too-large",
+      "covers": ["R6"],
+      "decider": "R6",
+      "why": "用 max_bytes=10 把闸压到 10 字节 ⇒ 24 字节的 mp4 超限 ⇒ too_large。证明视频也走体积闸，不是「视频一律放行」。",
+      "uploads": [
+        {
+          "file": "ok.mp4",
+          "submitted_filename": "clip.mp4",
+          "max_bytes": 10,
+          "expect": { "accepted": false, "code": "too_large" }
+        }
+      ]
+    },
+    {
+      "id": "limit-per-kind",
+      "covers": ["R6"],
+      "decider": "R6",
+      "why": "**分档的判别性探针**：图片档 64 字节 ⇒ 82 字节的 ok.png 被拒；视频档 4096 字节 ⇒ 24 字节的 mp4 放行。若实现忽略分档（共用一个阈值）⇒ 第二个上传会被拒 ⇒ 红。",
+      "limits": { "image": 64, "video": 4096 },
+      "uploads": [
+        {
+          "file": "ok.png",
+          "submitted_filename": "photo.png",
+          "expect": { "accepted": false, "code": "too_large" }
+        },
+        {
+          "file": "ok.mp4",
+          "submitted_filename": "clip.mp4",
+          "derivatives": "sync",
+          "expect": { "accepted": true, "kind": "video" }
+        }
+      ]
+    },
+    {
+      "id": "list-kinds-union",
+      "covers": ["R3"],
+      "decider": "R3",
+      "why": "**R3 的筛选口径探针**：kind 多值是「或」。上传 mp4＋mp3＋png 后按 `video,audio` 查 ⇒ total=2（图片被排除）、`image` ⇒ 1、`document` ⇒ 0。这是编辑器「插入视频/音频」这一个入口同时看到两类资产的底层能力。",
+      "uploads": [
+        { "file": "ok.mp4", "submitted_filename": "clip.mp4", "derivatives": "sync", "expect": { "accepted": true } },
+        { "file": "ok.mp3", "submitted_filename": "voice.mp3", "derivatives": "sync", "expect": { "accepted": true } },
+        { "file": "ok.png", "submitted_filename": "photo.png", "expect": { "accepted": true } }
+      ],
+      "then": [
+        { "op": "list", "kind": "video,audio", "expect": { "total": 2 } },
+        { "op": "list", "kind": "image", "expect": { "total": 1 } },
+        { "op": "list", "kind": "document", "expect": { "total": 0 } },
+        { "op": "list", "kind": "", "expect": { "total": 3 } }
+      ]
+    },
+    {
+      "id": "video-no-derivatives",
+      "covers": ["D4", "R7"],
+      "decider": "D4",
+      "why": "**D4 的专属探针**：视频在 sync 模式下也直接 ready —— 不生成派生图、不算失败、不留 derivative_error；字节原样存储（R7 只对图片剥离，视频一个字节都不动）。",
+      "uploads": [
+        {
+          "file": "ok.mp4",
+          "submitted_filename": "clip.mp4",
+          "derivatives": "sync",
+          "expect": {
+            "accepted": true,
+            "kind": "video",
+            "derivative_count": 0,
+            "derivative_error_absent": true,
+            "state": "ready",
+            "stored_bytes_identical": true
           }
         }
       ]

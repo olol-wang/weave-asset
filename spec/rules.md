@@ -3,6 +3,10 @@
 > 每条规则带编号。实现里若与本文不一致，**默认是 spec 错了**，而不是「实现不一样」。
 > `testdata/cases.json` 的每条用例标注 `covers`（守哪条）与 `decider`（哪条规则决定结果）。
 >
+> **v0.4.0 变更**：类型从 3 档扩到 **5 档**（新增 `video` / `audio`）——
+> R3 推导表、R4 白名单、R5.1 魔数表、R6 体积分档同步扩；R5.2 / R7 / 派生图
+> 明确「**只对图片**生效」，视频与音频**只验魔数、不二次解码、不剥元数据、不出派生图**（已知弱点，见 R5.4）。
+>
 > **v0.2.0 变更**：R7 明确「按格式分叉」的剥离口径（容器手术，不重新编码）；
 > R5.3 明确文档魔数到 mime 的固定映射；对照表补齐 R3/R8/R12 与派生图规则的探针。
 > 与 cms-kny 的逐条差异见 [`provenance.md`](provenance.md)。
@@ -29,8 +33,20 @@
 | 条件 | kind |
 | --- | --- |
 | mime 以 `image/` 开头 | `image` |
-| mime 非空且不以 `image/` 开头 | `document` |
+| mime 以 `video/` 开头 | `video` |
+| mime 以 `audio/` 开头 | `audio` |
+| mime 非空且不属于以上三类 | `document` |
 | mime 为空 | `other`（只在「不限」筛选下可见） |
+
+⚠️ 判定顺序固定：`image` → `video` → `audio` → `document`。
+`other` 只在「mime 为空」时出现 ⇒ **正常上传永远不会落进 `other`**。
+
+**筛选口径（v0.4.0）**：`kind` 查询参数**可多值**（逗号分隔），多值之间是「或」。
+
+- `kind=video,audio` ⇒ 同时返回视频与音频（编辑器的「插入视频/音频」是**一个**入口）。
+- 任一分量不认识 ⇒ `invalid_request`，**不静默忽略**。
+- 筛选按 **mime 前缀**做，不依赖记录里的 `kind` 字段
+  （⚠️ `kind` 不是列，见本节开头 ⇒ 这个字段只用于响应，不用于查询）。
 
 ⚠️ 推论：**上传时必须先定出 mime**（R4/R5 的判定结果），不能留空 —— 留空会让它在管理列表里「消失」（只有不限筛选能看到）。
 
@@ -38,9 +54,21 @@
 
 **图片**：`image/jpeg`、`image/png`、`image/gif`、`image/webp`
 **文档**：`application/pdf`、`application/msword`、`application/vnd.openxmlformats-officedocument.wordprocessingml.document`、`application/vnd.ms-excel`、`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
+**视频**：`video/mp4`、`video/webm`
+**音频**：`audio/mpeg`（mp3）、`audio/wav`、`audio/ogg`
 
 - **SVG 一律拒绝** ⇒ `svg_not_allowed`。理由：SVG 是能携带脚本的矢量格式，与其它图片的信任级别不同。
 - 不在白名单内 ⇒ `unsupported_type`。
+
+⚠️ **v1 明确不收录**（不是遗漏，是有意排除）：
+
+| 格式 | mime | 为什么不是 v1 |
+| --- | --- | --- |
+| `.mov` | `video/quicktime` | 浏览器播放支持差；ftyp brand `qt  ` 与 mp4 混在同一个魔数里，v1 不解容器就分不出来 |
+| `.m4a` | `audio/mp4` | 与 `video/mp4` **共用 ftyp 魔数** ⇒ 只验魔数无法区分音频/视频，会给出错误的 `kind` |
+| `.mkv` | `video/x-matroska` | 与 `video/webm` **共用 EBML 头**；v1 用 DocType 收紧（R5.1），不额外放行 MKV |
+
+⇒ 要收录它们，需要实现引入**容器解析**（读 `ftyp` brand / EBML DocType / 轨道信息）⇒ 属 major 变更。
 
 ## R5 真实类型判定（魔数 → 二次解码）
 
@@ -51,6 +79,7 @@
 2. **图片必须二次解码**（R5.2）：用实现语言的图像解码器打开该字节流。
    - 解不开 ⇒ `corrupt_image`。
    - 这一步同时挡住 **polyglot**（PNG 魔数 + HTML 体：过了第 1 步、倒在第 2 步）。
+   - ⚠️ **只对 `image/*` 生效**；视频 / 音频见 R5.4。
 3. **文档**（R5.3）：PDF / OLE2 / ZIP 三种魔数。
 
 ⇒ 落库的 `mime` 取**判定结果**，不是客户端声明。
@@ -66,6 +95,17 @@
 | PDF | `%PDF-` |
 | OLE2（DOC / XLS） | `D0 CF 11 E0 A1 B1 1A E1` |
 | ZIP（DOCX / XLSX） | `50 4B 03 04` |
+| MP4 | 第 **5–8** 字节 = `66 74 79 70`（`ftyp`） |
+| WebM | `1A 45 DF A3`（EBML）**且头 64 字节内出现 `webm`** |
+| MP3 | `ID3`，或首字节 `FF` 且第二字节 `E0` 掩码后为 `E0`（帧同步 `FF Ex` / `FF Fx`） |
+| WAV | `RIFF` ???? `WAVE`（第 9–12 字节） |
+| OGG | `OggS`（第 5 字节为 `00`） |
+
+⚠️ **两处前缀冲突，判定顺序有意义**：
+
+1. `RIFF` 被 WebP 与 WAV 共用 ⇒ **必须先看第 9–12 字节**（`WEBP` / `WAVE`），不能只看前 4 字节。
+2. `1A 45 DF A3` 被 WebM 与 MKV 共用 ⇒ v1 在头 64 字节里找 `webm` 字样；
+   找不到 ⇒ `unsupported_type`（MKV 因此被拒，见 R4 的不收录表）。
 
 ### R5.2 图片二次解码
 
@@ -73,6 +113,15 @@
 - Go：`image/png`、`image/jpeg`、`image/gif` ＋ `golang.org/x/image/webp`（只读）。
 - .NET：`SixLabors.ImageSharp`；Java：`ImageIO` ＋ `TwelveMonkeys`；Node：`sharp`。
 - ⚠️ 解码器能力不同 ⇒ **派生图档位里没有 WebP 编码能力时**，按 `derivatives.md` 的例外规则处理。
+
+### R5.4 视频 / 音频：只验魔数（v0.4.0 新增，已知弱点）
+
+- 视频 / 音频**不做二次解码** —— 纯标准库没有 mp4/webm/mp3/wav/ogg 的解码器。
+- 后果：**只要魔数对，内容坏的也能入库**（一个 12 字节的假 mp4 会被接受）。
+- ⇒ 与「文档只验魔数」（R5.3）是同一档信任级别，不是疏漏。
+- 收紧路径：引入外部解码器 / 容器解析（`ffprobe`、`ebml-go`）⇒ 属 **major** 变更。
+- ⚠️ 契约向量里 `ok.mp4` / `ok.webm` 等样本**是能过魔数检查的最小字节，不是可播放文件** ——
+  它们证明的是「魔数分支被正确识别」，不是「播放器能放」。别拿它们当素材测试播放。
 
 ### R5.3 文档判定
 
@@ -85,13 +134,31 @@
 
 ## R6 体积上限
 
-- v1 默认 **20 MiB**（`20 * 1024 * 1024`）。
+- **按 kind 分档**（v0.4.0 从「单一 20 MiB」改成档位；理由：视频比图片大一个数量级，
+  用同一个阈值要么挡死视频、要么把图片的闸放到没有意义）：
+
+  | kind | 默认上限 |
+  | --- | --- |
+  | `image` | 20 MiB |
+  | `document` | 20 MiB |
+  | `video` | **50 MiB** |
+  | `audio` | 20 MiB |
+
 - 超限 ⇒ `too_large`，**在写盘之前**拒绝。
-- 上限由部署方配置；spec 只要求「超限有稳定错误码 `too_large`」。
+- 上限由部署方配置；spec 只要求「（a）超限有稳定错误码 `too_large`；（b）**按 kind 分档**」。
+  上表的数值是**默认值**，不是契约常量。
+- ⚠️ **判定时机**：体积检查排在类型判定**之后**（顺序见 R5 开头）⇒ 这时 `kind` 已确定，
+  才能选中正确的档位。**不要**把体积检查提前到魔数之前 —— 那会让所有类型共用一个上限。
+- ⚠️ 实现若还有「请求体硬上限」这一层（HTTP 层），它**必须 ≥ 最高档位**；
+  否则视频会先被 413 挡住，永远走不到 `too_large`（那是另一条错误路径，客户端会读错码）。
 
 ## R7 EXIF 剥离
 
 - 图片入库前**必须剥离 EXIF**（含 GPS 定位信息）。
+  ⚠️ **只对 `image/*` 生效**：视频 / 音频**原样存储、不剥元数据**
+  （mp4 的 `moov`/`udta`、mp3 的 `ID3` 都可能含设备与定位信息）。
+  这是 v0.4.0 明确接受的**已知弱点** —— 剥离它们需要容器级重写，且
+  「改过的视频还能不能播」比图片脆弱得多。要收紧 ⇒ 属 **major** 变更。
 - ⚠️ **剥离后图像数据一个字节都不改** —— 不重新编码、不重采样。
   - 文件本来就没有 EXIF ⇒ **原样返回**（避免画质损失与体积变化）。
 - ⚠️ **实现口径（按格式分叉，v0.2.0 明确）**：
@@ -157,12 +224,15 @@
 | --- | --- | --- |
 | R1 落盘名 / 目录 / 扩展名归一 | `storage-name-normalizes-ext`（ULID ＋ `.jpeg`⇒`.jpg`）＋ `storage-dir-is-utc-ym`（`YYYY/MM`） | 落盘名形状 `<ULID>.<ext>`、目录 `YYYY/MM`、`.jpeg` 归一成 `.jpg` |
 | R2 展示名与寻址分离 | `rename-keeps-url` | 改展示名后 `url` 不变 |
-| R3 类型从 mime 推导 | `kind-derived-from-mime` | 图片⇒`image`、文档⇒`document` |
-| R4 白名单（含 SVG 显式拒） | `ok-png` / `ok-jpeg` / `ok-pdf`（放行）＋ `evil-svg`（`svg_not_allowed`） | 同一条规则、相反结论 ⇒ 证明有分辨力 |
-| R5.1 魔数 | `fake-png` ＋ `empty-png` | `unsupported_type`（**不是** `corrupt_image`） |
+| R3 类型从 mime 推导 | `kind-derived-from-mime` ＋ `kind-video-from-mime` ＋ `kind-audio-from-mime` | 图片⇒`image`、文档⇒`document`、mp4⇒`video`、mp3⇒`audio` |
+| R3 筛选可多值（「或」） | `list-kinds-union` | `kind=video,audio` ⇒ 两类都返回；`image`/`document`/空 各自的 total 也一起锁 |
+| R4 白名单（含 SVG 显式拒） | `ok-png` / `ok-jpeg` / `ok-pdf` / `ok-mp4` / `ok-webm` / `ok-mp3` / `ok-wav` / `ok-ogg`（放行）＋ `evil-svg`（`svg_not_allowed`） | 同一条规则、相反结论 ⇒ 证明有分辨力 |
+| R5.1 魔数 | `fake-png` ＋ `empty-png` ＋ `fake-mp4` ＋ `mkv-as-webm` | `unsupported_type`（**不是** `corrupt_image`） |
 | R5.2 二次解码 / polyglot | `polyglot-png` | `corrupt_image`（魔数过、解码败） |
 | R5.3 文档魔数 | `fake-pdf` ＋ `fake-doc` | `unsupported_type` |
-| R6 体积 | `too-large` | 用 `max_bytes` 覆盖阈值，不带 20 MB 大文件 |
+| R5.4 视频/音频只验魔数 | `video-not-decoded` | 只有魔数、**不可播放**的 mp4 也被接受（这就是规则语义） |
+| R6 体积 | `too-large` ＋ `video-too-large` | 用 `max_bytes` 覆盖阈值；图片与视频**两个档位分别**验证 |
+| R6 按 kind 分档 | `video-too-large` ＋ `too-large` 的对偶 | 同一个 `max_bytes` 下，图片被拒而视频放行 ⇒ 证明选对了档位 |
 | R7 EXIF 剥离 | `exif-gps-jpeg` ＋ `webp-no-exif-kept` ＋ `webp-exif-stripped` | 输出**不含** EXIF、GPS 消失、仍可解码，且 **`pixel_bytes_identical`＝图像数据逐字节未变** |
 | R8 sha256 | `sha256-recorded` | `sha256_present` |
 | R9 文件名清洗 | `dirty-filename` | `../../evil.png` ⇒ `evil.png`；控制字符被删 |
@@ -172,6 +242,7 @@
 | **D1 派生图档位与命名** | `derivative-naming-and-tiers` | 同目录同词干 `<词干>_<宽度>.<扩展名>` |
 | **D2 只缩小不放大** | `derivative-not-upscaled` | 源图比最小档位还小 ⇒ 一档都不生成 |
 | **D3 转码例外（WebP⇒PNG）** | `webp-derivatives-are-png` | WebP 原图的派生图输出 PNG（纯 Go 编不出 WebP） |
+| **D4 派生图只对图片** | `video-no-derivatives` | 视频入库后 `derivatives` 为空、`state=ready`、无 `derivative_error` |
 | **R7 的 WebP 一半** | `webp-no-exif-kept` ＋ `webp-exif-stripped` | 没有 EXIF ⇒ 原样返回；有 EXIF ⇒ 剥掉 EXIF 块且 **VP8 图像块逐字节不变** |
 
 ⚠️ **三条纪律**：

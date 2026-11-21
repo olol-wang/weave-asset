@@ -4,16 +4,44 @@
 // 内部寻址字段（StoragePath）不返回给客户端 —— 契约要求 URL 一律相对路径。
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Kind 是资产的大类，由 mime 推导（R3），不是独立的事实来源。
 type Kind string
 
 const (
-	KindImage    Kind = "image"
+	KindImage Kind = "image"
+	// KindVideo / KindAudio 是 v0.4.0 新增的两档（R3）。
+	// ⚠️ 它们只验魔数、不二次解码（R5.4），也不剥元数据、不出派生图（R7 / D4）。
+	KindVideo    Kind = "video"
+	KindAudio    Kind = "audio"
 	KindDocument Kind = "document"
 	KindOther    Kind = "other"
 )
+
+// KindOf 按 mime 推导 kind（R3）。
+//
+// ⚠️ **推导规则只有这一处**。media（上传时的类型判定）与 store（读库时的行还原）
+// 都调它 —— 两边各写一份 switch 的话，扩类型时漏改一边就会出现
+// 「刚上传是 video、列表里变 document」，而且没有任何测试会红（两份都自洽）。
+// 判定顺序与 spec 一致：image → video → audio → document，空 mime 才是 other。
+func KindOf(mime string) Kind {
+	switch {
+	case mime == "":
+		return KindOther
+	case strings.HasPrefix(mime, "image/"):
+		return KindImage
+	case strings.HasPrefix(mime, "video/"):
+		return KindVideo
+	case strings.HasPrefix(mime, "audio/"):
+		return KindAudio
+	default:
+		return KindDocument
+	}
+}
 
 // State 是资产当前的可用状态。StateReady 不代表派生图已就绪。
 type State string
@@ -77,8 +105,12 @@ type UploadInput struct {
 
 // ListFilter 是列表查询条件。
 type ListFilter struct {
-	// Kind 非空时按类型过滤（image / document / other）。
-	Kind string
+	// Kinds 非空时按类型过滤，**多值是「或」的关系**（如 `video,audio` = 媒体）。
+	//
+	// 取值：image / video / audio / document / other。
+	// ⚠️ 多值不能退化成单值：编辑器的「插入视频/音频」是**一个**入口，
+	// 但它要同时看到 video 与 audio（见 openapi 的 kind 参数说明）。
+	Kinds []string
 	// Query 是关键词，扫 filename ＋ alt 两列，大小写不敏感（R11）。
 	Query string
 	// Prefix 是目录前缀过滤，形如 "2026/11"。

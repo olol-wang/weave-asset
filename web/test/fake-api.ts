@@ -106,7 +106,13 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
       const cursor = url.searchParams.get('cursor')
       const limit = Number(url.searchParams.get('limit') ?? pageSize)
 
-      let filtered = kind ? assets.filter((a) => a.kind === kind) : [...assets]
+      // kind 可多值（v0.4.0）：逗号分隔、多值之间是「或」—— 照抄契约口径，
+      // 否则「插入视频/音频」那个入口在假后端上会查出空列表。
+      const kinds = (kind ?? '')
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+      let filtered = kinds.length ? assets.filter((a) => kinds.includes(a.kind)) : [...assets]
       // 契约 R11：扫 filename ＋ alt 两列，大小写不敏感（假后端照抄这条口径）。
       if (q) {
         filtered = filtered.filter(

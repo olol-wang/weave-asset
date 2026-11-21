@@ -39,7 +39,7 @@ import {
   type PickerMessages,
   type PickerMessagesOverrides,
 } from './i18n.ts'
-import type { Asset, AssetKind, PickedAsset } from './types.ts'
+import type { Asset, AssetKind, PickedAsset, PickerTheme } from './types.ts'
 
 /** 单选：面板选中一张时派发。 */
 export const PICK_EVENT = 'pick'
@@ -65,6 +65,30 @@ function altOf(asset: Asset): string {
   return asset.alt || asset.filename
 }
 
+/**
+ * 非图片资产的占位图标。
+ *
+ * ⚠️ 用**纯文本字符**而不是图标库/SVG sprite：面板要求「零外部 CDN」（N9），
+ * 为四个字形引一套图标体系不划算。
+ */
+function kindGlyph(kind: AssetKind): string {
+  switch (kind) {
+    case 'video':
+      return '▶'
+    case 'audio':
+      return '♪'
+    case 'document':
+      return '▤'
+    default:
+      return '◆'
+  }
+}
+
+/** 类型名（来自 i18n 的 `kinds` 表；缺失时回落到 kind 字面量，不显示空串）。 */
+function kindLabelOf(kind: AssetKind, kinds: Record<string, string>): string {
+  return kinds[kind] ?? kind
+}
+
 /** 资产 → 对外回传的形状（与 weave-editor 的 `PickedAsset` 同形）。 */
 function toPicked(asset: Asset): PickedAsset {
   const picked: PickedAsset = { url: asset.url, id: asset.id }
@@ -72,6 +96,31 @@ function toPicked(asset: Asset): PickedAsset {
   if (typeof asset.height === 'number') picked.height = asset.height
   if (asset.alt) picked.alt = asset.alt
   return picked
+}
+
+/**
+ * 预览层的主体：按 kind 分派。
+ *
+ * - 图片 ⇒ `<img>`；
+ * - 视频 / 音频 ⇒ 原生播放器（`preload="metadata"`：只取时长与首帧，不整段下载）；
+ * - 文档 ⇒ 不猜内嵌方式（浏览器对 doc/xls 没有一致的内嵌支持），给一个可点链接。
+ *
+ * ⚠️ 视频**没有**服务端生成的首帧缩略图（D4：派生图只对图片）⇒ 这是宿主/用户
+ *    能看到的第一个画面，不是「缓存没命中」。
+ */
+function renderPreviewBody(asset: Asset, src: string): unknown {
+  switch (asset.kind) {
+    case 'image':
+      return html`<img src=${src} alt=${altOf(asset)} />`
+    case 'video':
+      return html`<video src=${src} controls preload="metadata"></video>`
+    case 'audio':
+      return html`<audio src=${src} controls preload="metadata"></audio>`
+    default:
+      return html`<p class="preview__doc">
+        <a href=${src} target="_blank" rel="noreferrer">${asset.filename}</a>
+      </p>`
+  }
 }
 
 export class WeaveAssetPickerElement extends LitElement {
@@ -90,6 +139,13 @@ export class WeaveAssetPickerElement extends LitElement {
     multiple: { type: Boolean },
     /** 内置语言：`zh`（默认）/ `en`。 */
     locale: { type: String },
+    /**
+     * 主题：`auto`（默认，跟随系统）/ `light` / `dark`。
+     *
+     * 宿主应当把自己**实际生效**的主题传进来（编辑器已把 `auto` 解析成 light/dark
+     * 的场合，就别再传 `auto` —— 否则面板会去问系统偏好，可能与宿主不一致）。
+     */
+    theme: { type: String, reflect: true },
     /** 文案覆盖（只写要改的那几条）。 */
     messages: { attribute: false },
     /** 取令牌的回调（⚠️ 面板不存令牌，每次现取）。 */
@@ -115,12 +171,22 @@ export class WeaveAssetPickerElement extends LitElement {
   }
 
   declare baseUrl: string
-  declare kind: AssetKind | ''
+  /**
+   * 类型筛选。
+   *
+   * **可多值**：逗号分隔，多值之间是「或」（`'video,audio'` ＝ 媒体）。
+   * 类型声明用 `AssetKind | '' | (string & {})`：前两段保住编辑器里的字面量补全，
+   * 最后一段让多值字符串也能通过 —— 写成 `AssetKind | string` 会塌缩成 `string`，
+   * 补全就没了。
+   */
+  declare kind: AssetKind | '' | (string & {})
   declare prefix: string
   declare limit: number
   declare allowUpload: boolean
   declare multiple: boolean
   declare locale: PickerLocale | string
+  /** 主题：`auto` / `light` / `dark`（默认 auto）。 */
+  declare theme: PickerTheme | string
   declare messages?: PickerMessagesOverrides
   declare getToken?: () => string | Promise<string>
   declare fetchImpl?: FetchLike
@@ -181,6 +247,7 @@ export class WeaveAssetPickerElement extends LitElement {
     this.allowUpload = false
     this.multiple = false
     this.locale = 'zh'
+    this.theme = 'auto'
     this.items = []
     this.total = 0
     this.nextCursor = null
@@ -660,30 +727,39 @@ export class WeaveAssetPickerElement extends LitElement {
     :host {
       /* ⚠️ 宿主定制样式的唯一入口 —— shadow DOM 的样式进不来，
          所以把这些变量暴露在 :host 上（CSS 变量能穿透 shadow 边界）。 */
-      --wa-bg: #fff;
-      --wa-fg: #1f2328;
-      --wa-muted: #6b7280;
-      --wa-border: #e5e7eb;
-      --wa-accent: #2563eb;
-      --wa-accent-weak: #eff6ff;
-      --wa-danger: #b91c1c;
+      /*
+       * 主题（v0.4.0）：一份色值 ＋ color-scheme。
+       *
+       * light-dark() 按 color-scheme 解析 ⇒ 暗/亮两套值各写一次就够；
+       * 三种 theme 取值只改 color-scheme：
+       *   - auto（默认）⇒ light dark，跟随系统；
+       *   - light / dark ⇒ 强制，压过系统偏好。
+       *
+       * ⚠️ 别退回「@media (prefers-color-scheme: dark) + 再抄一份暗色值」：
+       *    那样 theme="light" 压不过系统暗色（媒体查询的优先级高于普通选择器），
+       *    而重复一份暗色值迟早与另一份漂移 —— 这正是本组件在此之前与宿主主题
+       *    「一个亮一个暗」的根因。
+       */
+      color-scheme: light dark;
+      --wa-bg: light-dark(#fff, #16181d);
+      --wa-fg: light-dark(#1f2328, #e6e8eb);
+      --wa-muted: light-dark(#6b7280, #9aa3af);
+      --wa-border: light-dark(#e5e7eb, #2b2f36);
+      --wa-accent: light-dark(#2563eb, #60a5fa);
+      --wa-accent-weak: light-dark(#eff6ff, #1e293b);
+      --wa-danger: light-dark(#b91c1c, #f87171);
       position: relative;
       display: block;
       color: var(--wa-fg);
       font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
     }
 
-    /* 暗色只提供**默认值**，宿主仍可用 --wa-* 覆盖（票 10）。 */
-    @media (prefers-color-scheme: dark) {
-      :host {
-        --wa-bg: #16181d;
-        --wa-fg: #e6e8eb;
-        --wa-muted: #9aa3af;
-        --wa-border: #2b2f36;
-        --wa-accent: #60a5fa;
-        --wa-accent-weak: #1e293b;
-        --wa-danger: #f87171;
-      }
+    /* 显式主题：只改 color-scheme，色值仍是上面那一份。 */
+    :host([theme='light']) {
+      color-scheme: light;
+    }
+    :host([theme='dark']) {
+      color-scheme: dark;
     }
 
     :host([hidden]) {
@@ -781,10 +857,20 @@ export class WeaveAssetPickerElement extends LitElement {
     .placeholder {
       display: grid;
       place-items: center;
+      align-content: center;
+      gap: 6px;
       width: 100%;
       aspect-ratio: 1;
       background: var(--wa-accent-weak);
       color: var(--wa-muted);
+      font-size: 12px;
+    }
+    .placeholder .glyph {
+      font-size: 26px;
+      line-height: 1;
+      color: var(--wa-accent);
+    }
+    .placeholder .kind-label {
       font-size: 12px;
     }
     .zoom {
@@ -916,6 +1002,30 @@ export class WeaveAssetPickerElement extends LitElement {
       margin: 0 auto;
       object-fit: contain;
     }
+    /* 视频 / 音频预览（D4：视频没有首帧派生图，所以这里直接放播放器）。 */
+    .preview video {
+      display: block;
+      max-width: 100%;
+      max-height: 62vh;
+      margin: 0 auto;
+      background: #000;
+    }
+    .preview audio {
+      display: block;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .preview .preview__doc {
+      margin: 0;
+      padding: 16px;
+      border: 1px dashed var(--wa-border);
+      border-radius: 8px;
+      color: var(--wa-muted);
+      text-align: center;
+    }
+    .preview .preview__doc a {
+      color: var(--wa-accent);
+    }
     .preview__meta {
       margin: 8px 0 0;
       color: var(--wa-muted);
@@ -935,11 +1045,43 @@ export class WeaveAssetPickerElement extends LitElement {
     }
   `
 
+  /**
+   * 上传入口的 `accept`：**跟着当前 kind 走**。
+   *
+   * 为什么不写死全量列表：编辑器「插入图片」入口里，用户选到视频只会拿到一个
+   * 必然失败的 415 —— 在选文件前就挡住是更便宜的做法。
+   *
+   * ⚠️ `accept` 只是浏览器的**过滤器**，不是准入校验：用户仍可选「所有文件」，
+   *    真正的判定在服务端（R4/R5）。`kind='other'` ⇒ 返回空串（不限制）。
+   */
+  private uploadAccept(): string {
+    const byKind: Record<string, string> = {
+      image: 'image/jpeg,image/png,image/gif,image/webp',
+      video: 'video/mp4,video/webm',
+      audio: 'audio/mpeg,audio/wav,audio/ogg',
+      document: '.pdf,.doc,.docx,.xls,.xlsx',
+    }
+    const active = String(this.kind ?? '')
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+    if (!active.length) {
+      // 不限 ⇒ 白名单的全集（别写 `*​/*`：那会让用户以为 SVG 也能传）。
+      return Object.values(byKind).join(',')
+    }
+    return active
+      .map((kind) => byKind[kind] ?? '')
+      .filter(Boolean)
+      .join(',')
+  }
+
   private renderToolbar(): TemplateResult {
     const t = this.t
     const tabs: Array<{ value: AssetKind | ''; label: string }> = [
       { value: '', label: t.tabs.all },
       { value: 'image', label: t.tabs.image },
+      { value: 'video', label: t.tabs.video },
+      { value: 'audio', label: t.tabs.audio },
       { value: 'document', label: t.tabs.document },
     ]
     return html`<div class="toolbar" role="toolbar" aria-label="${t.searchLabel}">
@@ -967,7 +1109,7 @@ export class WeaveAssetPickerElement extends LitElement {
               <input
                 type="file"
                 multiple
-                accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
+                accept=${this.uploadAccept()}
                 @change=${this.onUploadPicked}
                 ?disabled=${this.uploading}
               />
@@ -1011,7 +1153,10 @@ export class WeaveAssetPickerElement extends LitElement {
               ${
                 asset.kind === 'image'
                   ? html`<img src=${this.mediaUrl(thumbnailOf(asset))} alt=${altOf(asset)} loading="lazy" />`
-                  : html`<span class="placeholder">${asset.mime ?? asset.kind}</span>`
+                  : html`<span class="placeholder" data-kind=${asset.kind}>
+                      <span class="glyph" aria-hidden="true">${kindGlyph(asset.kind)}</span>
+                      <span class="kind-label">${kindLabelOf(asset.kind, t.kinds)}</span>
+                    </span>`
               }
               <span
                 class="zoom"
@@ -1089,7 +1234,7 @@ export class WeaveAssetPickerElement extends LitElement {
           <button class="modal__close" type="button" @click=${() => this.closePreview()}>${t.close}</button>
         </div>
         <div class="preview">
-          <img src=${this.mediaUrl(asset.url)} alt=${altOf(asset)} />
+          ${renderPreviewBody(asset, this.mediaUrl(asset.url))}
           <p class="preview__meta">
             ${asset.mime ?? asset.kind}${asset.width ? ` · ${asset.width}×${asset.height ?? '?'}` : ''}${asset.alt
               ? ` · alt: ${asset.alt}`

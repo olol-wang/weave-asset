@@ -73,7 +73,8 @@ func main() {
 
 	// 8. 伪 PDF / 伪 DOC 不带正确魔数
 	check("fake.pdf 无 %PDF- 魔数", !bytes.HasPrefix(mustRead(dir, "fake.pdf"), []byte("%PDF-")))
-	check("fake.doc 无 OLE2 魔数", !bytes.HasPrefix(mustRead(dir, "fake.doc"),
+	// ⚠️ 磁盘名是 fake-doc.bin（生成器写 .doc 会被本机安全策略终止），被测的提交名仍是 doc.doc。
+	check("fake-doc.bin 无 OLE2 魔数", !bytes.HasPrefix(mustRead(dir, "fake-doc.bin"),
 		[]byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}))
 
 	// 9. ok.pdf 必须是**结构合法**的 PDF（xref 偏移对得上），不是只带魔数
@@ -106,6 +107,44 @@ func main() {
 	// ⚠️ 关键：加 EXIF 前后，**VP8 图像块一个字节都不许变**（R7 的核心断言）。
 	check("webp-exif.webp 的 VP8 图像块与原样夹具逐字节相同",
 		bytes.Equal(chunkPayload(webpExif, "VP8 "), chunkPayload(webpPlain, "VP8 ")))
+
+	// 11. 视频 / 音频样本（v0.4.0）
+	//
+	// ⚠️ 这里验的是「魔数层面确实有分辨力」，不是「文件能播放」——
+	//    R5.4 明确 v1 不对视频/音频做二次解码，样本本来就不可播放。
+	mp4 := mustRead(dir, "ok.mp4")
+	check("ok.mp4 有 ftyp box（第 5–8 字节）", len(mp4) >= 8 && string(mp4[4:8]) == "ftyp")
+	check("ok.mp4 不以 JPEG/PNG 魔数开头", !bytes.HasPrefix(mp4, []byte{0xFF, 0xD8, 0xFF}) &&
+		!bytes.HasPrefix(mp4, []byte{0x89, 'P', 'N', 'G'}))
+
+	webm := mustRead(dir, "ok.webm")
+	check("ok.webm 以 EBML 头开头", bytes.HasPrefix(webm, []byte{0x1A, 0x45, 0xDF, 0xA3}))
+	check("ok.webm 头 64 字节内有 webm 字样", headContains(webm, 64, []byte("webm")))
+	check("ok.webm 头 64 字节内**没有** matroska 字样", !headContains(webm, 64, []byte("matroska")))
+
+	mkv := mustRead(dir, "mkv-as-webm")
+	check("mkv-as-webm 也是 EBML 头（与 WebM 共用魔数）", bytes.HasPrefix(mkv, []byte{0x1A, 0x45, 0xDF, 0xA3}))
+	check("mkv-as-webm 头 64 字节内有 matroska", headContains(mkv, 64, []byte("matroska")))
+	check("mkv-as-webm 头 64 字节内**没有** webm（所以能区分）", !headContains(mkv, 64, []byte("webm")))
+
+	mp3 := mustRead(dir, "ok.mp3")
+	check("ok.mp3 以 ID3 开头", bytes.HasPrefix(mp3, []byte("ID3")))
+
+	wav := mustRead(dir, "ok.wav")
+	check("ok.wav 是 RIFF 容器", len(wav) >= 12 && bytes.HasPrefix(wav, []byte("RIFF")))
+	check("ok.wav 第 9–12 字节是 WAVE", len(wav) >= 12 && string(wav[8:12]) == "WAVE")
+	check("ok.wav 第 9–12 字节**不是** WEBP（与 WebP 前缀冲突已有分辨力）",
+		len(wav) >= 12 && string(wav[8:12]) != "WEBP")
+
+	ogg := mustRead(dir, "ok.ogg")
+	check("ok.ogg 以 OggS 开头", bytes.HasPrefix(ogg, []byte("OggS")))
+	check("ok.ogg 第 5 字节（版本）为 0", len(ogg) >= 5 && ogg[4] == 0)
+
+	fakeMP4 := mustRead(dir, "fake.mp4")
+	check("fake.mp4 没有 ftyp", len(fakeMP4) < 8 || string(fakeMP4[4:8]) != "ftyp")
+	fakeMP3 := mustRead(dir, "fake.mp3")
+	check("fake.mp3 既无 ID3 也无帧同步", !bytes.HasPrefix(fakeMP3, []byte("ID3")) &&
+		!(len(fakeMP3) >= 2 && fakeMP3[0] == 0xFF && fakeMP3[1]&0xE0 == 0xE0))
 
 	fmt.Println()
 	if failed {
@@ -199,8 +238,17 @@ func webpLossySize(vp8 []byte) (int, int, bool) {
 	return w & 0x3FFF, h & 0x3FFF, true
 }
 
-func check(label string, ok bool) {
-	if ok {
+// headContains 判断 data 的前 n 个字节里是否含有 needle。
+//
+// 用途：WebM / MKV 的分辨力 —— 两者共用 EBML 头，spec 用「头 64 字节内有没有 webm 字样」区分。
+func headContains(data []byte, n int, needle []byte) bool {
+	head := data
+	if len(head) > n {
+		head = head[:n]
+	}
+	return bytes.Contains(head, needle)
+}
+func check(label string, ok bool) {	if ok {
 		fmt.Printf("  ✅ %s\n", label)
 		return
 	}

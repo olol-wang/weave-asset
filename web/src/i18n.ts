@@ -19,8 +19,10 @@ export type PickerLocale = 'zh' | 'en'
 
 /** 一条资产的选中结果（与内核 `PickedAsset` 同形）。 */
 export interface PickerMessages {
-  /** 类型筛选的三个标签。 */
-  tabs: { all: string; image: string; document: string }
+  /** 类型筛选项的标签（v0.4.0 起五档）。 */
+  tabs: { all: string; image: string; video: string; audio: string; document: string }
+  /** 卡片占位上的类型名（非图片资产看不到缩略图，靠这个说明它是什么）。 */
+  kinds: { image: string; video: string; audio: string; document: string; other: string }
   /** 搜索框占位符。 */
   searchPlaceholder: string
   /** 搜索框无障碍名称。 */
@@ -59,7 +61,8 @@ export interface PickerMessages {
 
 /** 简体中文（默认）。 */
 export const ZH_MESSAGES: PickerMessages = {
-  tabs: { all: '全部', image: '图片', document: '文档' },
+  tabs: { all: '全部', image: '图片', video: '视频', audio: '音频', document: '文档' },
+  kinds: { image: '图片', video: '视频', audio: '音频', document: '文档', other: '文件' },
   searchPlaceholder: '搜索素材名或替代文本',
   searchLabel: '搜索素材',
   upload: '上传',
@@ -79,7 +82,7 @@ export const ZH_MESSAGES: PickerMessages = {
   errors: {
     unauthenticated: '登录已失效，请重新登录后重试',
     forbidden: '没有该目录的权限',
-    unsupported_type: '该文件类型不受支持（支持 JPEG / PNG / GIF / WebP / PDF / Office 文档）',
+    unsupported_type: '该文件类型不受支持（支持 JPEG / PNG / GIF / WebP、MP4 / WebM、MP3 / WAV / OGG、PDF / Office 文档）',
     svg_not_allowed: '不接受 SVG 文件',
     too_large: '文件超过体积上限',
     corrupt_image: '文件内容不是有效图片',
@@ -92,7 +95,8 @@ export const ZH_MESSAGES: PickerMessages = {
 
 /** English. */
 export const EN_MESSAGES: PickerMessages = {
-  tabs: { all: 'All', image: 'Images', document: 'Documents' },
+  tabs: { all: 'All', image: 'Images', video: 'Videos', audio: 'Audio', document: 'Documents' },
+  kinds: { image: 'Image', video: 'Video', audio: 'Audio', document: 'Document', other: 'File' },
   searchPlaceholder: 'Search by name or alt text',
   searchLabel: 'Search assets',
   upload: 'Upload',
@@ -112,7 +116,7 @@ export const EN_MESSAGES: PickerMessages = {
   errors: {
     unauthenticated: 'Session expired — please sign in again',
     forbidden: 'You do not have access to this folder',
-    unsupported_type: 'Unsupported file type (JPEG / PNG / GIF / WebP / PDF / Office)',
+    unsupported_type: 'Unsupported file type (JPEG / PNG / GIF / WebP, MP4 / WebM, MP3 / WAV / OGG, PDF / Office)',
     svg_not_allowed: 'SVG files are not accepted',
     too_large: 'File exceeds the size limit',
     corrupt_image: 'The file is not a valid image',
@@ -132,6 +136,7 @@ export const MESSAGES: Record<PickerLocale, PickerMessages> = {
 /** 宿主可以只写要改的那几条（`errors` 是按键合并，不是整表替换）。 */
 export type PickerMessagesOverrides = Partial<Omit<PickerMessages, 'tabs' | 'errors'>> & {
   tabs?: Partial<PickerMessages['tabs']>
+  kinds?: Partial<PickerMessages['kinds']>
   errors?: Record<string, string>
 }
 
@@ -157,6 +162,7 @@ export function resolveMessages(
     ...base,
     ...overrides,
     tabs: { ...base.tabs, ...(overrides.tabs ?? {}) },
+    kinds: { ...base.kinds, ...(overrides.kinds ?? {}) },
     errors: { ...base.errors, ...(overrides.errors ?? {}) },
   }
 }

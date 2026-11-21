@@ -1,8 +1,17 @@
 # weave-asset 契约包（spec）
 
-> **状态：v0.3.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
+> **状态：v0.4.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
 > npm 包名与仓库地址待定（只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
+
+> **v0.4.0 变更（minor）**：类型从 3 档扩到 **5 档**，新增 `video` / `audio`。
+> 影响面：R3 推导表、R4 白名单（`video/mp4`、`video/webm`、`audio/mpeg`、`audio/wav`、`audio/ogg`）、
+> R5.1 魔数表、R6 体积**按 kind 分档**（视频默认 50 MiB，其余 20 MiB）、R5.4 新增
+> 「视频/音频只验魔数」、R7 与派生图明确「只对图片」。
+> 判级依据：**已发布内容的寻址与派生图档位完全不变** ⇒ 不是 major（见 §5.1 判例）。
+> ⚠️ 兼容性提醒：老客户端若对 `kind` 做**穷举分支**（`switch` 覆盖 image/document/other），
+> 现在可能遇到 `video` / `audio` ⇒ 必须有兜底分支。这是新增取值，不是改语义。
+> 升级要跑：`gen` → `verify` → `cmd/contract`（含 `-mutations`）。
 
 ## 1. 这份 spec 是什么
 
@@ -105,6 +114,9 @@
 | 6 | 派生图的**重试**端点 | ⬜ v1 **不加端点**（重试由实现内部触发，见 `derivatives.md` §7） | 想手动重试的宿主暂时没有入口 |
 | 7 | WebP 派生图是否要保持 WebP | ⬜ v1 只能出 PNG（纯 Go 无 WebP 编码器）⇒ 体积可能变大 | 将来能编 WebP 时可改（走 minor ＋ 补向量） |
 | 8 | 契约向量格式的扩展（跨语言复用） | ⬜ 当前向量格式由 Go 实现自己解释（`cmd/contract`） | 别的语言要复用得照抄这套形状 |
+| 9 | 视频/音频的深层校验 | ⬜ v1 **只验魔数、不二次解码**（`rules.md` R5.4） | 只带正确魔数的坏文件会被接受 |
+| 10 | 视频/音频的元数据剥离 | ⬜ v1 **原样存储**（`rules.md` R7 已知弱点） | mp4/mp3 里的设备与定位信息不会被剥掉 |
+| 11 | 视频封面图（poster） | ⬜ v1 **不生成**（派生图只对图片，`derivatives.md` §2） | 列表里视频只能显示类型图标，不是首帧 |
 
 ## 7. 目录
 

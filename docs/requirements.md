@@ -142,9 +142,9 @@
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| S0 | `spec/` 契约包（含契约测试向量） | ✅ 已完成并推送（v0.1.0 → **v0.3.0**） |
-| S1 | Go 实现（对照 spec 写，跑 testdata 自证） | ✅ **完成** · A1 **24/24 绿** ＋ A2 **19 变异全证伪**（Windows 与 Linux 一致）· R10 三条部署期检查在 **Linux 全过** · **已在阿里云 ECS 真机部署并跑通真实上传**（容器内 doctor 3/3）· spec **v0.3.0** |
-| S2 | 选择器面板 | ✅ **已落地并发布**（20 张票全 resolved：`web/` 自定义元素 + lit 3，ESM ＋ IIFE ＋ `.d.ts`）· 假后端 47 条 ＋ 真后端联调 1 条 ＋ 真浏览器跨源验收 · npm **`@juzee/weave-asset-picker@0.3.0`**（`npm stage publish` → 浏览器批准；直发被 `E_STAGE_REQUIRED` 挡） |
+| S0 | `spec/` 契约包（含契约测试向量） | ✅ 已完成并推送（v0.1.0 → **v0.4.0**） |
+| S1 | Go 实现（对照 spec 写，跑 testdata 自证） | ✅ **完成** · A1 **39/39 绿** ＋ A2 **25 变异全证伪**（Windows 与 Linux 一致）· R10 三条部署期检查在 **Linux 全过** · **已在阿里云 ECS 真机部署并跑通真实上传**（容器内 doctor 3/3）· spec **v0.4.0** |
+| S2 | 选择器面板 | ✅ **已落地并发布**（20 张票全 resolved：`web/` 自定义元素 + lit 3，ESM ＋ IIFE ＋ `.d.ts`）· 假后端 55 条 ＋ 真后端联调 1 条 ＋ 真浏览器跨源验收 · npm **`@juzee/weave-asset-picker@0.4.0`**（`npm stage publish` → 浏览器批准；直发被 `E_STAGE_REQUIRED` 挡） |
 | S3 | weave-editor 加 `AssetPickerHandler` / `pickAsset` prop（**另一个仓**） | ✅ **内核侧完成并推送**（`b039948`，门禁全绿：types 0 错误 / 563 条 DOM 断言 / locale 12+6 条 / theme / print）· 未发版 |
 | S4 | cms-kny 接入（第一个消费方） | ⬜ |
 
@@ -157,7 +157,7 @@
 | **同步派生图慢** | 一次上传出 3 档图，低配机器上传变慢 | spec 允许 `sync`/`async`；N6 要求默认异步 |
 | **文档只验魔数** | 伪 docx（只带 ZIP 魔数）能过 | v1 已知弱点，写进 spec 覆盖边界；收紧属 major |
 | **媒体默认公开读** | 正文 `<img src>` 不带令牌 ⇒ 入库即公开可取 | 刻意取舍（auth.md §5）；要私有由部署方在 CDN 层做 |
-| **双仓版本耦合** | 面板要内核有 `pickAsset` 才接得上 | 面板**本身不依赖内核**（耦合只在宿主那一层）⇒ 两者**分别发版**即可，不必同期；本仓 spec 已 0.3.0，weave-editor 已 0.4.2 |
+| **双仓版本耦合** | 面板要内核有 `pickAsset` 才接得上 | 面板**本身不依赖内核**（耦合只在宿主那一层）⇒ 两者**分别发版**即可，不必同期；本仓 spec 已 0.4.0，weave-editor 已 0.4.2 |
 | **2C2G 内存** | 图片处理吃内存 | 限并发 + 限输入像素 + 异步 |
 
 ## 12. 决策记录（**已定，别推翻**）
@@ -196,7 +196,7 @@
 
 ## 14. 相关文件索引
 
-**本仓**：`spec/README.md`（spec 包总览）、`spec/rules.md`（R1–R12）、`spec/errors.md`（错误码表）、`spec/derivatives.md`（D1–D2）、`spec/auth.md`、`spec/openapi.yaml`、`spec/provenance.md`（**与 cms-kny 的逐条差异**）、`spec/testdata/cases.json`（**24 用例**）、`spec/testdata/tools/`（样本生成器 + 验证器）、`server/`（**Go 参考实现**：契约 runner ＋ HTTP 层 ＋ 存储 ＋ 派生图）。
+**本仓**：`spec/README.md`（spec 包总览）、`spec/rules.md`（R1–R12）、`spec/errors.md`（错误码表）、`spec/derivatives.md`（D1–D2）、`spec/auth.md`、`spec/openapi.yaml`、`spec/provenance.md`（**与 cms-kny 的逐条差异**）、`spec/testdata/cases.json`（**39 用例**）、`spec/testdata/tools/`（样本生成器 + 验证器）、`server/`（**Go 参考实现**：契约 runner ＋ HTTP 层 ＋ 存储 ＋ 派生图）。
 
 **cms-kny**（规则来源）：`internal/http/admin_media.go`（校验 / 派生图 / 路径规则）、`internal/store/queries/{postgres,mysql}/admin_media.sql`（查询口径）、`internal/http/media.go`（公开静态）、`web/src/views/MediaLibraryView.vue`（**管理页**，不是选择器）。
 

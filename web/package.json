@@ -1,6 +1,6 @@
 {
   "name": "@juzee/weave-asset-picker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "weave-asset 的选择器面板：框架无关的自定义元素，只依赖 HTTP 契约（spec/openapi.yaml）",
   "type": "module",
   "license": "MIT",

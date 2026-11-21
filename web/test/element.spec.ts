@@ -739,3 +739,127 @@ describe('面板 · i18n 插槽', () => {
     expect(text).not.toContain('权限')
   })
 })
+describe('面板 · 五类资产与主题（v0.4.0）', () => {
+  const video = makeAsset({
+    id: '01J8ZQ3K7YB2M4N6P8R0T2V4Y1',
+    url: '/media/2026/11/01J8ZQ3K7YB2M4N6P8R0T2V4Y1.mp4',
+    filename: 'clip.mp4',
+    mime: 'video/mp4',
+    kind: 'video',
+    width: null,
+    height: null,
+    sha256: null,
+    alt: null,
+  })
+  const audio = makeAsset({
+    id: '01J8ZQ3K7YB2M4N6P8R0T2V4Y2',
+    url: '/media/2026/11/01J8ZQ3K7YB2M4N6P8R0T2V4Y2.mp3',
+    filename: 'voice.mp3',
+    mime: 'audio/mpeg',
+    kind: 'audio',
+    width: null,
+    height: null,
+    sha256: null,
+    alt: null,
+  })
+  const doc = makeAsset({
+    id: '01J8ZQ3K7YB2M4N6P8R0T2V4Y3',
+    url: '/media/2026/11/01J8ZQ3K7YB2M4N6P8R0T2V4Y3.pdf',
+    filename: '手册.pdf',
+    mime: 'application/pdf',
+    kind: 'document',
+    width: null,
+    height: null,
+    sha256: null,
+    alt: null,
+  })
+
+  it('kind 多值原样发给服务端（视频/音频是同一个入口）', async () => {
+    const backend = createFakeBackend({ assets: [video, audio] })
+    await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'video,audio' })
+
+    const url = backend.calls[0]?.url ?? ''
+    // 多值必须原样带上，不能只发第一个 —— 否则「插入视频/音频」少一半内容。
+    expect(decodeURIComponent(url)).toContain('kind=video,audio')
+  })
+
+  it('视频/音频卡片用类型图标，不是裂掉的 <img>', async () => {
+    const backend = createFakeBackend({ assets: [video, audio, doc] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'video,audio' })
+
+    const cells = el.shadowRoot?.querySelectorAll('.cell') ?? []
+    expect(cells.length).toBe(2)
+    // 一张 <img> 都不该有（视频没有派生图，塞 img 只会裂）
+    expect(el.shadowRoot?.querySelectorAll('.thumb img').length).toBe(0)
+    expect(el.shadowRoot?.querySelectorAll('.placeholder .glyph').length).toBe(2)
+    const text = el.shadowRoot?.textContent ?? ''
+    expect(text).toContain('视频')
+    expect(text).toContain('音频')
+  })
+
+  it('预览视频用原生播放器，不是 <img>', async () => {
+    const backend = createFakeBackend({ assets: [video] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'video' })
+
+    el.shadowRoot?.querySelector<HTMLElement>('.zoom')?.click()
+    await el.updateComplete
+
+    const player = el.shadowRoot?.querySelector('video')
+    expect(player).toBeTruthy()
+    expect(player?.getAttribute('controls')).not.toBeNull()
+    // 只取元数据：别为了预览把 50 MiB 视频整段拖下来
+    expect(player?.getAttribute('preload')).toBe('metadata')
+    expect(el.shadowRoot?.querySelector('.preview img')).toBeNull()
+  })
+
+  it('预览音频用原生播放器', async () => {
+    const backend = createFakeBackend({ assets: [audio] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'audio' })
+
+    el.shadowRoot?.querySelector<HTMLElement>('.zoom')?.click()
+    await el.updateComplete
+
+    expect(el.shadowRoot?.querySelector('audio')).toBeTruthy()
+  })
+
+  it('预览文档不猜内嵌方式，给可点链接', async () => {
+    const backend = createFakeBackend({ assets: [doc] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'document' })
+
+    el.shadowRoot?.querySelector<HTMLElement>('.zoom')?.click()
+    await el.updateComplete
+
+    const link = el.shadowRoot?.querySelector('.preview__doc a')
+    expect(link?.getAttribute('href')).toContain('/media/')
+    expect(el.shadowRoot?.querySelector('.preview img')).toBeNull()
+  })
+
+  it('theme 反映到 attribute（CSS 靠 :host([theme=…]) 选，不 reflect 就不生效）', async () => {
+    const backend = createFakeBackend()
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, theme: 'dark' })
+
+    expect(el.getAttribute('theme')).toBe('dark')
+    // 默认值是 auto（跟随系统）
+    const plain = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+    expect(plain.getAttribute('theme')).toBe('auto')
+  })
+
+  it('上传 accept 跟着 kind 走（图片入口不让选视频）', async () => {
+    const backend = createFakeBackend()
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'image', allowUpload: true })
+
+    const accept = el.shadowRoot?.querySelector<HTMLInputElement>('input[type=file]')?.getAttribute('accept') ?? ''
+    expect(accept).toContain('image/png')
+    expect(accept).not.toContain('video/')
+  })
+
+  it('多值 kind 的 accept 是两类格式的并集', async () => {
+    const backend = createFakeBackend()
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'video,audio', allowUpload: true })
+
+    const accept = el.shadowRoot?.querySelector<HTMLInputElement>('input[type=file]')?.getAttribute('accept') ?? ''
+    expect(accept).toContain('video/mp4')
+    expect(accept).toContain('audio/mpeg')
+    expect(accept).not.toContain('image/png')
+  })
+})

@@ -36,7 +36,7 @@ scp deploy/weave-asset deploy/Dockerfile.prebuilt deploy/docker-compose.yml root
 ### B. 标准多阶段构建（机器上有 Docker 就能编）
 
 ```bash
-docker build -f server/Dockerfile -t weave-asset:0.3.0 server/
+docker build -f server/Dockerfile -t weave-asset:0.4.0 server/
 ```
 
 ## 3. 起服务

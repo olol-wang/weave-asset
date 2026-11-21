@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: weave-asset API
-  version: 0.3.0
+  version: 0.4.0
   summary: 资产库（素材库）服务契约 —— 语言无关
   description: |
     **这份 OpenAPI 是契约，不是实现文档。**
@@ -37,10 +37,17 @@ paths:
       parameters:
         - name: kind
           in: query
-          description: 不传 = 不限（R3）
+          description: |
+            不传 = 不限（R3）。
+
+            **可多值**：逗号分隔，多值之间是「或」（`kind=video,audio` ＝ 媒体）。
+            每个分量必须取自下面 enum 中的一个值；任一分量不认识 ⇒ `invalid_request`
+            （**不静默忽略** —— 静默会把「写错一个字母」变成「返回全部」）。
+            ⚠️ `enum` 描述的是**单个分量**的合法取值，不是整串的枚举。
           schema:
             type: string
-            enum: [image, document, other]
+            enum: [image, video, audio, document, other]
+            example: video,audio
         - name: q
           in: query
           description: 关键词
@@ -271,8 +278,8 @@ components:
           description: 由**判定结果**得出（R5），不是客户端声明
         kind:
           type: string
-          enum: [image, document, other]
-          description: 由 mime 推导（R3）
+          enum: [image, video, audio, document, other]
+          description: 由 mime 推导（R3）：image / video / audio / document，空 mime 才是 other
         byte_size:
           type: integer
           format: int64
@@ -419,7 +426,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     UnsupportedType:
-      description: 类型不在白名单 / 魔数不匹配（R4、R5.1、R5.3）
+      description: 类型不在白名单 / 魔数不匹配（R4、R5.1、R5.3、R5.4）
       content:
         application/json:
           schema:

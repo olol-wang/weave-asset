@@ -51,7 +51,8 @@ const picker = useTemplateRef<{
 | 属性 / 属性名 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `base-url` | `string` | `/api/v1` | API 基址。⚠️ 面板**不猜**部署域名 —— 拓扑 A（前端直连）与 B（宿主代理）形状相同，只是基址不同 |
-| `kind` | `'' \| 'image' \| 'document' \| 'other'` | `''` | 按类型筛选；空 = 不限 |
+| `kind` | `'' \| AssetKind \| "video,audio"` | `''` | 按类型筛选；空 = 不限。**支持多值**（逗号分隔、多值之间是「或」）—— 编辑器的「插入视频/音频」是一个入口，传 `video,audio` |
+| `theme` | `'auto' \| 'light' \| 'dark'` | `'auto'` | 主题。⚠️ 宿主应传**自己实际生效**的那个值（编辑器把 auto 解析成 light/dark 之后别再传 auto，否则两边可能一个跟系统、一个跟宿主） |
 | `prefix` | `string` | `''` | 目录前缀过滤（如 `2026/11`） |
 | `limit` | `number` | `24` | 每页条数（契约上限 200） |
 | `allow-upload` | `boolean` | `false` | 是否显示「上传」入口，并接管**拖拽 / 粘贴**上传（**宿主给了写权限才开**） |
@@ -144,14 +145,14 @@ pnpm build       # ESM + IIFE + d.ts
 
 ## 发布记录
 
-**已发布**：`@juzee/weave-asset-picker@0.3.0`（2026-11-21，`latest`，MIT，12 个文件 / 113.5 kB）。
+**已发布**：`@juzee/weave-asset-picker@0.4.0`（2026-11-21，`latest`，MIT；新增五类资产、多值 kind、theme 属性）。上一版 0.3.0 仍是可用的历史版本。
 
 发布前检查：
 
 1. `pnpm typecheck`（0 错误）＋ `pnpm test`（50 passed ｜ 1 skipped；带上联调环境变量则 51）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
-3. 包名 `@juzee/weave-asset-picker`，版本跟 spec 走（当前 **0.3.0**）
+3. 包名 `@juzee/weave-asset-picker`，版本跟 spec 走（当前 **0.4.0**）
 4. ⚠️ `<script>` 分发要**自托管**产物（走 unpkg/jsdelivr 会违反 N9）
 
 ⚠️ **直发是不行的**（实测），本包走的是「暂存 → 浏览器批准」两步：

@@ -281,14 +281,31 @@ func (s *SQLite) count(ctx context.Context, where string, args []any) (int, erro
 }
 
 // buildWhere 组装筛选条件（不含游标）。
+//
+// ⚠️ kind 不是表里的列（R3）⇒ 过滤靠 mime 前缀。三种「有前缀」的类各自一个 LIKE，
+// document 是**排除式**（非空且不属于 image/video/audio），other 是空 mime。
+// 多值之间是「或」—— 编辑器的「插入视频/音频」是一个入口，要同时看到 video 与 audio。
 func buildWhere(f model.ListFilter) (conds []string, args []any) {
-	switch f.Kind {
-	case string(model.KindImage):
-		conds = append(conds, `mime LIKE 'image/%'`)
-	case string(model.KindDocument):
-		conds = append(conds, `(mime <> '' AND mime NOT LIKE 'image/%')`)
-	case string(model.KindOther):
-		conds = append(conds, `mime = ''`)
+	if len(f.Kinds) > 0 {
+		var parts []string
+		for _, kind := range f.Kinds {
+			switch kind {
+			case string(model.KindImage):
+				parts = append(parts, `mime LIKE 'image/%'`)
+			case string(model.KindVideo):
+				parts = append(parts, `mime LIKE 'video/%'`)
+			case string(model.KindAudio):
+				parts = append(parts, `mime LIKE 'audio/%'`)
+			case string(model.KindDocument):
+				parts = append(parts, `(mime <> '' AND mime NOT LIKE 'image/%'`+
+					` AND mime NOT LIKE 'video/%' AND mime NOT LIKE 'audio/%')`)
+			case string(model.KindOther):
+				parts = append(parts, `mime = ''`)
+			}
+		}
+		if len(parts) > 0 {
+			conds = append(conds, "("+strings.Join(parts, " OR ")+")")
+		}
 	}
 
 	if f.Query != "" {
@@ -378,16 +395,11 @@ func scanAsset(sc rowScanner) (model.Asset, error) {
 }
 
 // kindOf 按 mime 推导 kind（R3：kind 不是表里的列）。
-func kindOf(mime string) model.Kind {
-	switch {
-	case mime == "":
-		return model.KindOther
-	case strings.HasPrefix(mime, "image/"):
-		return model.KindImage
-	default:
-		return model.KindDocument
-	}
-}
+//
+// ⚠️ 规则本体在 `model.KindOf` —— 这里只是薄别名。别在这里复制一份 switch：
+// store 与 media 各写一份的话，扩类型时漏改一边就会「刚上传是 video、列表里变 document」，
+// 而且两份各自自洽、没有任何测试会红。
+func kindOf(mime string) model.Kind { return model.KindOf(mime) }
 
 // cursor 是不透明的翻页位置：created_at 的 Unix 纳秒 ＋ id。
 type cursor struct {

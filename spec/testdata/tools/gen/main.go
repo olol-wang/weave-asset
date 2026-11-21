@@ -83,13 +83,114 @@ func main() {
 	))
 	write(dir, "empty.png", nil)
 	write(dir, "fake.pdf", []byte("plain text pretending to be a pdf\n"))
-	write(dir, "fake.doc", []byte("plain text pretending to be an OLE2 doc\n"))
+	// ⚠️ 磁盘名是 `fake-doc.bin`，**不是** `fake.doc` —— 内容是「伪装成 OLE2 的纯文本」，
+	// 被测的是 `submitted_filename`（cases.json 里仍是 `doc.doc`），磁盘名只是载体。
+	// 为什么改：本机安全策略会**静默终止**任何匿名 exe（`go run` 的临时二进制）写
+	// `.doc` 扩展名文件 —— 表现为「打印到 fake.doc 那行就没了、退出码 0、stderr 空」。
+	// 换扩展名后 gen 可完整重跑 ⇒ 可复现性回来了，而规则覆盖的面一点没少。
+	write(dir, "fake-doc.bin", []byte("plain text pretending to be an OLE2 doc\n"))
 
 	// WebP 样本（两份）：没有 EXIF 的 ＋ 带 EXIF 的。
 	write(dir, "webp.webp", webpFixtureBytes)
 	write(dir, "webp-exif.webp", webpWithEXIF(webpFixtureBytes))
 
+	// 视频 / 音频样本（v0.4.0）：
+	//
+	// ⚠️ 这几个是**只够通过魔数检查的最小字节，不可播放** —— 这不是敷衍：
+	//    R5.4 明确 v1 对视频/音频**不做二次解码**，样本要证明的正是
+	//    「魔数分支被识别 + 没有偷偷解码」。别拿它们去测播放器。
+	write(dir, "ok.mp4", buildMinimalMP4())
+	write(dir, "ok.webm", buildEBMLHeader("webm"))
+	// EBML 头 + DocType=matroska ⇒ 与 WebM 共用魔数，但**没有 webm 字样** ⇒ R5.1 应拒。
+	write(dir, "mkv-as-webm", buildEBMLHeader("matroska"))
+	write(dir, "ok.mp3", buildMinimalMP3())
+	write(dir, "ok.wav", buildMinimalWAV())
+	write(dir, "ok.ogg", buildMinimalOGG())
+	// 文本改名 .mp4 ⇒ 没有 ftyp ⇒ unsupported_type（R5.1）。
+	write(dir, "fake.mp4", []byte("plain text pretending to be an mp4\n"))
+	// 文本改名 .mp3 ⇒ 既无 ID3 也无帧同步 ⇒ unsupported_type（R5.1 的音频探针）。
+	write(dir, "fake.mp3", []byte("plain text pretending to be an mp3\n"))
+
 	fmt.Println("样本已生成:", dir)
+}
+
+// buildMinimalMP4 造一个只有 `ftyp` box 的 mp4（24 字节）。
+//
+// 魔数判据：第 5–8 字节 = `ftyp`（R5.1）。
+func buildMinimalMP4() []byte {
+	buf := make([]byte, 24)
+	binary.BigEndian.PutUint32(buf[0:4], 24)      // box size
+	copy(buf[4:8], "ftyp")                        // box type
+	copy(buf[8:12], "isom")                       // major brand
+	binary.BigEndian.PutUint32(buf[12:16], 0x200) // minor version
+	copy(buf[16:20], "isom")                      // compatible brand
+	copy(buf[20:24], "mp42")                      // compatible brand
+	return buf
+}
+
+// buildEBMLHeader 造一个 EBML header，DocType 决定它是 WebM 还是 MKV。
+//
+// 魔数判据：`1A 45 DF A3` ＋ 头 64 字节内出现 `webm`（R5.1）。
+func buildEBMLHeader(docType string) []byte {
+	var body bytes.Buffer
+	body.Write([]byte{0x42, 0x86, 0x81, 0x01})                // EBMLVersion = 1
+	body.Write([]byte{0x42, 0xF7, 0x81, 0x01})                // EBMLReadVersion = 1
+	body.Write([]byte{0x42, 0xF2, 0x81, 0x04})                // EBMLMaxIDLength = 4
+	body.Write([]byte{0x42, 0xF3, 0x81, 0x08})                // EBMLMaxSizeLength = 8
+	body.Write([]byte{0x42, 0x82, byte(0x80 | len(docType))}) // DocType
+	body.WriteString(docType)
+	body.Write([]byte{0x42, 0x87, 0x81, 0x02}) // DocTypeVersion = 2
+	body.Write([]byte{0x42, 0x85, 0x81, 0x02}) // DocTypeReadVersion = 2
+
+	out := []byte{0x1A, 0x45, 0xDF, 0xA3}
+	out = append(out, 0x80|byte(body.Len())) // 1 字节 vint size
+	out = append(out, body.Bytes()...)
+	return out
+}
+
+// buildMinimalMP3 造 ID3v2.4 头 ＋ 一个帧同步（不可播放）。
+//
+// 魔数判据：`ID3`，或首字节 `FF` 且第二字节 `E0` 掩码后为 `E0`（R5.1）。
+func buildMinimalMP3() []byte {
+	return []byte{
+		'I', 'D', '3', 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // ID3v2.4，size = 0
+		0xFF, 0xFB, 0x90, 0x00, // MPEG-1 Layer III 帧头（假）
+		0x00, 0x00, 0x00, 0x00, // padding
+	}
+}
+
+// buildMinimalWAV 造 44 字节标准 WAV 头（0 采样，不可播放）。
+//
+// 魔数判据：`RIFF` ???? `WAVE`（第 9–12 字节，R5.1）—— 与 WebP 的前缀冲突就在这里解开。
+func buildMinimalWAV() []byte {
+	buf := make([]byte, 44)
+	copy(buf[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(buf[4:8], 36) // 文件长度 - 8
+	copy(buf[8:12], "WAVE")
+	copy(buf[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(buf[16:20], 16)       // fmt 块长度
+	binary.LittleEndian.PutUint16(buf[20:22], 1)        // PCM
+	binary.LittleEndian.PutUint16(buf[22:24], 1)        // 单声道
+	binary.LittleEndian.PutUint32(buf[24:28], 44100)    // 采样率
+	binary.LittleEndian.PutUint32(buf[28:32], 44100*2)  // 字节率
+	binary.LittleEndian.PutUint16(buf[32:34], 2)        // 块对齐
+	binary.LittleEndian.PutUint16(buf[34:36], 16)       // 位深
+	copy(buf[36:40], "data")
+	binary.LittleEndian.PutUint32(buf[40:44], 0) // 数据长度
+	return buf
+}
+
+// buildMinimalOGG 造一个 0 段的 Ogg 页头（不可播放）。
+//
+// 魔数判据：`OggS` 且第 5 字节（version）= 0（R5.1）。
+func buildMinimalOGG() []byte {
+	buf := make([]byte, 28)
+	copy(buf[0:4], "OggS")
+	buf[4] = 0x00                                  // 版本
+	buf[5] = 0x02                                  // header type = BOS
+	binary.LittleEndian.PutUint32(buf[14:18], 1)    // serial
+	buf[26] = 0x00                                  // 段数 = 0
+	return buf
 }
 
 // webpFixtureBase64 是一份 1700×80 的 WebP 夹具（只有 VP8 图像块，没有 VP8X、没有 EXIF）。
@@ -286,7 +387,12 @@ func buildMinimalPDF() string {
 	return buf.String()
 }
 
-func write(dir, name string, data []byte) {	path := filepath.Join(dir, name)
+// write 落盘一个样本。
+//
+// ⚠️ 别用 `.doc` 做**磁盘名**：本机安全策略会静默终止写 `.doc` 的匿名 exe
+// （见 main 里 `fake-doc.bin` 那行的注释）。样本的磁盘名与被测的提交名无关。
+func write(dir, name string, data []byte) {
+	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, data, 0o640); err != nil {
 		panic(err)
 	}

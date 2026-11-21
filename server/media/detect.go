@@ -42,6 +42,12 @@ var mimeExt = map[string]string{
 	// v1 按固定表映射（不解析压缩包内部结构，属 R5.3 的已知弱点）。
 	"application/msword": ".doc",
 	"application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+	// v0.4.0：视频 / 音频（R4）
+	"video/mp4":  ".mp4",
+	"video/webm": ".webm",
+	"audio/mpeg": ".mp3",
+	"audio/wav":  ".wav",
+	"audio/ogg":  ".ogg",
 }
 
 // whitelist 是 v1 的类型白名单（R4）。
@@ -55,6 +61,13 @@ var whitelist = map[string]bool{
 	"application/vnd.openxmlformats-officedocument.wordprocessingml.document": true,
 	"application/vnd.ms-excel": true,
 	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": true,
+	// 视频（v0.4.0）
+	"video/mp4":  true,
+	"video/webm": true,
+	// 音频（v0.4.0）
+	"audio/mpeg": true,
+	"audio/wav":  true,
+	"audio/ogg":  true,
 }
 
 // 魔数表（R5.1）。
@@ -64,6 +77,12 @@ var (
 	magicPDF  = []byte{0x25, 0x50, 0x44, 0x46, 0x2D}
 	magicOLE2 = []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
 	magicZIP  = []byte{0x50, 0x4B, 0x03, 0x04}
+
+	// v0.4.0：视频 / 音频
+	magicRIFF = []byte("RIFF")             // WebP 与 WAV 共用
+	magicEBML = []byte{0x1A, 0x45, 0xDF, 0xA3} // WebM 与 MKV 共用
+	magicOggS = []byte("OggS")
+	magicID3  = []byte("ID3")
 )
 
 // extMime 是「扩展名 ⇒ mime」的兜底表。
@@ -81,6 +100,12 @@ var extMime = map[string]string{
 	".xls":  "application/vnd.ms-excel",
 	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	// v0.4.0
+	".mp4":  "video/mp4",
+	".webm": "video/webm",
+	".mp3":  "audio/mpeg",
+	".wav":  "audio/wav",
+	".ogg":  "audio/ogg",
 }
 
 // detectType 做类型判定：SVG → 魔数 → 二次解码 → 白名单。
@@ -108,7 +133,11 @@ func (s *Service) detectType(data []byte, submittedName string) (detected, error
 		switch {
 		case hasGuess && isImageMime(guess) && !s.rules.MagicImage:
 			mime = guess
-		case hasGuess && !isImageMime(guess) && !s.rules.MagicDocument:
+		case hasGuess && isVideoMime(guess) && !s.rules.MagicVideo:
+			mime = guess
+		case hasGuess && isAudioMime(guess) && !s.rules.MagicAudio:
+			mime = guess
+		case hasGuess && !isImageMime(guess) && !isVideoMime(guess) && !isAudioMime(guess) && !s.rules.MagicDocument:
 			mime = guess
 		default:
 			return detected{}, errs.New(errs.CodeUnsupportedType, map[string]any{
@@ -144,6 +173,16 @@ func (s *Service) detectType(data []byte, submittedName string) (detected, error
 		}
 	}
 
+	// ③.5 视频 / 音频：只验魔数，不二次解码（R5.4）。
+	//
+	// 正常路径这里**什么都不做** —— 下面的分支只在反向控制的变异里打开。
+	// 打开后对任何视频/音频都强制「解码」⇒ 必然失败 ⇒ `video-not-decoded` 变红。
+	if s.rules.SecondDecodeVideo && (isVideoMime(mime) || isAudioMime(mime)) {
+		return detected{}, errs.New(errs.CodeCorruptImage, map[string]any{
+			"stage": "decode", "reason": "R5.4 的反事实变异：强制解码视频/音频",
+		})
+	}
+
 	// ④ 白名单（R4）。放在解码之后 ⇒ 反向控制的变异只影响白名单类用例。
 	if !s.rules.Whitelist {
 		// 反向控制的变异：白名单为空 ⇒ 任何类型都不被支持。
@@ -170,18 +209,14 @@ func (s *Service) detectType(data []byte, submittedName string) (detected, error
 }
 
 // kindOf 从 mime 推导类型（R3：不是独立事实来源）。
-func kindOf(mime string) model.Kind {
-	switch {
-	case mime == "":
-		return model.KindOther
-	case strings.HasPrefix(mime, "image/"):
-		return model.KindImage
-	default:
-		return model.KindDocument
-	}
-}
+//
+// ⚠️ 规则本体在 `model.KindOf` —— 这里只是薄别名，别在本包再写一份 switch
+// （store 里还原行时也要用同一条规则，两份会各自自洽地漂移）。
+func kindOf(mime string) model.Kind { return model.KindOf(mime) }
 
 func isImageMime(mime string) bool { return strings.HasPrefix(mime, "image/") }
+func isVideoMime(mime string) bool { return strings.HasPrefix(mime, "video/") }
+func isAudioMime(mime string) bool { return strings.HasPrefix(mime, "audio/") }
 
 const (
 	familyImage = iota
@@ -189,6 +224,10 @@ const (
 )
 
 // matchMagic 读文件头比对魔数（R5.1 / R5.3）。
+//
+// ⚠️ 两处前缀冲突，顺序有意义：
+//  1. `RIFF` 被 WebP 与 WAV 共用 ⇒ **先看第 9–12 字节**（WEBP / WAVE），不能只看前 4 字节。
+//  2. `1A 45 DF A3` 被 WebM 与 MKV 共用 ⇒ 在头 64 字节里找 `webm` 字样，找不到就不认。
 func matchMagic(data []byte) string {
 	switch {
 	case bytes.HasPrefix(data, magicJPEG):
@@ -197,16 +236,61 @@ func matchMagic(data []byte) string {
 		return "image/png"
 	case bytes.HasPrefix(data, []byte("GIF87a")), bytes.HasPrefix(data, []byte("GIF89a")):
 		return "image/gif"
-	case len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && string(data[8:12]) == "WEBP":
-		return "image/webp"
+	case len(data) >= 12 && bytes.HasPrefix(data, magicRIFF):
+		switch string(data[8:12]) {
+		case "WEBP":
+			return "image/webp"
+		case "WAVE":
+			return "audio/wav"
+		}
+		// RIFF 但不是 WEBP / WAVE ⇒ 不认（AVI 等不在白名单）。
+		return ""
 	case bytes.HasPrefix(data, magicPDF):
 		return "application/pdf"
 	case bytes.HasPrefix(data, magicOLE2):
 		return "application/msword"
 	case bytes.HasPrefix(data, magicZIP):
 		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case isMP4Box(data):
+		return "video/mp4"
+	case isWebM(data):
+		return "video/webm"
+	case isMP3Frame(data):
+		return "audio/mpeg"
+	case len(data) >= 5 && bytes.HasPrefix(data, magicOggS) && data[4] == 0:
+		return "audio/ogg"
 	}
 	return ""
+}
+
+// isMP4Box：第 5–8 字节是 `ftyp`（R5.1）。
+//
+// ⚠️ 只认 ftyp ⇒ `.m4a`（audio/mp4）与 `.mov` 也会落到这里被判 video/mp4 ——
+// 它们本来就不在白名单（R4 的不收录表），所以不会造成错误的 kind。
+func isMP4Box(data []byte) bool {
+	return len(data) >= 8 && string(data[4:8]) == "ftyp"
+}
+
+// isWebM：EBML 头 ＋ 头 64 字节内出现 `webm`（R5.1）。
+//
+// ⚠️ 这道「找 webm 字样」是为了把 MKV（同 EBML 头、DocType=matroska）挡在外面。
+func isWebM(data []byte) bool {
+	if !bytes.HasPrefix(data, magicEBML) {
+		return false
+	}
+	head := data
+	if len(head) > 64 {
+		head = head[:64]
+	}
+	return bytes.Contains(head, []byte("webm"))
+}
+
+// isMP3Frame：`ID3` 头，或 MPEG 帧同步（首字节 FF、第二字节高位三位全 1 ⇒ FF Ex / FF Fx）。
+func isMP3Frame(data []byte) bool {
+	if bytes.HasPrefix(data, magicID3) {
+		return true
+	}
+	return len(data) >= 2 && data[0] == 0xFF && data[1]&0xE0 == 0xE0
 }
 
 // looksLikeSVG 判断是不是 SVG（按扩展名或内容嗅探）。

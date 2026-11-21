@@ -36,11 +36,29 @@ type Rules struct {
 	ULIDName       bool // R1 落盘名是 ULID
 	DirFormat      bool // R1 目录是 YYYY/MM
 	KindFromMime   bool // R3 类型由 mime 推导
+	// KindMulti：R3 的**筛选口径** —— kind 可多值，多值之间是「或」（v0.4.0）。
+	// 关掉 ⇒ 多值退化成「只取第一个」，用来证伪 `list-kinds-union`。
+	KindMulti      bool
 	Whitelist      bool // R4 类型白名单（含 SVG 显式拒绝）
 	MagicImage     bool // R5.1 图片魔数
 	SecondDecode   bool // R5.2 图片二次解码
+	MagicVideo     bool // R5.1 视频魔数（v0.4.0）
+	MagicAudio     bool // R5.1 音频魔数（v0.4.0）
 	MagicDocument  bool // R5.3 文档魔数
 	SizeLimit      bool // R6 体积上限
+	// SizePerKind：R6 的体积上限**按 kind 分档**（v0.4.0）。关掉 ⇒ 退回单一阈值。
+	SizePerKind bool
+	// SecondDecodeVideo 是 **R5.4 的反事实开关**（默认 false，正常路径永不启用）。
+	//
+	// 存在的唯一理由：让「视频/音频不二次解码」这条规则**可被证伪**。
+	// 「不做某事」没有实现可删 ⇒ 反向控制无法通过删代码完成；把反面写成一个开关，
+	// 变异时打开它（对所有视频/音频强制解码 ⇒ 必然失败）⇒ 探针才会红。
+	SecondDecodeVideo bool
+	// DeriveNonImage 是 **D4 的反事实开关**（默认 false，正常路径永不启用）。
+	//
+	// 同理：打开它就假装「非图片也需要派生图」，让 sync 上传视频留下
+	// derivative_error ⇒ `video-no-derivatives` 的断言才会红。
+	DeriveNonImage bool
 	ExifStrip      bool // R7 EXIF 剥离
 	Sha256         bool // R8 sha256 记录
 	FilenameClean  bool // R9 展示名清洗
@@ -56,8 +74,12 @@ type Rules struct {
 func DefaultRules() Rules {
 	return Rules{
 		ExtNormalize: true, ULIDName: true, DirFormat: true,
-		KindFromMime: true, Whitelist: true,
-		MagicImage: true, SecondDecode: true, MagicDocument: true,
+		KindFromMime: true, KindMulti: true, Whitelist: true,
+		MagicImage: true, SecondDecode: true,
+		MagicVideo: true, MagicAudio: true, MagicDocument: true,
+		// SizePerKind / SecondDecodeVideo / DeriveNonImage：
+		// 前两个默认开/关如注释，第三个恒关 —— 它们是反向控制的开关，不是部署选项。
+		SizePerKind: true, SecondDecodeVideo: false, DeriveNonImage: false,
 		SizeLimit: true, ExifStrip: true, Sha256: true, FilenameClean: true,
 		RenameKeepsURL: true, KeywordSearch: true, RelativeURL: true,
 		DerivativeName: true, NoUpscale: true, WebPToPNG: true,
@@ -69,8 +91,15 @@ type DeriveFunc func(ctx context.Context, data []byte, mime string, srcWidth int
 
 // Options 是服务配置。
 type Options struct {
-	// MaxBytes 是默认体积上限。
+	// MaxBytes 是默认体积上限（<=0 ⇒ DefaultMaxBytes）。
 	MaxBytes int64
+	// MaxBytesByKind 按 kind 覆盖体积上限（R6 的「分档」）。
+	//
+	// key 用 `model.Kind` 的字面值（image / video / audio / document / other）；
+	// 未列出的 kind 回落到 MaxBytes。
+	// ⚠️ v0.4.0 之前只有单一上限 —— 视频比图片大一个数量级，共用一档要么挡死视频、
+	// 要么把图片的闸放到没有意义。
+	MaxBytesByKind map[string]int64
 	// DefaultDerivatives 是派生图默认时机："async"（默认）或 "sync"。
 	DefaultDerivatives string
 	// PublicPrefix 是媒体公开路径前缀。
@@ -156,6 +185,22 @@ func (s *Service) Rules() Rules { return s.rules }
 // Driver 返回底层存储驱动（HTTP 层托管媒体字节时要用）。
 func (s *Service) Driver() storage.Driver { return s.drv }
 
+// limitFor 返回某个 kind 的体积上限（R6 的「分档」）。
+//
+// 优先级：Options.MaxBytesByKind[kind] > Options.MaxBytes > DefaultMaxBytes。
+// ⚠️ 调用点必须**在类型判定之后** —— 这次上传的 kind 就是选档依据。
+func (s *Service) limitFor(kind model.Kind) int64 {
+	if s.rules.SizePerKind {
+		if v, ok := s.opts.MaxBytesByKind[string(kind)]; ok && v > 0 {
+			return v
+		}
+	}
+	if s.opts.MaxBytes > 0 {
+		return s.opts.MaxBytes
+	}
+	return DefaultMaxBytes
+}
+
 // Start 启动异步派生图 worker。
 func (s *Service) Start(ctx context.Context) {
 	for i := 0; i < s.opts.Workers; i++ {
@@ -225,10 +270,6 @@ func (s *Service) RecoverPending(ctx context.Context) (int, error) {
 // Upload 执行一次上传。
 func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset, error) {
 	now := s.opts.Now()
-	maxBytes := in.MaxBytes
-	if maxBytes <= 0 {
-		maxBytes = s.opts.MaxBytes
-	}
 
 	// ① 魔数 → ② 二次解码 → ③ 白名单
 	det, err := s.detectType(in.Data, in.Filename)
@@ -237,6 +278,14 @@ func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset
 	}
 
 	// ④ 体积（写盘之前拒绝）
+	//
+	// ⚠️ 上限**必须在类型判定之后**才算：R6 是按 kind 分档的，这时才知道用哪一档
+	//    （见 spec/rules.md R6 的「判定时机」—— 提前到魔数之前就退化成单一阈值）。
+	//    请求级 in.MaxBytes 仍可一次性覆盖所有档位（契约程序用它压阈值）。
+	maxBytes := s.limitFor(det.Kind)
+	if in.MaxBytes > 0 {
+		maxBytes = in.MaxBytes
+	}
 	if s.rules.SizeLimit && int64(len(in.Data)) > maxBytes {
 		return model.Asset{}, errs.New(errs.CodeTooLarge, map[string]any{
 			"max_bytes":    maxBytes,
@@ -294,8 +343,7 @@ func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset
 	}
 
 	// ⑩ 派生图（可能在后面异步补齐）
-	asset := model.Asset{
-		ID:          strings.TrimSuffix(name, path.Ext(name)),
+	asset := model.Asset{		ID:          strings.TrimSuffix(name, path.Ext(name)),
 		URL:         s.publicURL(relPath),
 		Filename:    filename,
 		Mime:        det.Mime,
@@ -320,11 +368,25 @@ func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset
 		asset.Alt = &alt
 	}
 
+	// ⑨ 派生图（D1–D4）。
+	//
+	// ⚠️ **D4：只对图片**。视频 / 音频直接 ready —— 不进 pending、不排队、
+	//    也不留 derivative_error（「不需要」不是「失败」）。
+	//    ⚠️ 不要靠 generateDerivatives 里「width<=0 ⇒ 跳过」这条副作用兜底：
+	//    那是「量不到尺寸」的语义，以后给视频补尺寸解析时就会静默开始生成派生图。
+	needsDerivatives := det.Kind == model.KindImage
+	if s.rules.DeriveNonImage {
+		// 反向控制的变异：假装「非图片也需要派生图」。
+		needsDerivatives = true
+	}
 	mode := in.Derivatives
 	if mode == "" {
 		mode = s.opts.DefaultDerivatives
 	}
-	if mode == "sync" {
+	switch {
+	case !needsDerivatives:
+		asset.State = model.StateReady
+	case mode == "sync":
 		derivs, derr := s.generateDerivatives(ctx, asset, data, det.Mime, det.Width)
 		asset.Derivatives = derivs
 		if derr != nil {
@@ -335,7 +397,7 @@ func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset
 				Message: "派生图生成失败",
 			}
 		}
-	} else {
+	default:
 		asset.State = model.StatePending
 	}
 
@@ -344,7 +406,7 @@ func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset
 		return model.Asset{}, errs.New(errs.CodeStorageError, map[string]any{"stage": "insert"})
 	}
 
-	if mode != "sync" {
+	if needsDerivatives && mode != "sync" {
 		select {
 		case s.tasks <- asyncTask{asset: asset, data: data, mime: det.Mime, width: det.Width}:
 		default:
@@ -359,6 +421,15 @@ func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset
 //
 // ⚠️ 命名规则**只有这一处**（生成与删除共用）。
 func (s *Service) generateDerivatives(ctx context.Context, asset model.Asset, data []byte, mime string, width int) ([]model.Derivative, error) {
+	// D4：派生图**只对图片**生成。显式判 kind，不靠 width<=0 兜底（见 derivatives.md §1.1）。
+	if asset.Kind != model.KindImage {
+		if !s.rules.DeriveNonImage {
+			return nil, nil
+		}
+		// 反向控制的变异：假装非图片也该有派生图 ⇒ 必然失败（没有解码器）。
+		// 这条 error 会让 `video-no-derivatives` 的 derivative_error_absent 断言变红。
+		return nil, fmt.Errorf("派生图只支持图片：kind=%s", asset.Kind)
+	}
 	if width <= 0 {
 		return nil, nil
 	}
@@ -442,6 +513,13 @@ func (s *Service) runAsyncTask(ctx context.Context, task asyncTask) {
 func (s *Service) List(ctx context.Context, f model.ListFilter) (model.AssetList, error) {
 	if !s.rules.KeywordSearch {
 		f.Query = ""
+	}
+	// R3 的筛选口径：多值之间是「或」。
+	//
+	// 反向控制的变异：关掉 KindMulti ⇒ 只取第一个取值 ⇒
+	// `kind=video,audio` 会少一半结果，`list-kinds-union` 的 total 断言变红。
+	if !s.rules.KindMulti && len(f.Kinds) > 1 {
+		f.Kinds = f.Kinds[:1]
 	}
 	items, total, next, err := s.st.List(ctx, f)
 	if err != nil {

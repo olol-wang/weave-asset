@@ -185,19 +185,17 @@ func (h *handler) listAssets(w http.ResponseWriter, r *http.Request) {
 	}
 
 	q := r.URL.Query()
+	kinds, kindErr := parseKinds(q.Get("kind"))
+	if kindErr != nil {
+		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "kind"}))
+		return
+	}
 	filter := model.ListFilter{
-		Kind:   strings.TrimSpace(q.Get("kind")),
+		Kinds:  kinds,
 		Query:  q.Get("q"),
 		Prefix: q.Get("prefix"),
 		Cursor: q.Get("cursor"),
 		Limit:  defaultLimit,
-	}
-	switch filter.Kind {
-	case "":
-	case string(model.KindImage), string(model.KindDocument), string(model.KindOther):
-	default:
-		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "kind"}))
-		return
 	}
 	if raw := q.Get("limit"); raw != "" {
 		n, convErr := strconv.Atoi(raw)
@@ -238,8 +236,38 @@ func (h *handler) listAssets(w http.ResponseWriter, r *http.Request) {
 // 端点：上传
 // ---------------------------------------------------------------------------
 
-func (h *handler) uploadAsset(w http.ResponseWriter, r *http.Request) {
-	claims, err := h.authenticate(r, scopeWrite)
+// parseKinds 解析 kind 查询参数：**逗号分隔、可多值**（如 `video,audio`）。
+//
+// 空串 ⇒ nil（不限）。
+// ⚠️ 任一分量不认识就报错，**不静默忽略**：静默会把「写错一个字母」变成
+// 「返回全部」，客户端很难发现筛选没生效。
+func parseKinds(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	valid := map[string]bool{
+		string(model.KindImage):    true,
+		string(model.KindVideo):    true,
+		string(model.KindAudio):    true,
+		string(model.KindDocument): true,
+		string(model.KindOther):    true,
+	}
+	out := make([]string, 0, 2)
+	for _, part := range strings.Split(raw, ",") {
+		kind := strings.TrimSpace(part)
+		if kind == "" {
+			continue
+		}
+		if !valid[kind] {
+			return nil, errors.New("httpapi: 未知的 kind " + kind)
+		}
+		out = append(out, kind)
+	}
+	return out, nil
+}
+
+func (h *handler) uploadAsset(w http.ResponseWriter, r *http.Request) {	claims, err := h.authenticate(r, scopeWrite)
 	if err != nil {
 		h.writeError(w, err)
 		return

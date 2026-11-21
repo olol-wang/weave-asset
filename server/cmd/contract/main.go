@@ -89,8 +89,15 @@ type testCase struct {
 	Covers  []string     `json:"covers"`
 	Decider string       `json:"decider"`
 	Why     string       `json:"why"`
-	Uploads []uploadSpec `json:"uploads"`
-	Then    []thenSpec   `json:"then"`
+	// Limits 是**本用例专属**的体积分档配置（R6）：key = kind，value = 字节上限。
+	//
+	// ⚠️ 它与 upload 的 `max_bytes` 不是一回事：
+	//   - `limits` 改的是**服务配置**（Options.MaxBytesByKind），用来证明「按 kind 选档」；
+	//   - `max_bytes` 是**请求级覆盖**（UploadInput.MaxBytes），对所有 kind 生效，
+	//     只用来把某个用例的阈值压低，避免造 20 MB 大文件。
+	Limits  map[string]int64 `json:"limits"`
+	Uploads []uploadSpec     `json:"uploads"`
+	Then    []thenSpec       `json:"then"`
 }
 
 type uploadSpec struct {
@@ -140,10 +147,17 @@ type expectation struct {
 	GPSAbsent          *bool                `json:"gps_absent"`
 	DecodableAfter     *bool                `json:"decodable_after"`
 	PixelBytesIdentic  *bool                `json:"pixel_bytes_identical"`
-	URLUnchanged       *bool                `json:"url_unchanged"`
-	Total              *int                 `json:"total"`
-	Derivatives        []expectedDerivative `json:"derivatives"`
-	DerivativeCount    *int                 `json:"derivative_count"`
+	// StoredBytesIdentical 断言「落盘字节与上传字节逐字节相同」（R7 只对图片剥离 ⇒
+	// 视频/音频必须原样存储）。与 pixel_bytes_identical 的区别：那个比对的是**图像数据段**。
+	StoredBytesIdentical *bool `json:"stored_bytes_identical"`
+	// State 断言资产状态（pending / ready / failed）。D4 要证明视频直接 ready。
+	State string `json:"state"`
+	// DerivativeErrorAbsent 断言没有 derivative_error（「不需要派生图」不是「失败」）。
+	DerivativeErrorAbsent *bool                `json:"derivative_error_absent"`
+	URLUnchanged          *bool                `json:"url_unchanged"`
+	Total                 *int                 `json:"total"`
+	Derivatives           []expectedDerivative `json:"derivatives"`
+	DerivativeCount       *int                 `json:"derivative_count"`
 }
 
 func loadCases(path string) ([]testCase, error) {
@@ -227,6 +241,8 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 	svc := media.New(st, drv, media.Options{
 		PublicPrefix: "/media/",
 		Rules:        rules,
+		// R6 的分档：用例可以通过 `limits` 给某个 kind 单独设上限。
+		MaxBytesByKind: tc.Limits,
 	})
 
 	var last model.Asset
@@ -366,6 +382,23 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 				fail("上传 %d：pixel_bytes_identical 期望 %v，实际 %v（剥离 EXIF 后图像数据变了）", i, *exp.PixelBytesIdentic, same)
 			}
 		}
+		if exp.StoredBytesIdentical != nil {
+			same := string(stored) == string(raw)
+			if same != *exp.StoredBytesIdentical {
+				fail("上传 %d：stored_bytes_identical 期望 %v，实际 %v（落盘 %d 字节 vs 上传 %d 字节）",
+					i, *exp.StoredBytesIdentical, same, len(stored), len(raw))
+			}
+		}
+		if exp.State != "" && string(asset.State) != exp.State {
+			fail("上传 %d：state 期望 %s，实际 %s", i, exp.State, asset.State)
+		}
+		if exp.DerivativeErrorAbsent != nil {
+			absent := asset.DerivativeError == nil
+			if absent != *exp.DerivativeErrorAbsent {
+				fail("上传 %d：derivative_error_absent 期望 %v，实际 %v（%v）",
+					i, *exp.DerivativeErrorAbsent, absent, asset.DerivativeError)
+			}
+		}
 
 		// —— 派生图断言 ——
 		if exp.DerivativeCount != nil {
@@ -423,7 +456,7 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 		case "list":
 			list, lerr := svc.List(ctx, model.ListFilter{
 				Query:  op.Query,
-				Kind:   op.Kind,
+				Kinds:  splitKinds(op.Kind),
 				Prefix: op.Prefix,
 				Limit:  200,
 			})
@@ -495,23 +528,38 @@ var mutations = []mutation{
 		[]string{"rename-keeps-url"},
 		func(r *media.Rules) { r.RenameKeepsURL = false }},
 	{"R3", "R3", "类型不由 mime 推导",
-		[]string{"kind-derived-from-mime"},
+		[]string{"kind-derived-from-mime", "kind-video-from-mime", "kind-audio-from-mime"},
 		func(r *media.Rules) { r.KindFromMime = false }},
+	{"R3-multi", "R3", "kind 多值退化成单值（只取第一个）",
+		[]string{"list-kinds-union"},
+		func(r *media.Rules) { r.KindMulti = false }},
 	{"R4", "R4", "不做类型白名单（也不显式拒绝 SVG）",
-		[]string{"ok-png", "ok-jpeg", "ok-pdf", "evil-svg"},
+		[]string{"ok-png", "ok-jpeg", "ok-pdf", "ok-mp4", "ok-webm", "ok-mp3", "ok-wav", "ok-ogg", "evil-svg"},
 		func(r *media.Rules) { r.Whitelist = false }},
 	{"R5.1", "R5.1", "图片不验魔数",
 		[]string{"fake-png", "empty-png"},
 		func(r *media.Rules) { r.MagicImage = false }},
+	{"R5.1-video", "R5.1", "视频不验魔数（退回按扩展名推断）",
+		[]string{"fake-mp4"},
+		func(r *media.Rules) { r.MagicVideo = false }},
+	{"R5.1-audio", "R5.1", "音频不验魔数（退回按扩展名推断）",
+		[]string{"fake-mp3"},
+		func(r *media.Rules) { r.MagicAudio = false }},
 	{"R5.2", "R5.2", "图片不做二次解码",
 		[]string{"polyglot-png"},
 		func(r *media.Rules) { r.SecondDecode = false }},
 	{"R5.3", "R5.3", "文档不验魔数",
 		[]string{"fake-pdf", "fake-doc"},
 		func(r *media.Rules) { r.MagicDocument = false }},
+	{"R5.4", "R5.4", "给视频/音频也强制解码（没有解码器 ⇒ 必然失败）",
+		[]string{"video-not-decoded"},
+		func(r *media.Rules) { r.SecondDecodeVideo = true }},
 	{"R6", "R6", "不限制体积",
-		[]string{"too-large"},
+		[]string{"too-large", "video-too-large"},
 		func(r *media.Rules) { r.SizeLimit = false }},
+	{"R6-per-kind", "R6", "体积不分档（退回单一阈值）",
+		[]string{"limit-per-kind"},
+		func(r *media.Rules) { r.SizePerKind = false }},
 	{"R7", "R7", "不剥离 EXIF",
 		[]string{"exif-gps-jpeg"},
 		func(r *media.Rules) { r.ExifStrip = false }},
@@ -536,6 +584,26 @@ var mutations = []mutation{
 	{"D3", "D3", "不做 WebP⇒PNG 的转码例外",
 		[]string{"webp-derivatives-are-png"},
 		func(r *media.Rules) { r.WebPToPNG = false }},
+	{"D4", "D4", "假装非图片也需要派生图（视频会留下 derivative_error）",
+		[]string{"video-no-derivatives"},
+		func(r *media.Rules) { r.DeriveNonImage = true }},
+}
+
+// splitKinds 把用例里逗号分隔的 kind 拆成多值（`video,audio` ⇒ ["video","audio"]）。
+//
+// ⚠️ 与 httpapi 的 parseKinds 同口径但**不校验合法性** —— 契约程序要能把
+// 「非法 kind」也发出去（那是在测服务端的校验，不是测自己的校验）。
+func splitKinds(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if kind := strings.TrimSpace(part); kind != "" {
+			out = append(out, kind)
+		}
+	}
+	return out
 }
 
 // runMutations 跑反向控制矩阵。
