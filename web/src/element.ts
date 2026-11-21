@@ -1,16 +1,24 @@
 /**
- * `<weave-asset-picker>` —— 素材选择器面板（**自定义元素**）。
+ * `<weave-asset-picker>` —— 素材选择器 / 素材管理器（**自定义元素**）。
  *
  * ## 形态为什么是自定义元素
  *
  * 验收 A3 要求「在 Vue 里能用，**且脱离 Vue 也能用**」⇒ 只有自定义元素
  * 能同时满足：宿主写一个标签就能用，不需要任何框架运行时。
  *
- * ## 三条硬边界
+ * ## 三条硬边界（一直没变）
  *
  * - **不持凭据**（N3）：令牌由宿主通过 `getToken` 现取，面板不存。
  * - **不猜部署域名**：只认 `baseUrl`，资产 URL 是相对路径（R12）。
  * - **按 `code` 判断业务含义**（errors.md §3.3），不按 HTTP 状态码。
+ *
+ * ## 0.5.0 起它同时是「管理器」（ADR-0006）
+ *
+ * - 默认仍是**纯选择器**；管理动作要靠宿主显式开 `allow-manage`。
+ * - 「删除」还**必须**宿主提供 `canDelete(asset)` —— 面板看不见正文引用，
+ *   没有资格自己决定能不能删（D8）。**没给钩子就根本不渲染删除按钮**。
+ * - ⚠️ 选中语义变了：**单击 = 选中**，**双击 = 直接选用**；另有头部「选择」按钮。
+ *   0.4.x 是「单击即选用」，不这样改就没法在选中后给头部动作条。
  *
  * ## 两种用法
  *
@@ -30,6 +38,7 @@
  * ⇒ 宿主一行就能转过去：`pickAsset: () => picker.pickAsset()`。
  */
 import { LitElement, css, html, nothing } from 'lit'
+import { unsafeSVG } from 'lit/directives/unsafe-svg.js'
 import type { PropertyValues, TemplateResult } from 'lit'
 import { AssetApi, type FetchLike } from './api.ts'
 import {
@@ -39,7 +48,7 @@ import {
   type PickerMessages,
   type PickerMessagesOverrides,
 } from './i18n.ts'
-import type { Asset, AssetKind, PickedAsset, PickerTheme } from './types.ts'
+import type { Asset, AssetKind, Folder, PickedAsset, PickerTheme } from './types.ts'
 
 /** 单选：面板选中一张时派发。 */
 export const PICK_EVENT = 'pick'
@@ -48,11 +57,79 @@ export const PICK_MANY_EVENT = 'pick-many'
 /** 面板遇到契约错误时派发。 */
 export const ERROR_EVENT = 'error'
 
-/** 每页条数（openapi：默认 50，上限 200）。 */
+/** 每页条数（openapi：`limit` 默认 50、上限 200；面板按网格取 24）。 */
 const DEFAULT_LIMIT = 24
 
 /** 搜索输入的防抖（毫秒）。 */
 const SEARCH_DEBOUNCE = 300
+
+/** 一次性提示（已复制 / 不能删除）停留多久。 */
+const NOTICE_MS = 3000
+
+/**
+ * 内联图标（Lucide 风格，`stroke=currentColor`）。
+ *
+ * ⚠️ 为什么不用 emoji / 图标字体 / 外部 sprite：
+ * ① 「零外部 CDN」（N9）⇒ 不能引图标库；
+ * ② emoji 在不同平台字形不同、且不受 `currentColor` 控制 ⇒
+ *    UI/UX 规则里明确「不许拿 emoji 当结构图标」。
+ * 内联 SVG 两者都满足：无网络请求、`currentColor` 自动跟随主题。
+ */
+const ICONS: Record<string, string> = {
+  all: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="m4 16 4.5-4.5 4 4L16 12l4 4" />',
+  video: '<rect x="3" y="5" width="18" height="14" rx="2" /><path d="m10 9 5 3-5 3z" />',
+  audio: '<path d="M9 17V5l10-2v12" /><circle cx="6.5" cy="17.5" r="2.5" /><circle cx="16.5" cy="15.5" r="2.5" />',
+  document:
+    '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M9 13h6M9 17h6" />',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />',
+  folderPlus:
+    '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><path d="M12 11v5M9.5 13.5h5" />',
+  search: '<circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />',
+  upload:
+    '<path d="M12 16V4" /><path d="m7 9 5-5 5 5" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />',
+  trash:
+    '<path d="M4 7h16" /><path d="M9 7V5h6v2" /><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12" />',
+  pencil: '<path d="m4 20 4-1 10-10-3-3L5 16z" /><path d="m14 6 3 3" />',
+  move: '<path d="M12 3v18M3 12h18" /><path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" />',
+  download: '<path d="M12 4v12" /><path d="m7 11 5 5 5-5" /><path d="M4 20h16" />',
+  eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z" /><circle cx="12" cy="12" r="2.5" />',
+  check: '<path d="m5 12 4.5 4.5L19 7" />',
+  close: '<path d="M6 6l12 12M18 6L6 18" />',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 0 1 2-2h9" />',
+  chevronLeft: '<path d="m14 6-6 6 6 6" />',
+  chevronRight: '<path d="m10 6 6 6-6 6" />',
+  chevronsLeft: '<path d="m13 6-6 6 6 6M19 6l-6 6 6 6" />',
+  chevronsRight: '<path d="m11 6 6 6-6 6M5 6l6 6-6 6" />',
+  chevronDown: '<path d="m6 10 6 6 6-6" />',
+  chevronUp: '<path d="m6 14 6-6 6 6" />',
+  cornerUp: '<path d="M9 5 4 10l5 5" /><path d="M4 10h11a5 5 0 0 1 5 5v4" />',
+}
+
+/**
+ * 取一个内联图标（默认 16px，跟字号对齐）。
+ *
+ * ⚠️ 图标体必须是**字符串** + `unsafeSVG`，不能是嵌套的 `html` 模板：
+ *    嵌套模板是按 **HTML 命名空间**解析的 ⇒ 插进 `<svg>` 里的 `<path>` 会变成
+ *    一个不渲染的未知元素（真浏览器验收时图标全是空白方块，单测抓不到）。
+ *    这些都是本文件里的字面量，不含用户输入 ⇒ `unsafeSVG` 没有注入面。
+ */
+function icon(name: keyof typeof ICONS, size = 16): TemplateResult {
+  return html`<svg
+    width=${size}
+    height=${size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.7"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    focusable="false"
+  >
+    ${unsafeSVG(ICONS[name] ?? ICONS.document)}
+  </svg>`
+}
 
 /** 取缩略图地址：优先 320 档派生图，没有就用原图。 */
 function thumbnailOf(asset: Asset): string {
@@ -65,22 +142,17 @@ function altOf(asset: Asset): string {
   return asset.alt || asset.filename
 }
 
-/**
- * 非图片资产的占位图标。
- *
- * ⚠️ 用**纯文本字符**而不是图标库/SVG sprite：面板要求「零外部 CDN」（N9），
- * 为四个字形引一套图标体系不划算。
- */
-function kindGlyph(kind: AssetKind): string {
+/** 非图片资产的占位图标名。 */
+function kindIcon(kind: AssetKind): keyof typeof ICONS {
   switch (kind) {
+    case 'image':
+      return 'image'
     case 'video':
-      return '▶'
+      return 'video'
     case 'audio':
-      return '♪'
-    case 'document':
-      return '▤'
+      return 'audio'
     default:
-      return '◆'
+      return 'document'
   }
 }
 
@@ -96,6 +168,26 @@ function toPicked(asset: Asset): PickedAsset {
   if (typeof asset.height === 'number') picked.height = asset.height
   if (asset.alt) picked.alt = asset.alt
   return picked
+}
+
+/** 拼文件夹路径（`''` = 根；两侧都不留多余斜杠）。 */
+function joinFolder(parent: string, child: string): string {
+  const head = parent.replace(/^\/+|\/+$/g, '')
+  const tail = child.replace(/^\/+|\/+$/g, '')
+  if (!head) return tail
+  if (!tail) return head
+  return `${head}/${tail}`
+}
+
+/** 路径 → 面包屑分段。 */
+function splitFolder(path: string): string[] {
+  return path ? path.split('/').filter(Boolean) : []
+}
+
+/** 卡片角标上的扩展名（没有就不显示）。 */
+function extOf(filename: string): string {
+  const match = /\.([a-z0-9]{1,5})$/i.exec(filename)
+  return match ? match[1].toUpperCase() : ''
 }
 
 /**
@@ -123,18 +215,40 @@ function renderPreviewBody(asset: Asset, src: string): unknown {
   }
 }
 
+/** 对话框状态（一次只开一个）。 */
+type DialogState =
+  | { kind: 'rename'; asset: Asset }
+  | { kind: 'delete'; asset: Asset }
+  | { kind: 'removeFolder'; folder: Folder }
+  | { kind: 'move'; asset: Asset }
+  | { kind: 'createFolder' }
+  | null
+
 export class WeaveAssetPickerElement extends LitElement {
   static override properties = {
     /** API 基址，例如 `/api/v1`。 */
     baseUrl: { type: String, attribute: 'base-url' },
-    /** 只显示某一类资产；空 = 不限。 */
+    /**
+     * 宿主锁定的类型（**可多值**：`'video,audio'`）。
+     *
+     * ⚠️ 非空 ⇒ **锁定**：侧栏只列这些分类（只剩一项就连侧栏一起隐藏）。
+     */
     kind: { type: String },
-    /** 目录前缀过滤（如 `2026/11`）。 */
+    /** 目录前缀过滤（如 `2026/11`，存储目录 —— 与素材文件夹不是一回事）。 */
     prefix: { type: String },
-    /** 每页条数。 */
+    /** 每页条数（R15）。 */
     limit: { type: Number },
     /** 是否显示「上传」入口（宿主给了写权限才开）。 */
     allowUpload: { type: Boolean, attribute: 'allow-upload' },
+    /**
+     * 是否显示**管理**动作：新建/删除文件夹、改名、移动、删除。
+     *
+     * ⚠️ 默认 false —— 内容编辑者看到的仍是纯选择器（ADR-0006）。
+     * ⚠️ 其中「删除资产」还要宿主提供 `canDelete` 才渲染（见下）。
+     */
+    allowManage: { type: Boolean, attribute: 'allow-manage' },
+    /** 侧栏：`auto`（默认，按容器宽度）/ `expanded` / `collapsed`。 */
+    sidebar: { type: String },
     /** 多选模式：点卡片切换选中，点「确定」派 `pick-many`。 */
     multiple: { type: Boolean },
     /** 内置语言：`zh`（默认）/ `en`。 */
@@ -150,6 +264,14 @@ export class WeaveAssetPickerElement extends LitElement {
     messages: { attribute: false },
     /** 取令牌的回调（⚠️ 面板不存令牌，每次现取）。 */
     getToken: { attribute: false },
+    /**
+     * 删除前的**引用检查**（宿主负责，`auth.md` §6 / D8）。
+     *
+     * - 返回 `false` ⇒ 面板不打开删除确认，只给一句提示；
+     * - 抛错 ⇒ 按「不可删除」处理；
+     * - **不提供这个回调 ⇒ 根本不渲染删除按钮**（不是渲染出来点了报错）。
+     */
+    canDelete: { attribute: false },
     /** 传输实现（测试注入假后端用；默认全局 fetch）。 */
     fetchImpl: { attribute: false },
 
@@ -157,11 +279,17 @@ export class WeaveAssetPickerElement extends LitElement {
     // ⚠️ 别在这些字段上手写 `requestUpdate()`：那会在 `updated()` 里再调度一次更新，
     //    lit dev 模式会警告「scheduled an update after an update completed」。
     items: { state: true },
+    folders: { state: true },
     total: { state: true },
-    nextCursor: { state: true },
+    page: { state: true },
+    folder: { state: true },
     loading: { state: true },
     uploading: { state: true },
+    uploadDone: { state: true },
+    uploadTotal: { state: true },
+    uploadFailures: { state: true },
     errorText: { state: true },
+    noticeText: { state: true },
     selectedIds: { state: true },
     activeIndex: { state: true },
     query: { state: true },
@@ -169,11 +297,17 @@ export class WeaveAssetPickerElement extends LitElement {
     modalOpen: { state: true },
     dragging: { state: true },
     filter: { state: true },
+    sidebarCollapsed: { state: true },
+    uploadMenuOpen: { state: true },
+    dialog: { state: true },
+    dialogError: { state: true },
+    movePath: { state: true },
+    moveFolders: { state: true },
   }
 
   declare baseUrl: string
   /**
-   * 类型筛选。
+   * 类型筛选（宿主锁定）。
    *
    * **可多值**：逗号分隔，多值之间是「或」（`'video,audio'` ＝ 媒体）。
    * 类型声明用 `AssetKind | '' | (string & {})`：前两段保住编辑器里的字面量补全，
@@ -184,23 +318,35 @@ export class WeaveAssetPickerElement extends LitElement {
   declare prefix: string
   declare limit: number
   declare allowUpload: boolean
+  declare allowManage: boolean
+  declare sidebar: 'auto' | 'expanded' | 'collapsed' | string
   declare multiple: boolean
   declare locale: PickerLocale | string
   /** 主题：`auto` / `light` / `dark`（默认 auto）。 */
   declare theme: PickerTheme | string
   declare messages?: PickerMessagesOverrides
   declare getToken?: () => string | Promise<string>
+  declare canDelete?: (asset: Asset) => boolean | Promise<boolean>
   declare fetchImpl?: FetchLike
 
   declare private items: Asset[]
+  declare private folders: Folder[]
   declare private total: number
-  declare private nextCursor: string | null
+  /** 当前页（0 基）。 */
+  declare private page: number
+  /** 当前所在的素材文件夹（`''` = 根）。 */
+  declare private folder: string
   declare private loading: boolean
   declare private uploading: boolean
+  declare private uploadDone: number
+  declare private uploadTotal: number
+  /** 上传失败的清单（每行一条，可复制）。 */
+  declare private uploadFailures: string[]
   declare private errorText: string
-  /** 已选资产 id（多选用；单选也会记一个，用来画高亮）。 */
+  declare private noticeText: string
+  /** 已选资产 id（多选用；单选也记一个，用来画高亮与头部动作条）。 */
   declare private selectedIds: string[]
-  /** 键盘导航的「当前格」索引（roving tabindex）。 */
+  /** 键盘导航的「当前格」索引（roving tabindex，含文件夹块）。 */
   declare private activeIndex: number
   /** 当前生效的搜索词（输入框防抖后才写进来）。 */
   declare private query: string
@@ -211,13 +357,22 @@ export class WeaveAssetPickerElement extends LitElement {
   /** 是否正有文件被拖到面板上。 */
   declare private dragging: boolean
   /**
-   * **用户**在切类 tab 里选的那一类（`''` = 全部）。
+   * **用户**在侧栏里选的那一类（`''` = 全部）。
    *
    * ⚠️ 必须与 `kind` 属性分开存：`kind` 是**宿主的意图**（非空 ⇒ 锁定类型），
    *   `filter` 是**用户的行为**。两者共用一个字段会导致「用户一点筛选，就把自己
    *   锁掉」—— tab 会因为 `kind` 非空而整排消失（0.4.1 的真机缺陷）。
    */
   declare private filter: AssetKind | ''
+  /** 侧栏是否收起（`sidebar` 属性可强制）。 */
+  declare private sidebarCollapsed: boolean
+  /** 上传菜单是否展开。 */
+  declare private uploadMenuOpen: boolean
+  declare private dialog: DialogState
+  declare private dialogError: string
+  /** 移动对话框里当前浏览到的文件夹。 */
+  declare private movePath: string
+  declare private moveFolders: Folder[]
 
   /**
    * 首次更新是否已经走完。
@@ -227,8 +382,10 @@ export class WeaveAssetPickerElement extends LitElement {
    */
   private initialUpdateDone = false
 
-  /** 在途的那一轮加载（没有则 null）。 */
+  /** 在途的那一轮资产加载（没有则 null）。 */
   private pending: Promise<void> | null = null
+  /** 在途的那一轮文件夹加载。 */
+  private pendingFolders: Promise<void> | null = null
 
   /**
    * 排队中的「属性变更 → 重新加载」。
@@ -240,6 +397,8 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 搜索防抖的定时器。 */
   private searchTimer: ReturnType<typeof setTimeout> | null = null
+  /** 一次性提示的定时器。 */
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null
 
   /** 模态选择器的 resolver（选中或取消时结算）。 */
   private resolver: ((value: PickedAsset | null) => void) | null = null
@@ -254,15 +413,23 @@ export class WeaveAssetPickerElement extends LitElement {
     this.prefix = ''
     this.limit = DEFAULT_LIMIT
     this.allowUpload = false
+    this.allowManage = false
+    this.sidebar = 'auto'
     this.multiple = false
     this.locale = 'zh'
     this.theme = 'auto'
     this.items = []
+    this.folders = []
     this.total = 0
-    this.nextCursor = null
+    this.page = 0
+    this.folder = ''
     this.loading = false
     this.uploading = false
+    this.uploadDone = 0
+    this.uploadTotal = 0
+    this.uploadFailures = []
     this.errorText = ''
+    this.noticeText = ''
     this.selectedIds = []
     this.activeIndex = 0
     this.query = ''
@@ -270,6 +437,12 @@ export class WeaveAssetPickerElement extends LitElement {
     this.modalOpen = false
     this.dragging = false
     this.filter = ''
+    this.sidebarCollapsed = false
+    this.uploadMenuOpen = false
+    this.dialog = null
+    this.dialogError = ''
+    this.movePath = ''
+    this.moveFolders = []
   }
 
   /**
@@ -293,7 +466,7 @@ export class WeaveAssetPickerElement extends LitElement {
     // ⚠️ 挂在 **shadow root** 上，不是宿主自己 —— 真拖拽的 target 是面板**内部**的格子，
     //    而这些事件能不能冒出 shadow 边界取决于浏览器的 `composed` 语义（不同事件不一样，
     //    不必赌）；挂在 shadow root 上则内部事件**必然**经过，与其 `composed` 无关。
-    //    反过来「直接落在宿主元素上」的情形不存在：宿主的盒子被内部 `.wrap` 铺满。
+    //    反过来「直接落在宿主元素上」的情形不存在：宿主的盒子被内部 `.shell` 铺满。
     const root = this.shadowRoot ?? this
     root.addEventListener('dragover', this.onDragOver)
     root.addEventListener('dragleave', this.onDragLeave)
@@ -309,6 +482,7 @@ export class WeaveAssetPickerElement extends LitElement {
     root.removeEventListener('drop', this.onDrop)
     root.removeEventListener('paste', this.onPaste)
     if (this.searchTimer) clearTimeout(this.searchTimer)
+    if (this.noticeTimer) clearTimeout(this.noticeTimer)
   }
 
   protected override updated(changed: PropertyValues): void {
@@ -320,6 +494,11 @@ export class WeaveAssetPickerElement extends LitElement {
       this.initialUpdateDone = true
       this.queueReload()
       return
+    }
+    if (changed.has('sidebar')) {
+      // 属性是**强制**档：auto 交回 CSS 容器查询决定。
+      if (this.sidebar === 'collapsed') this.sidebarCollapsed = true
+      else if (this.sidebar === 'expanded') this.sidebarCollapsed = false
     }
     if (
       changed.has('baseUrl') ||
@@ -365,15 +544,29 @@ export class WeaveAssetPickerElement extends LitElement {
     this.lastFocused = this.shadowRoot?.activeElement ?? document.activeElement
     this.modalOpen = true
     this.errorText = ''
+    this.noticeText = ''
     this.selectedIds = []
-    // 每次从宿主入口打开都从「全部」开始：上一轮残留的类型筛选会让人以为素材丢了。
+    this.dialog = null
+    this.dialogError = ''
+    // 每次从宿主入口打开都回到「根 + 全部」：上一轮残留的筛选会让人以为素材丢了。
     this.filter = ''
+    this.folder = ''
+    this.query = ''
+    this.uploadMenuOpen = false
+    /*
+     * ⚠️ resolver 必须在**任何 await 之前**挂上。
+     *
+     * 否则存在一个真实的竞态：调用方 `const p = picker.pickAsset()` 之后立刻操作面板，
+     * 而这里还在 `await reload()` —— 那次选中会被 `settlePicker()` 丢掉（resolver 还是 null），
+     * 随后才建好 Promise ⇒ `p` 永远不 resolve（单测里表现为 5s 超时）。
+     */
+    const pending = new Promise<PickedAsset | null>((resolve) => {
+      this.resolver = resolve
+    })
     await this.reload()
     await this.updateComplete
     this.modalRoot?.focus()
-    return new Promise<PickedAsset | null>((resolve) => {
-      this.resolver = resolve
-    })
+    return pending
   }
 
   /** 当前选中的资产（多选模式下是多个；顺序按列表顺序）。 */
@@ -381,14 +574,15 @@ export class WeaveAssetPickerElement extends LitElement {
     return this.items.filter((asset) => this.selectedIds.includes(asset.id))
   }
 
-  /** 重新拉第一页。 */
+  /** 重新拉第一页（资产 ＋ 文件夹）。 */
   async reload(): Promise<void> {
     this.items = []
-    this.nextCursor = null
+    this.folders = []
     this.total = 0
+    this.page = 0
     this.errorText = ''
     this.activeIndex = 0
-    await this.fetchPage()
+    await this.fetchAll()
   }
 
   /**
@@ -398,7 +592,9 @@ export class WeaveAssetPickerElement extends LitElement {
    * **渲染**刷完了，不保证**数据**回来了 ⇒ 只等 `updateComplete` 会拿到空列表。
    */
   get ready(): Promise<void> {
-    const waiting = [this.pending, this.queued].filter((p): p is Promise<void> => p !== null)
+    const waiting = [this.pending, this.pendingFolders, this.queued].filter(
+      (p): p is Promise<void> => p !== null,
+    )
     if (!waiting.length) return Promise.resolve()
     return Promise.all(waiting).then(() => this.ready)
   }
@@ -420,17 +616,79 @@ export class WeaveAssetPickerElement extends LitElement {
   }
 
   /**
-   * 真正发给服务端的类型筛选：**宿主锁定优先**，否则看用户选的 tab。
+   * 真正发给服务端的类型筛选：**宿主锁定优先**，否则看用户在侧栏选的分类。
    *
-   * ⚠️ 所有「按类型」的判断（请求 / `accept` / tab 高亮）都必须走这里，
+   * ⚠️ 所有「按类型」的判断（请求 / `accept` / 侧栏高亮）都必须走这里，
    *   别再直接读 `this.kind` —— 那样又会把两个概念混回去。
    */
   private get activeKind(): string {
     return this.kind || this.filter
   }
 
-  /** 拉一页（首页或「加载更多」）。 */
-  private fetchPage(): Promise<void> {
+  /** 每页条数（防住 `limit="0"` 这种把分页除零的写法）。 */
+  private get pageSize(): number {
+    return Math.max(1, Math.floor(this.limit) || DEFAULT_LIMIT)
+  }
+
+  /** 总页数（空列表也算 1 页，避免「第 1 / 0 页」）。 */
+  private get pages(): number {
+    return Math.max(1, Math.ceil(this.total / this.pageSize))
+  }
+
+  /** 当前页（0 基，夹在合法区间里）。 */
+  private get pageIndex(): number {
+    return Math.min(Math.max(0, this.page), this.pages - 1)
+  }
+
+  /** 侧栏分类（受宿主的 `kind` 锁定约束）。 */
+  private get categories(): Array<{ value: AssetKind | ''; label: string; icon: keyof typeof ICONS }> {
+    const locked = String(this.kind ?? '')
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+    const known: AssetKind[] = ['image', 'video', 'audio', 'document']
+    const allowed = locked.length ? known.filter((kind) => locked.includes(kind)) : known
+    const entries = allowed.map((kind) => ({
+      value: kind as AssetKind | '',
+      label: (this.t.tabs as Record<string, string>)[kind] ?? kind,
+      icon: kind as keyof typeof ICONS,
+    }))
+    if (!entries.length) return []
+    // 只有一类 ⇒ 没有可切换的东西，侧栏整栏隐藏（Q3 的取舍）。
+    if (entries.length === 1) return entries
+    return [{ value: '', label: this.t.tabs.all, icon: 'all' }, ...entries]
+  }
+
+  /** 侧栏当前高亮项（锁定成单一分类时，那一项就是「当前」）。 */
+  private get activeCategory(): string {
+    if (this.filter) return this.filter
+    const categories = this.categories
+    return categories.length === 1 ? String(categories[0].value) : ''
+  }
+
+  /** 当前选中的那一个（多选 / 未选 ⇒ null）。 */
+  private get selectedAsset(): Asset | null {
+    if (this.selectedIds.length !== 1) return null
+    return this.items.find((asset) => asset.id === this.selectedIds[0]) ?? null
+  }
+
+  /** 多选只在**内联模式**生效（模态 `pickAsset()` 永远是单选，见其注释）。 */
+  private get multiActive(): boolean {
+    return this.multiple && !this.modalOpen
+  }
+
+  /**
+   * 要不要渲染侧栏。
+   *
+   * 判据用 `categories` 而不只是 `kind`：宿主锁成单一类型时分类只有一项，
+   * 侧栏没有可切换的东西 ⇒ 隐藏（省出宽度）。
+   */
+  private get showSidebar(): boolean {
+    return this.categories.length > 1
+  }
+
+  /** 拉一页资产（首页 / 翻页）。 */
+  private fetchAssets(): Promise<void> {
     // 已经在拉 ⇒ 同一轮，直接复用（别并发打两次）。
     if (this.pending) return this.pending
     this.loading = true
@@ -439,13 +697,17 @@ export class WeaveAssetPickerElement extends LitElement {
         kind: this.activeKind || undefined,
         q: this.query || undefined,
         prefix: this.prefix || undefined,
-        limit: this.limit,
-        cursor: this.nextCursor ?? undefined,
+        /*
+         * ⚠️ 搜索是**全局**的（Q17）：搜索时**不传** `folder`。
+         *    非搜索态必须传 —— 包括空串（= 只要根），否则「根」会退化成「全部」。
+         */
+        ...(this.query ? {} : { folder: this.folder }),
+        limit: this.pageSize,
+        offset: this.pageIndex * this.pageSize,
       })
-      .then((page) => {
-        this.items = [...this.items, ...page.items]
-        this.total = page.total
-        this.nextCursor = page.next_cursor ?? null
+      .then((pageResult) => {
+        this.items = pageResult.items
+        this.total = pageResult.total
         this.errorText = ''
       })
       .catch((caught: unknown) => {
@@ -457,6 +719,34 @@ export class WeaveAssetPickerElement extends LitElement {
       })
     this.pending = run
     return run
+  }
+
+  /** 拉当前文件夹的直接子级（R16）。搜索态不显示文件夹块。 */
+  private fetchFolders(): Promise<void> {
+    if (this.query) {
+      this.folders = []
+      return Promise.resolve()
+    }
+    if (this.pendingFolders) return this.pendingFolders
+    const run = this.client()
+      .listFolders({ parent: this.folder, kind: this.activeKind || undefined })
+      .then((list) => {
+        this.folders = list.items
+      })
+      .catch(() => {
+        // 文件夹列表失败不该把整个面板打成错误态：资产还能选。
+        this.folders = []
+      })
+      .finally(() => {
+        this.pendingFolders = null
+      })
+    this.pendingFolders = run
+    return run
+  }
+
+  /** 资产与文件夹一起拉（浏览态）；搜索态只拉资产。 */
+  private fetchAll(): Promise<void> {
+    return Promise.all([this.fetchAssets(), this.fetchFolders()]).then(() => undefined)
   }
 
   /** 统一处理失败：定文案 ＋ 派 `error` 事件。 */
@@ -488,26 +778,39 @@ export class WeaveAssetPickerElement extends LitElement {
       const max = `${mb.toFixed(mb >= 1 ? 0 : 1)} MB`
       return formatMessage(messages.tooLargeLimit, { max })
     }
+    // `invalid_request` 的 `detail.reason` 比通用文案具体得多（R13/R14）。
+    const reason = typeof detail?.reason === 'string' ? detail.reason : ''
+    if (reason && messages.reasons[reason]) return messages.reasons[reason]
     return messages.errors[code] ?? fallback
+  }
+
+  /** 一次性提示（3 秒后自动消失；`aria-live=polite` 播报）。 */
+  private notice(text: string): void {
+    this.noticeText = text
+    if (this.noticeTimer) clearTimeout(this.noticeTimer)
+    this.noticeTimer = setTimeout(() => {
+      this.noticeTimer = null
+      this.noticeText = ''
+    }, NOTICE_MS)
   }
 
   // ───────────────────────────── 交互 ─────────────────────────────
 
-  /** 多选只在**内联模式**生效（模态 `pickAsset()` 永远是单选，见其注释）。 */
-  private get multiActive(): boolean {
-    return this.multiple && !this.modalOpen
-  }
-
-  /** 点卡片：多选切换，单选直接选中。 */
+  /** 点卡片：多选切换，单选只改高亮（**不再**直接选用 —— 见 0.5.0 的语义变更）。 */
   private onCellClick(asset: Asset, index: number): void {
-    this.activeIndex = index
-    if (!this.multiActive) {
-      this.pick(asset)
+    this.activeIndex = this.folders.length + index
+    if (this.multiActive) {
+      this.selectedIds = this.selectedIds.includes(asset.id)
+        ? this.selectedIds.filter((id) => id !== asset.id)
+        : [...this.selectedIds, asset.id]
       return
     }
-    this.selectedIds = this.selectedIds.includes(asset.id)
-      ? this.selectedIds.filter((id) => id !== asset.id)
-      : [...this.selectedIds, asset.id]
+    this.selectedIds = [asset.id]
+  }
+
+  /** 双击卡片 = 直接选用（老用户的手感；键盘走头部「选择」按钮）。 */
+  private onCellDblClick(asset: Asset): void {
+    this.pick(asset)
   }
 
   /** 单选：派 `pick`（模态下顺便结算并关掉）。 */
@@ -538,6 +841,8 @@ export class WeaveAssetPickerElement extends LitElement {
   /** 关掉模态层，把焦点还给打开它的元素。 */
   private closeModal(): void {
     this.modalOpen = false
+    this.dialog = null
+    this.uploadMenuOpen = false
     const target = this.lastFocused
     this.lastFocused = null
     if (target instanceof HTMLElement) target.focus()
@@ -551,45 +856,142 @@ export class WeaveAssetPickerElement extends LitElement {
   }
 
   /**
-   * 用户点了切类 tab。
+   * 用户点了侧栏分类。
    *
    * ⚠️ 只写 `filter`，**不动** `kind` 属性：`kind` 是宿主的意图，改了它会把
-   *   「锁定」的判据也一起改掉（tab 整排消失）。手动 `queueReload()`：
+   *   「锁定」的判据也一起改掉（侧栏整排消失）。手动 `queueReload()`：
    *   `filter` 不是对外属性，不会触发 `updated()` 里的那条重新加载。
    */
-  private setFilter(kind: AssetKind | ''): void {
+  private setCategory(kind: AssetKind | ''): void {
     if (this.filter === kind) return
     this.filter = kind
+    this.selectedIds = []
     this.queueReload()
   }
 
-  /** 搜索框输入 ⇒ 防抖后改 `query`（改 `query` 后手动 reload —— 它不是「属性」）。 */
+  /** 进 / 出文件夹（`''` = 根）。 */
+  private enterFolder(path: string): void {
+    const next = path.replace(/^\/+|\/+$/g, '')
+    if (next === this.folder) return
+    this.folder = next
+    this.page = 0
+    this.selectedIds = []
+    this.activeIndex = 0
+    void this.fetchAll()
+  }
+
+
+  /** 翻页（页码 0 基）。 */
+  private goPage(next: number): void {
+    const target = Math.min(Math.max(0, next), this.pages - 1)
+    if (target === this.pageIndex) return
+    this.page = target
+    this.selectedIds = []
+    this.activeIndex = 0
+    void this.fetchAssets()
+  }
+
+  /** 搜索框输入 ⇒ 防抖后改 `query`（改 `query` 后重新拉 —— 它不是「属性」）。 */
   private onSearchInput(event: Event): void {
     const value = (event.target as HTMLInputElement).value
     if (this.searchTimer) clearTimeout(this.searchTimer)
     this.searchTimer = setTimeout(() => {
       this.searchTimer = null
-      if (this.query === value) return
-      this.query = value
-      void this.reload()
+      const next = value.trim()
+      if (this.query === next) return
+      this.query = next
+      this.selectedIds = []
+      this.queueReload()
     }, SEARCH_DEBOUNCE)
   }
 
-  /** 上传一个或多个文件（服务端判定类型/体积 —— 面板不重复实现 R4/R6）。 */
-  private async uploadFiles(files: File[]): Promise<void> {
+  /** 清除搜索（输入框是非受控的 ⇒ 这里手动清空它）。 */
+  private clearSearch(): void {
+    this.query = ''
+    this.selectedIds = []
+    const input = this.shadowRoot?.querySelector('.search') as HTMLInputElement | null
+    if (input) input.value = ''
+    this.queueReload()
+  }
+
+  // ── 上传 ────────────────────────────────────────────────────
+
+  /**
+   * 上传按钮的 `accept`：**跟着当前类型走**。
+   *
+   * 为什么不写死全量列表：编辑器「插入图片」入口里，用户选到视频只会拿到一个
+   * 必然失败的 415 —— 在选文件前就挡住是更便宜的做法。
+   *
+   * ⚠️ `accept` 只是浏览器的**过滤器**，不是准入校验：用户仍可选「所有文件」，
+   *    真正的判定在服务端（R4/R5）。`kind='other'` ⇒ 返回空串（不限制）。
+   */
+  private uploadAccept(): string {
+    const byKind: Record<string, string> = {
+      image: 'image/jpeg,image/png,image/gif,image/webp',
+      video: 'video/mp4,video/webm',
+      audio: 'audio/mpeg,audio/wav,audio/ogg',
+      document: '.pdf,.doc,.docx,.xls,.xlsx',
+    }
+    const active = String(this.activeKind ?? '')
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+    if (!active.length) {
+      // 不限 ⇒ 白名单的全集（别写 `*​/*`：那会让用户以为 SVG 也能传）。
+      return Object.values(byKind).join(',')
+    }
+    return active
+      .map((kind) => byKind[kind] ?? '')
+      .filter(Boolean)
+      .join(',')
+  }
+
+  /**
+   * 上传一批文件。
+   *
+   * @param keepStructure 文件夹上传时为 true：按 `webkitRelativePath` 建目录
+   *   （本地 `photos/2024/a.jpg` ⇒ 库里 `photos/2024/a.jpg` 所在的文件夹）。
+   *
+   * ⚠️ **串行**上传：低配后端（2C2G）＋ 异步派生图，并发只会互相拖慢。
+   * ⚠️ 单个失败**不中断整批**：失败项收集起来给一份可复制的清单。
+   */
+  private async uploadFiles(files: File[], keepStructure = false): Promise<void> {
     if (!files.length) return
     this.uploading = true
     this.errorText = ''
+    this.uploadFailures = []
+    this.uploadTotal = files.length
+    this.uploadDone = 0
     try {
       for (const file of files) {
-        // 串行：低配后端 + 异步派生图，并发上传只会互相拖慢。
-        await this.client().upload(file, { filename: file.name })
+        const relative =
+          keepStructure && typeof (file as File & { webkitRelativePath?: string }).webkitRelativePath === 'string'
+            ? ((file as File & { webkitRelativePath?: string }).webkitRelativePath ?? '')
+            : ''
+        const segments = relative.split('/').filter(Boolean)
+        // 去掉文件名本身，剩下的就是相对目录（可能为空）。
+        const target = segments.length > 1 ? joinFolder(this.folder, segments.slice(0, -1).join('/')) : this.folder
+        try {
+          await this.client().upload(file, { filename: file.name, folder: target })
+        } catch (caught) {
+          const shaped = caught as { code?: unknown; detail?: unknown }
+          const code = typeof shaped?.code === 'string' ? shaped.code : 'storage_error'
+          const detail =
+            typeof shaped?.detail === 'object' && shaped.detail !== null
+              ? (shaped.detail as Record<string, unknown>)
+              : undefined
+          const fallback = caught instanceof Error ? caught.message : this.t.errors.storage_error
+          this.uploadFailures = [
+            ...this.uploadFailures,
+            `${relative || file.name} — ${this.describeFailure(code, fallback, detail)}`,
+          ]
+        }
+        this.uploadDone += 1
       }
       await this.reload()
-    } catch (caught) {
-      this.fail(caught)
     } finally {
       this.uploading = false
+      this.uploadMenuOpen = false
     }
   }
 
@@ -597,7 +999,14 @@ export class WeaveAssetPickerElement extends LitElement {
     const input = event.target as HTMLInputElement
     const files = Array.from(input.files ?? [])
     input.value = '' // 清掉，否则再选同一个文件不触发 change
-    void this.uploadFiles(files)
+    void this.uploadFiles(files, false)
+  }
+
+  private onFolderPicked(event: Event): void {
+    const input = event.target as HTMLInputElement
+    const files = Array.from(input.files ?? [])
+    input.value = ''
+    void this.uploadFiles(files, true)
   }
 
   // ── 拖拽 / 粘贴上传 ────────────────────────────────────────
@@ -653,6 +1062,13 @@ export class WeaveAssetPickerElement extends LitElement {
 
   // ── 键盘导航 ──────────────────────────────────────────────
 
+  /** 网格里所有可聚焦的块（文件夹块 + 资产卡），顺序与视觉一致。 */
+  private get tiles(): HTMLElement[] {
+    const root = this.shadowRoot
+    if (!root) return []
+    return Array.from(root.querySelectorAll<HTMLElement>('.folder__open, .cell'))
+  }
+
   /**
    * 网格当前有几列（方向键上下移动要用）。
    *
@@ -672,16 +1088,16 @@ export class WeaveAssetPickerElement extends LitElement {
     return Math.max(1, count)
   }
 
-  /** 方向键 / Home / End 在网格里移动「当前格」。 */
+  /** 方向键 / Home / End 在网格里移动「当前块」。 */
   private onGridKeydown(event: KeyboardEvent): void {
-    const last = this.items.length - 1
+    const tiles = this.tiles
+    const last = tiles.length - 1
     if (last < 0) return
-    // ⚠️ 起点取**实际焦点所在的格子**，而不是只看 `activeIndex`：
+    // ⚠️ 起点取**实际焦点所在的块**，而不是只看 `activeIndex`：
     //    `@focus` 未必在所有环境都会触发（真浏览器里见过焦点在格子上、
     //    但 activeIndex 还停在旧值的情形）⇒ 那样按一次右键会跳到隔一格。
-    const cells = Array.from(this.shadowRoot?.querySelectorAll('.cell') ?? [])
-    const focused = cells.indexOf(this.shadowRoot?.activeElement as Element)
-    const from = focused >= 0 ? focused : this.activeIndex
+    const focused = tiles.indexOf(this.shadowRoot?.activeElement as HTMLElement)
+    const from = focused >= 0 ? focused : Math.min(this.activeIndex, last)
     let next = from
     switch (event.key) {
       case 'ArrowRight':
@@ -707,16 +1123,16 @@ export class WeaveAssetPickerElement extends LitElement {
     }
     event.preventDefault()
     this.activeIndex = next
-    // 等 roving tabindex 刷完再 focus，否则目标格的 tabindex 还是 -1。
+    // 等 roving tabindex 刷完再 focus，否则目标块的 tabindex 还是 -1。
     void this.updateComplete.then(() => {
-      const refreshed = this.shadowRoot?.querySelectorAll('.cell')
-      ;(refreshed?.[next] as HTMLElement | undefined)?.focus()
+      const refreshed = this.tiles
+      refreshed[next]?.focus()
     })
   }
 
   /** 打开大图预览。 */
   private openPreview(asset: Asset, event: Event): void {
-    // ⚠️ 别让点击冒到卡片上（那会直接选中并关掉面板）。
+    // ⚠️ 别让点击冒到卡片上（那会改选中态）。
     event.stopPropagation()
     this.lastFocused = (event.currentTarget as Element | null) ?? null
     this.previewAsset = asset
@@ -752,37 +1168,251 @@ export class WeaveAssetPickerElement extends LitElement {
     }
   }
 
+  // ───────────────────────────── 管理动作 ─────────────────────────────
+
+  /** 打开改名对话框。 */
+  private openRename(): void {
+    const asset = this.selectedAsset
+    if (!asset) return
+    this.dialogError = ''
+    this.dialog = { kind: 'rename', asset }
+  }
+
+  private async doRename(): Promise<void> {
+    if (this.dialog?.kind !== 'rename') return
+    const asset = this.dialog.asset
+    const value = this.inputValue('.dialog--rename input')
+    if (!value) return
+    try {
+      await this.client().patch(asset.id, { filename: value })
+      this.dialog = null
+      this.notice(this.t.rename)
+      await this.reload()
+    } catch (caught) {
+      this.dialogError = this.failureText(caught)
+    }
+  }
+
+  /**
+   * 删除前的宿主检查（D8）。
+   *
+   * ⚠️ 没有 `canDelete` ⇒ 调用方根本不该渲染这个按钮；这里再兜一次。
+   */
+  private async askDelete(): Promise<void> {
+    const asset = this.selectedAsset
+    if (!asset || !this.canDelete) return
+    let allowed = false
+    try {
+      allowed = (await this.canDelete(asset)) !== false
+    } catch {
+      allowed = false
+    }
+    if (!allowed) {
+      this.notice(this.t.removeBlocked)
+      return
+    }
+    this.dialogError = ''
+    this.dialog = { kind: 'delete', asset }
+  }
+
+  private async doDelete(): Promise<void> {
+    if (this.dialog?.kind !== 'delete') return
+    const asset = this.dialog.asset
+    try {
+      await this.client().remove(asset.id)
+      this.dialog = null
+      this.selectedIds = []
+      await this.reload()
+    } catch (caught) {
+      this.dialogError = this.failureText(caught)
+    }
+  }
+
+  /** 打开「新建文件夹」对话框。 */
+  private openCreateFolder(): void {
+    this.dialogError = ''
+    this.dialog = { kind: 'createFolder' }
+  }
+
+  private async doCreateFolder(): Promise<void> {
+    const value = this.inputValue('.dialog--create input')
+    if (!value) return
+    try {
+      await this.client().createFolder(joinFolder(this.folder, value))
+      this.dialog = null
+      await this.reload()
+    } catch (caught) {
+      this.dialogError = this.failureText(caught)
+    }
+  }
+
+  /** 打开「删除文件夹」确认（只能删空的，R14）。 */
+  private openRemoveFolder(folder: Folder): void {
+    this.dialogError = ''
+    this.dialog = { kind: 'removeFolder', folder }
+  }
+
+  private async doRemoveFolder(): Promise<void> {
+    if (this.dialog?.kind !== 'removeFolder') return
+    try {
+      await this.client().deleteFolder(this.dialog.folder.path)
+      this.dialog = null
+      await this.reload()
+    } catch (caught) {
+      // 非空 ⇒ folder_not_empty：留在对话框里说清楚，别把它当致命错误关掉。
+      this.dialogError = this.failureText(caught)
+    }
+  }
+
+  /** 打开「移动到…」对话框。 */
+  private async openMove(): Promise<void> {
+    const asset = this.selectedAsset
+    if (!asset) return
+    this.dialogError = ''
+    this.movePath = asset.folder ?? ''
+    this.moveFolders = []
+    this.dialog = { kind: 'move', asset }
+    await this.loadMoveFolders()
+  }
+
+  private async loadMoveFolders(): Promise<void> {
+    try {
+      const list = await this.client().listFolders({ parent: this.movePath })
+      this.moveFolders = list.items
+    } catch {
+      this.moveFolders = []
+    }
+  }
+
+  /** 移动对话框里进 / 出目录。 */
+  private async enterMoveFolder(path: string): Promise<void> {
+    this.movePath = path
+    this.moveFolders = []
+    await this.loadMoveFolders()
+  }
+
+  private async doMove(): Promise<void> {
+    if (this.dialog?.kind !== 'move') return
+    const asset = this.dialog.asset
+    try {
+      await this.client().patch(asset.id, { folder: this.movePath })
+      this.dialog = null
+      this.selectedIds = []
+      this.notice(this.t.move)
+      await this.reload()
+    } catch (caught) {
+      this.dialogError = this.failureText(caught)
+    }
+  }
+
+  /** 移动对话框里的「新建文件夹」（在当前浏览位置下建）。 */
+  private async createInMove(): Promise<void> {
+    const input = this.shadowRoot?.querySelector('.move__create input') as HTMLInputElement | null
+    const value = input?.value.trim() ?? ''
+    if (!value) return
+    try {
+      await this.client().createFolder(joinFolder(this.movePath, value))
+      if (input) input.value = ''
+      await this.loadMoveFolders()
+    } catch (caught) {
+      this.dialogError = this.failureText(caught)
+    }
+  }
+
+  /**
+   * 下载。
+   *
+   * ⚠️ 诚实登记：跨源部署时 `download` 属性**无效**，浏览器只会新开标签页
+   * （这是规范行为，不是 bug）。媒体读取本身是公开的（D6）。
+   */
+  private download(asset: Asset): void {
+    const anchor = document.createElement('a')
+    anchor.href = this.mediaUrl(asset.url)
+    anchor.download = asset.filename || ''
+    anchor.target = '_blank'
+    anchor.rel = 'noreferrer'
+    document.body.append(anchor)
+    anchor.click()
+    anchor.remove()
+  }
+
+  /** 把上传失败清单复制到剪贴板（不可用时退化成全选文本）。 */
+  private async copyReport(): Promise<void> {
+    const text = this.uploadFailures.join('\n')
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      this.notice(this.t.copied)
+    } catch {
+      const pre = this.shadowRoot?.querySelector('.report pre')
+      if (pre) {
+        const range = document.createRange()
+        range.selectNodeContents(pre)
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(range)
+      }
+      this.notice(this.t.copyReport)
+    }
+  }
+
+  /** 对话框 / 提示里用的一句错误文案（不派事件，不污染列表区的 `errorText`）。 */
+  private failureText(caught: unknown): string {
+    const shaped = caught as { code?: unknown; detail?: unknown }
+    const code = typeof shaped?.code === 'string' ? shaped.code : 'storage_error'
+    const detail =
+      typeof shaped?.detail === 'object' && shaped.detail !== null
+        ? (shaped.detail as Record<string, unknown>)
+        : undefined
+    const fallback = caught instanceof Error ? caught.message : this.t.errors.storage_error
+    return this.describeFailure(code, fallback, detail)
+  }
+
+  private inputValue(selector: string): string {
+    const input = this.shadowRoot?.querySelector(selector) as HTMLInputElement | null
+    return input?.value.trim() ?? ''
+  }
+
   // ───────────────────────────── 渲染 ─────────────────────────────
 
   static override styles = css`
     :host {
-      /* ⚠️ 宿主定制样式的唯一入口 —— shadow DOM 的样式进不来，
-         所以把这些变量暴露在 :host 上（CSS 变量能穿透 shadow 边界）。 */
       /*
-       * 主题（v0.4.0）：一份色值 ＋ color-scheme。
+       * 主题（v0.5.0）：一份色值 ＋ color-scheme。
        *
-       * light-dark() 按 color-scheme 解析 ⇒ 暗/亮两套值各写一次就够；
-       * 三种 theme 取值只改 color-scheme：
-       *   - auto（默认）⇒ light dark，跟随系统；
-       *   - light / dark ⇒ 强制，压过系统偏好。
+       * ⚠️ 取值**照抄编辑器那套已审计的 --tpe-* 令牌**（light/dark 成对）：
+       *    宿主要求「面板看起来像我们自己的组件」，而这些值是被对比度门禁钉过的
+       *    （正文 4.5:1、非文字 3:1），随手挑色号迟早不达标。
        *
        * ⚠️ 别退回「@media (prefers-color-scheme: dark) + 再抄一份暗色值」：
-       *    那样 theme="light" 压不过系统暗色（媒体查询的优先级高于普通选择器），
-       *    而重复一份暗色值迟早与另一份漂移 —— 这正是本组件在此之前与宿主主题
-       *    「一个亮一个暗」的根因。
+       *    那样 theme="light" 压不过系统暗色（媒体查询的优先级高于普通选择器）。
        */
       color-scheme: light dark;
-      --wa-bg: light-dark(#fff, #16181d);
-      --wa-fg: light-dark(#1f2328, #e6e8eb);
-      --wa-muted: light-dark(#6b7280, #9aa3af);
-      --wa-border: light-dark(#e5e7eb, #2b2f36);
-      --wa-accent: light-dark(#2563eb, #60a5fa);
-      --wa-accent-weak: light-dark(#eff6ff, #1e293b);
+      --wa-bg: light-dark(#ffffff, #111827);
+      --wa-surface: light-dark(#f9fafb, #1f2937);
+      --wa-surface-2: light-dark(#f3f4f6, #374151);
+      --wa-hover: light-dark(#f3f4f6, #374151);
+      --wa-border: light-dark(#d1d5db, #374151);
+      --wa-separator: light-dark(#e5e7eb, #374151);
+      --wa-fg: light-dark(#374151, #e5e7eb);
+      --wa-muted: light-dark(#616a78, #a8b0ba);
+      --wa-accent: light-dark(#1d4ed8, #93c5fd);
+      --wa-accent-solid: #2563eb;
+      --wa-accent-weak: light-dark(#dbeafe, #1e3a8a);
+      --wa-on-accent: #ffffff;
       --wa-danger: light-dark(#b91c1c, #f87171);
+      --wa-danger-weak: light-dark(#fee2e2, #450a0a);
+      --wa-selected-bg: #006ce7;
+      --wa-radius: 6px;
+      --wa-shadow: light-dark(0 4px 12px rgb(0 0 0 / 12%), 0 4px 12px rgb(0 0 0 / 45%));
+      --wa-shadow-lg: light-dark(0 12px 32px rgb(0 0 0 / 18%), 0 12px 32px rgb(0 0 0 / 55%));
+      --wa-ease: cubic-bezier(0.2, 0, 0.2, 1);
+      --wa-dur: 140ms;
+
       position: relative;
       display: block;
       color: var(--wa-fg);
-      font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
+      font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
     }
 
     /* 显式主题：只改 color-scheme，色值仍是上面那一份。 */
@@ -797,77 +1427,421 @@ export class WeaveAssetPickerElement extends LitElement {
       display: none;
     }
 
-    .toolbar {
+    /* ── 骨架 ─────────────────────────────────────────────── */
+    .shell {
       display: flex;
-      flex-wrap: wrap;
+      flex-direction: column;
+      min-height: 0;
+      /* 容器查询的定位锚点：窄了就自动收起侧栏（不靠 JS 量宽度）。 */
+      container-type: inline-size;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 176px minmax(0, 1fr);
+      min-height: 360px;
+      max-height: 72vh;
+      border: 1px solid var(--wa-border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--wa-bg);
+    }
+    .layout[data-collapsed='true'] {
+      grid-template-columns: 52px minmax(0, 1fr);
+    }
+    /*
+     * 收起后必须把文字一起藏掉 —— 52px 的列里塞「展开侧栏」会竖着折成一列字
+     * （真浏览器验收时看到的就是这个）。
+     */
+    .layout[data-collapsed='true'] .sidebar__label,
+    .layout[data-collapsed='true'] .sidebar__toggle-label {
+      display: none;
+    }
+    /*
+     * ⚠️ 侧栏隐藏时必须把第一列一起收掉。
+     *    只让 renderSidebar() 返回 nothing 是不够的：grid 仍占着 176px 的第一列，
+     *    主区会被挤进那条窄列（真浏览器验收时整块内容只剩 176px 宽，页码竖着折行）。
+     */
+    .layout[data-sidebar='false'] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    @container (max-width: 720px) {
+      .layout {
+        grid-template-columns: 52px minmax(0, 1fr);
+      }
+      .layout[data-sidebar='false'] {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .sidebar__label,
+      .sidebar__toggle-label {
+        display: none;
+      }
+    }
+    .main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    /* ── 侧栏 ─────────────────────────────────────────────── */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 8px;
+      overflow: auto;
+      background: var(--wa-surface);
+      border-right: 1px solid var(--wa-separator);
+    }
+    .sidebar__nav {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      /* 32px 高 ≥ WCAG 2.2 的 24×24 最小指针目标。 */
+      min-height: 32px;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: var(--wa-radius);
+      background: transparent;
+      color: var(--wa-fg);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+    .nav-item:hover {
+      background: var(--wa-hover);
+    }
+    .nav-item[aria-current='page'] {
+      background: var(--wa-accent-weak);
+      color: var(--wa-accent);
+      font-weight: 600;
+    }
+    .nav-item:focus-visible {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: 2px;
+    }
+    .nav-item svg {
+      flex: none;
+    }
+    .sidebar__label {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .sidebar__spacer {
+      flex: 1 1 auto;
+    }
+    .sidebar__toggle {
+      display: flex;
       align-items: center;
       gap: 6px;
-      margin-bottom: 10px;
+      min-height: 30px;
+      padding: 4px 8px;
+      border: 1px solid transparent;
+      border-radius: var(--wa-radius);
+      background: transparent;
+      color: var(--wa-muted);
+      font: inherit;
+      cursor: pointer;
     }
-    .tab,
+    .sidebar__toggle:hover {
+      background: var(--wa-hover);
+      color: var(--wa-fg);
+    }
+
+    /* ── 按钮 ─────────────────────────────────────────────── */
     .btn {
-      padding: 4px 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 30px;
+      padding: 0 10px;
       border: 1px solid var(--wa-border);
-      border-radius: 999px;
+      border-radius: var(--wa-radius);
       background: var(--wa-bg);
       color: var(--wa-fg);
       font: inherit;
       cursor: pointer;
+      transition: background var(--wa-dur) var(--wa-ease), border-color var(--wa-dur) var(--wa-ease);
     }
-    .tab[aria-pressed='true'] {
-      border-color: var(--wa-accent);
-      background: var(--wa-accent-weak);
-      color: var(--wa-accent);
+    .btn:hover:not([disabled]) {
+      background: var(--wa-hover);
+    }
+    .btn:focus-visible {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: 2px;
+    }
+    .btn[disabled] {
+      opacity: 0.5;
+      cursor: default;
+    }
+    .btn--icon {
+      width: 30px;
+      padding: 0;
+    }
+    .btn--primary {
+      border-color: var(--wa-accent-solid);
+      background: var(--wa-accent-solid);
+      color: var(--wa-on-accent);
+    }
+    .btn--primary:hover:not([disabled]) {
+      border-color: var(--wa-accent-solid);
+      background: var(--wa-accent-solid);
+      filter: brightness(1.06);
+    }
+    .btn--danger {
+      border-color: var(--wa-danger);
+      color: var(--wa-danger);
+    }
+    .btn--danger:hover:not([disabled]) {
+      background: var(--wa-danger-weak);
+    }
+
+    /* ── 顶部：搜索 / 计数 / 上传 / 新建 ───────────────────── */
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--wa-separator);
+      background: var(--wa-surface);
     }
     .search {
-      flex: 1 1 160px;
+      flex: 1 1 180px;
       min-width: 120px;
-      padding: 5px 10px;
+      min-height: 30px;
+      padding: 0 10px;
       border: 1px solid var(--wa-border);
-      border-radius: 6px;
+      border-radius: var(--wa-radius);
       background: var(--wa-bg);
       color: var(--wa-fg);
       font: inherit;
     }
+    .search:focus-visible {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: 1px;
+    }
     .count {
-      margin-left: auto;
       color: var(--wa-muted);
       font-size: 12px;
+      white-space: nowrap;
     }
+
+    /* 上传：菜单按钮 + 两个隐藏 file input */
     .upload {
       position: relative;
-      overflow: hidden;
     }
-    .upload input {
+    .menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      right: 0;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      min-width: 148px;
+      padding: 4px;
+      border: 1px solid var(--wa-border);
+      border-radius: 8px;
+      background: var(--wa-bg);
+      box-shadow: var(--wa-shadow);
+    }
+    .menu__item {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 8px;
+      border-radius: var(--wa-radius);
+      color: var(--wa-fg);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+    .menu__item:hover {
+      background: var(--wa-hover);
+    }
+    .menu__item input {
       position: absolute;
       inset: 0;
       opacity: 0;
       cursor: pointer;
     }
 
+    /* ── 面包屑 / 头部动作条 ──────────────────────────────── */
+    .crumbs {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-height: 40px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--wa-separator);
+    }
+    .crumbs__path {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .crumb {
+      padding: 3px 6px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--wa-muted);
+      font: inherit;
+      cursor: pointer;
+    }
+    .crumb:hover {
+      background: var(--wa-hover);
+      color: var(--wa-fg);
+    }
+    .crumb[aria-current='page'] {
+      color: var(--wa-fg);
+      font-weight: 600;
+    }
+    .crumb:focus-visible {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: 1px;
+    }
+    .crumbs__sep {
+      color: var(--wa-muted);
+      font-size: 11px;
+    }
+    .crumbs__note {
+      color: var(--wa-fg);
+      font-weight: 600;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      max-width: 46%;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-left: auto;
+    }
+
+    /* ── 内容区 ───────────────────────────────────────────── */
+    .content {
+      flex: 1 1 auto;
+      min-height: 220px;
+      overflow: auto;
+    }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
-      gap: 8px;
+      grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+      gap: 10px;
       margin: 0;
-      padding: 0;
+      padding: 12px;
       list-style: none;
+      align-content: start;
     }
+    .tile {
+      min-width: 0;
+    }
+
+    /* 文件夹块：**打开**与**删除**是两个兄弟按钮（button 不能嵌套 button）。 */
+    .folder {
+      position: relative;
+      height: 100%;
+      border: 1px solid var(--wa-border);
+      border-radius: 8px;
+      background: var(--wa-bg);
+      overflow: hidden;
+    }
+    .folder:hover {
+      border-color: var(--wa-accent);
+      background: var(--wa-hover);
+    }
+    .folder__open {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      padding: 16px 8px 12px;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+    .folder__open:focus-visible {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: -2px;
+    }
+    .folder__open svg {
+      color: var(--wa-accent);
+    }
+    .folder__name {
+      max-width: 100%;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      font-size: 12px;
+    }
+    .folder__count {
+      color: var(--wa-muted);
+      font-size: 11px;
+    }
+    .folder__del {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      display: grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--wa-muted);
+      cursor: pointer;
+      /* ⚠️ 不能用 display:none —— 那会把按钮移出 Tab 序列（键盘用户点不到）。 */
+      opacity: 0.65;
+    }
+    .folder__del:hover,
+    .folder__del:focus-visible {
+      opacity: 1;
+      color: var(--wa-danger);
+      background: var(--wa-danger-weak);
+      border-color: var(--wa-danger);
+    }
+
+    /* 资产卡 */
     .cell {
+      position: relative;
       display: block;
       width: 100%;
+      height: 100%;
       padding: 0;
       border: 1px solid var(--wa-border);
-      border-radius: 6px;
+      border-radius: 8px;
       background: var(--wa-bg);
       color: inherit;
       text-align: left;
       overflow: hidden;
       cursor: pointer;
+      transition: border-color var(--wa-dur) var(--wa-ease), box-shadow var(--wa-dur) var(--wa-ease);
     }
-    .cell[aria-current='true'],
-    .cell[aria-selected='true'] {
+    .cell:hover {
       border-color: var(--wa-accent);
+    }
+    .cell[aria-selected='true'] {
+      border-color: var(--wa-selected-bg);
+      /* 边框之外再给一圈柔光：不靠颜色**单独**表达选中（另有对勾）。 */
       box-shadow: 0 0 0 2px var(--wa-accent-weak);
     }
     .cell:focus-visible {
@@ -883,7 +1857,7 @@ export class WeaveAssetPickerElement extends LitElement {
       width: 100%;
       aspect-ratio: 1;
       object-fit: cover;
-      background: var(--wa-accent-weak);
+      background: var(--wa-surface-2);
     }
     .placeholder {
       display: grid;
@@ -892,75 +1866,156 @@ export class WeaveAssetPickerElement extends LitElement {
       gap: 6px;
       width: 100%;
       aspect-ratio: 1;
-      background: var(--wa-accent-weak);
+      background: var(--wa-surface-2);
       color: var(--wa-muted);
       font-size: 12px;
     }
-    .placeholder .glyph {
-      font-size: 26px;
-      line-height: 1;
+    .placeholder svg {
       color: var(--wa-accent);
     }
-    .placeholder .kind-label {
-      font-size: 12px;
+    .badge {
+      position: absolute;
+      top: 4px;
+      left: 4px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgb(0 0 0 / 58%);
+      color: #fff;
+      font-size: 10px;
+      letter-spacing: 0.02em;
+    }
+    .check {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      display: grid;
+      place-items: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--wa-selected-bg);
+      color: #fff;
     }
     .zoom {
       position: absolute;
       right: 4px;
       bottom: 4px;
-      width: 22px;
-      height: 22px;
-      padding: 0;
+      display: grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
       border: 1px solid var(--wa-border);
       border-radius: 4px;
       background: var(--wa-bg);
       color: var(--wa-fg);
-      font-size: 12px;
-      line-height: 1;
       cursor: zoom-in;
+    }
+    .zoom:hover {
+      border-color: var(--wa-accent);
+      color: var(--wa-accent);
     }
     .name {
       display: block;
-      padding: 4px 6px;
+      padding: 5px 6px;
       color: var(--wa-muted);
       font-size: 12px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+
+    /* ── 空态 / 错误 / 提示 / 上传清单 ────────────────────── */
     .empty,
-    .error,
     .status {
-      margin: 12px 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      margin: 36px 16px;
       color: var(--wa-muted);
+      text-align: center;
+    }
+    .empty svg {
+      color: var(--wa-border);
+    }
+    .error,
+    .notice {
+      margin: 10px 12px;
+      padding: 8px 10px;
+      border-radius: var(--wa-radius);
+      font-size: 12px;
     }
     .error {
+      border: 1px solid var(--wa-danger);
+      background: var(--wa-danger-weak);
       color: var(--wa-danger);
     }
-    .more {
-      margin-top: 10px;
-      padding: 6px 12px;
+    .notice {
+      border: 1px solid var(--wa-accent);
+      background: var(--wa-accent-weak);
+      color: var(--wa-accent);
+    }
+    .report {
+      margin: 10px 12px;
+      padding: 8px 10px;
       border: 1px solid var(--wa-border);
-      border-radius: 6px;
-      background: var(--wa-bg);
-      color: var(--wa-fg);
-      font: inherit;
-      cursor: pointer;
+      border-radius: var(--wa-radius);
+      background: var(--wa-surface);
+      font-size: 12px;
     }
-    .more[disabled] {
-      opacity: 0.5;
-      cursor: default;
-    }
-
-    /* 多选操作条 */
-    .selection-bar {
+    .report__head {
       display: flex;
       align-items: center;
       gap: 8px;
-      margin-top: 10px;
+      color: var(--wa-danger);
+    }
+    .report__head .btn {
+      margin-left: auto;
+    }
+    .report pre {
+      max-height: 96px;
+      margin: 8px 0 0;
+      overflow: auto;
+      color: var(--wa-fg);
+      font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    /* ── 页脚分页 ─────────────────────────────────────────── */
+    .pager {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       padding: 8px 10px;
-      border: 1px solid var(--wa-accent);
-      border-radius: 6px;
+      border-top: 1px solid var(--wa-separator);
+      background: var(--wa-surface);
+      color: var(--wa-muted);
+      font-size: 12px;
+    }
+    .pager__info {
+      margin-right: auto;
+    }
+    .pager__jump {
+      width: 56px;
+      min-height: 26px;
+      padding: 0 6px;
+      border: 1px solid var(--wa-border);
+      border-radius: 4px;
+      background: var(--wa-bg);
+      color: var(--wa-fg);
+      font: inherit;
+    }
+
+    /* ── 多选操作条 ───────────────────────────────────────── */
+    .selection-bar {
+      position: sticky;
+      bottom: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-top: 1px solid var(--wa-accent);
       background: var(--wa-accent-weak);
     }
     .selection-bar .count {
@@ -971,11 +2026,11 @@ export class WeaveAssetPickerElement extends LitElement {
       margin-left: auto;
     }
 
-    /* 拖拽悬停层 */
+    /* ── 拖拽悬停层 ───────────────────────────────────────── */
     .dropzone {
       position: absolute;
       inset: 0;
-      z-index: 2;
+      z-index: 30;
       display: grid;
       place-items: center;
       border: 2px dashed var(--wa-accent);
@@ -986,46 +2041,68 @@ export class WeaveAssetPickerElement extends LitElement {
       pointer-events: none;
     }
 
-    /* 遮罩层（预览 / 模态选择共用） */
+    /* ── 遮罩层（预览 / 模态 / 对话框共用） ───────────────── */
     .overlay {
       position: fixed;
       inset: 0;
+      /* z-index 分层：遮罩 2147483000，对话框内容再高一层（同一层里靠 DOM 顺序）。 */
       z-index: 2147483000;
       display: grid;
       place-items: center;
-      padding: 24px;
+      padding: 16px;
       background: rgb(0 0 0 / 55%);
     }
     .modal {
       display: flex;
       flex-direction: column;
-      width: min(880px, 100%);
-      max-height: min(80vh, 720px);
-      padding: 16px;
+      /* Q4：截图那套是一个「够大」的模态 —— 侧栏 + 页码都要地方。 */
+      width: min(1200px, 92vw);
+      height: min(86vh, 860px);
+      max-height: 86vh;
+      padding: 12px;
       border-radius: 10px;
       background: var(--wa-bg);
-      box-shadow: 0 18px 60px rgb(0 0 0 / 35%);
-      overflow: auto;
+      box-shadow: var(--wa-shadow-lg);
+      overflow: hidden;
+    }
+    .modal .shell {
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    .modal .layout {
+      height: 100%;
+      max-height: none;
+    }
+    .modal .content {
+      min-height: 0;
     }
     .modal__head {
       display: flex;
       align-items: center;
       gap: 8px;
-      margin-bottom: 10px;
+      margin-bottom: 8px;
     }
     .modal__title {
       font-weight: 600;
     }
     .modal__close {
       margin-left: auto;
-      padding: 2px 8px;
+      display: grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      padding: 0;
       border: 1px solid var(--wa-border);
-      border-radius: 6px;
+      border-radius: var(--wa-radius);
       background: var(--wa-bg);
       color: var(--wa-fg);
-      font: inherit;
       cursor: pointer;
     }
+    .modal__close:hover {
+      background: var(--wa-hover);
+    }
+
+    /* ── 预览 ─────────────────────────────────────────────── */
     .preview img {
       display: block;
       max-width: 100%;
@@ -1033,7 +2110,6 @@ export class WeaveAssetPickerElement extends LitElement {
       margin: 0 auto;
       object-fit: contain;
     }
-    /* 视频 / 音频预览（D4：视频没有首帧派生图，所以这里直接放播放器）。 */
     .preview video {
       display: block;
       max-width: 100%;
@@ -1069,79 +2145,168 @@ export class WeaveAssetPickerElement extends LitElement {
       gap: 8px;
       margin-top: 12px;
     }
-    .btn--primary {
-      border-color: var(--wa-accent);
-      background: var(--wa-accent);
-      color: #fff;
+
+    /* ── 对话框（改名 / 删除 / 移动 / 新建文件夹） ────────── */
+    .dialog {
+      display: flex;
+      flex-direction: column;
+      width: min(460px, 92vw);
+      max-height: 80vh;
+      padding: 16px;
+      border-radius: 10px;
+      background: var(--wa-bg);
+      box-shadow: var(--wa-shadow-lg);
+      overflow: auto;
+    }
+    .dialog__title {
+      margin: 0 0 10px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .dialog__body {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }
+    .dialog__field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--wa-muted);
+    }
+    .dialog__field input {
+      min-height: 32px;
+      padding: 0 8px;
+      border: 1px solid var(--wa-border);
+      border-radius: var(--wa-radius);
+      background: var(--wa-bg);
+      color: var(--wa-fg);
+      font: inherit;
+    }
+    .dialog__field input:focus-visible {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: 1px;
+    }
+    .dialog__error {
+      margin: 0;
+      padding: 6px 8px;
+      border: 1px solid var(--wa-danger);
+      border-radius: var(--wa-radius);
+      background: var(--wa-danger-weak);
+      color: var(--wa-danger);
+      font-size: 12px;
+    }
+    .dialog__foot {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .move {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }
+    .move__bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .move__list {
+      max-height: 260px;
+      margin: 0;
+      padding: 4px;
+      border: 1px solid var(--wa-border);
+      border-radius: var(--wa-radius);
+      list-style: none;
+      overflow: auto;
+    }
+    .move__item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      min-height: 32px;
+      padding: 4px 8px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--wa-fg);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+    .move__item:hover {
+      background: var(--wa-hover);
+    }
+    .move__item svg {
+      color: var(--wa-accent);
+    }
+    .move__create {
+      display: flex;
+      gap: 6px;
+    }
+    .move__create input {
+      flex: 1 1 auto;
+      min-height: 30px;
+      padding: 0 8px;
+      border: 1px solid var(--wa-border);
+      border-radius: var(--wa-radius);
+      background: var(--wa-bg);
+      color: var(--wa-fg);
+      font: inherit;
+    }
+
+    /* 尊重系统的「减少动态效果」。 */
+    @media (prefers-reduced-motion: reduce) {
+      .btn,
+      .cell {
+        transition: none;
+      }
     }
   `
 
-  /**
-   * 上传入口的 `accept`：**跟着当前 kind 走**。
-   *
-   * 为什么不写死全量列表：编辑器「插入图片」入口里，用户选到视频只会拿到一个
-   * 必然失败的 415 —— 在选文件前就挡住是更便宜的做法。
-   *
-   * ⚠️ `accept` 只是浏览器的**过滤器**，不是准入校验：用户仍可选「所有文件」，
-   *    真正的判定在服务端（R4/R5）。`kind='other'` ⇒ 返回空串（不限制）。
-   */
-  private uploadAccept(): string {
-    const byKind: Record<string, string> = {
-      image: 'image/jpeg,image/png,image/gif,image/webp',
-      video: 'video/mp4,video/webm',
-      audio: 'audio/mpeg,audio/wav,audio/ogg',
-      document: '.pdf,.doc,.docx,.xls,.xlsx',
-    }
-    const active = String(this.activeKind ?? '')
-      .split(',')
-      .map((part) => part.trim())
-      .filter(Boolean)
-    if (!active.length) {
-      // 不限 ⇒ 白名单的全集（别写 `*​/*`：那会让用户以为 SVG 也能传）。
-      return Object.values(byKind).join(',')
-    }
-    return active
-      .map((kind) => byKind[kind] ?? '')
-      .filter(Boolean)
-      .join(',')
+  private renderSidebar(): TemplateResult | typeof nothing {
+    if (!this.showSidebar) return nothing
+    const t = this.t
+    const collapsed = this.sidebarCollapsed
+    return html`<aside class="sidebar" aria-label=${t.sidebarLabel}>
+      <nav class="sidebar__nav">
+        ${this.categories.map((category) => {
+          const active = this.activeCategory === String(category.value)
+          return html`<button
+            class="nav-item"
+            type="button"
+            aria-current=${active ? 'page' : nothing}
+            title=${category.label}
+            @click=${() => this.setCategory(category.value)}
+          >
+            ${icon(category.icon, 18)}<span class="sidebar__label">${category.label}</span>
+          </button>`
+        })}
+      </nav>
+      <span class="sidebar__spacer"></span>
+      <button
+        class="sidebar__toggle"
+        type="button"
+        aria-label=${collapsed ? t.expandSidebar : t.collapseSidebar}
+        aria-expanded=${collapsed ? 'false' : 'true'}
+        title=${collapsed ? t.expandSidebar : t.collapseSidebar}
+        @click=${() => (this.sidebarCollapsed = !collapsed)}
+      >
+        ${icon(collapsed ? 'chevronRight' : 'chevronsLeft', 18)}
+        <span class="sidebar__toggle-label">${collapsed ? t.expandSidebar : t.collapseSidebar}</span>
+      </button>
+    </aside>`
   }
 
-  private renderToolbar(): TemplateResult {
+  private renderTopbar(): TemplateResult {
     const t = this.t
-    const tabs: Array<{ value: AssetKind | ''; label: string }> = [
-      { value: '', label: t.tabs.all },
-      { value: 'image', label: t.tabs.image },
-      { value: 'video', label: t.tabs.video },
-      { value: 'audio', label: t.tabs.audio },
-      { value: 'document', label: t.tabs.document },
-    ]
-    /*
-     * kind 非空 ⇒ **锁定**：不渲染切类 tab。
-     *
-     * 宿主指定了类型，就说明「这个入口只能选这一类」（插入图片 / 插入视频）。
-     * 再给一排 tab 等于把限制做成摆设 —— 用户点「全部」就能把 mp4 填进 `<img>`，
-     * 插出来的东西必然裂图（真浏览器验收时踩到过）。
-     * 要「默认某一类、但允许切换」的场景，界面上没有这个开关：那种场景应当由宿主
-     * 决定传不传 kind，而不是让面板再去猜。
-     *
-     * ⚠️ 判据只能是**属性** `kind`（宿主意图）。点击 tab 改的是 `filter`
-     *   （用户行为），两者共用一个字段会让 tab 在第一次点击后整排消失。
-     */
-    const locked = Boolean(this.kind)
-    const active = this.activeKind
-    return html`<div class="toolbar" role="toolbar" aria-label="${t.searchLabel}">
-      ${locked
-        ? nothing
-        : tabs.map(
-            (tab) => html`<button
-              class="tab"
-              type="button"
-              aria-pressed=${active === tab.value ? 'true' : 'false'}
-              @click=${() => this.setFilter(tab.value)}
-            >
-              ${tab.label}
-            </button>`,
-          )}
+    return html`<div class="topbar">
       <input
         class="search"
         type="search"
@@ -1149,101 +2314,265 @@ export class WeaveAssetPickerElement extends LitElement {
         aria-label=${t.searchLabel}
         @input=${this.onSearchInput}
       />
-      ${
-        this.allowUpload
-          ? html`<label class="tab upload">
-              ${this.uploading ? t.uploading : t.upload}
+      <span class="count" role="status" aria-live="polite"
+        >${this.uploading
+          ? formatMessage(t.uploadProgress, { done: this.uploadDone, total: this.uploadTotal })
+          : this.loading
+            ? t.loading
+            : formatMessage(t.count, { total: this.total })}</span
+      >
+      ${this.allowManage
+        ? html`<button class="btn" type="button" @click=${() => this.openCreateFolder()}>
+            ${icon('folderPlus')}<span>${t.newFolder}</span>
+          </button>`
+        : nothing}
+      ${this.allowUpload ? this.renderUpload() : nothing}
+    </div>`
+  }
+
+  /** 上传按钮 + 菜单（文件上传 / 文件夹上传）。 */
+  private renderUpload(): TemplateResult {
+    const t = this.t
+    return html`<div class="upload">
+      <button
+        class="btn btn--primary"
+        type="button"
+        ?disabled=${this.uploading}
+        aria-haspopup="menu"
+        aria-expanded=${this.uploadMenuOpen ? 'true' : 'false'}
+        @click=${() => (this.uploadMenuOpen = !this.uploadMenuOpen)}
+      >
+        ${icon('upload')}<span>${this.uploading ? t.uploading : t.upload}</span>${icon('chevronDown', 14)}
+      </button>
+      ${this.uploadMenuOpen
+        ? html`<div class="menu" role="menu">
+            <label class="menu__item" role="menuitem">
+              ${icon('document')}<span>${t.uploadFile}</span>
               <input
                 type="file"
                 multiple
                 accept=${this.uploadAccept()}
-                @change=${this.onUploadPicked}
                 ?disabled=${this.uploading}
+                @change=${this.onUploadPicked}
               />
-            </label>`
-          : nothing
-      }
-      <span class="count" role="status" aria-live="polite"
-        >${this.loading ? t.loading : formatMessage(t.count, { total: this.total })}</span
-      >
+            </label>
+            <label class="menu__item" role="menuitem">
+              ${icon('folder')}<span>${t.uploadFolder}</span>
+              <input
+                type="file"
+                webkitdirectory
+                ?disabled=${this.uploading}
+                @change=${this.onFolderPicked}
+              />
+            </label>
+          </div>`
+        : nothing}
     </div>`
+  }
+
+  /** 面包屑（搜索态换成「搜索 xxx」）。 */
+  private renderCrumbs(): TemplateResult {
+    const t = this.t
+    if (this.query) {
+      return html`<div class="crumbs">
+        <span class="crumbs__note">${formatMessage(t.searching, { q: this.query })}</span>
+        <div class="actions">
+          <button class="btn" type="button" @click=${() => this.clearSearch()}>
+            ${icon('close', 14)}<span>${t.clearSearch}</span>
+          </button>
+        </div>
+      </div>`
+    }
+    const parts = splitFolder(this.folder)
+    return html`<div class="crumbs">
+      <nav class="crumbs__path" aria-label=${t.breadcrumbRoot}>
+        <button
+          class="crumb"
+          type="button"
+          aria-current=${parts.length ? nothing : 'page'}
+          @click=${() => this.enterFolder('')}
+        >
+          ${t.breadcrumbRoot}
+        </button>
+        ${parts.map(
+          (name, index) => html`<span class="crumbs__sep" aria-hidden="true">/</span>
+            <button
+              class="crumb"
+              type="button"
+              aria-current=${index === parts.length - 1 ? 'page' : nothing}
+              @click=${() => this.enterFolder(parts.slice(0, index + 1).join('/'))}
+            >
+              ${name}
+            </button>`,
+        )}
+      </nav>
+      ${this.renderActions()}
+    </div>`
+  }
+
+  /** 选中后的头部动作条（Q9：选择 / 查看 / 下载 ＋ 管理态三项）。 */
+  private renderActions(): TemplateResult | typeof nothing {
+    if (this.multiActive) return nothing
+    const asset = this.selectedAsset
+    if (!asset) return nothing
+    const t = this.t
+    return html`<div class="actions" role="toolbar" aria-label=${formatMessage(t.selectedOne, { name: asset.filename })}>
+      <span class="crumbs__note" title=${asset.filename}
+        >${formatMessage(t.selectedOne, { name: asset.filename })}</span
+      >
+      <button class="btn btn--primary" type="button" @click=${() => this.pick(asset)}>
+        ${icon('check', 14)}<span>${t.choose}</span>
+      </button>
+      <button
+        class="btn btn--icon"
+        type="button"
+        aria-label=${t.view}
+        title=${t.view}
+        @click=${(event: Event) => this.openPreview(asset, event)}
+      >
+        ${icon('eye')}
+      </button>
+      <button
+        class="btn btn--icon"
+        type="button"
+        aria-label=${t.download}
+        title=${t.download}
+        @click=${() => this.download(asset)}
+      >
+        ${icon('download')}
+      </button>
+      ${this.allowManage
+        ? html`<button class="btn btn--icon" type="button" aria-label=${t.rename} title=${t.rename} @click=${() => this.openRename()}>
+              ${icon('pencil')}
+            </button>
+            <button class="btn btn--icon" type="button" aria-label=${t.move} title=${t.move} @click=${() => void this.openMove()}>
+              ${icon('move')}
+            </button>`
+        : nothing}
+      ${this.allowManage && this.canDelete
+        ? html`<button class="btn btn--icon btn--danger" type="button" aria-label=${t.remove} title=${t.remove} @click=${() => void this.askDelete()}>
+            ${icon('trash')}
+          </button>`
+        : nothing}
+    </div>`
+  }
+
+  private renderFolderTile(folder: Folder, index: number): TemplateResult {
+    const t = this.t
+    const name = folder.name ?? folder.path.split('/').filter(Boolean).pop() ?? folder.path
+    return html`<li class="tile">
+      <div class="folder">
+        <button
+          class="folder__open"
+          type="button"
+          tabindex=${index === this.activeIndex ? 0 : -1}
+          title=${folder.path}
+          @focus=${() => (this.activeIndex = index)}
+          @click=${() => this.enterFolder(folder.path)}
+        >
+          ${icon('folder', 34)}
+          <span class="folder__name">${name}</span>
+          <span class="folder__count">${formatMessage(t.folderCount, { count: folder.asset_count })}</span>
+        </button>
+        ${this.allowManage
+          ? html`<button
+              class="folder__del"
+              type="button"
+              aria-label=${formatMessage(t.removeFolder, { name })}
+              title=${formatMessage(t.removeFolder, { name })}
+              @click=${() => this.openRemoveFolder(folder)}
+            >
+              ${icon('trash', 14)}
+            </button>`
+          : nothing}
+      </div>
+    </li>`
+  }
+
+  private renderCell(asset: Asset, index: number): TemplateResult {
+    const t = this.t
+    const selected = this.selectedIds.includes(asset.id)
+    const multi = this.multiActive
+    // 单选与多选都用 aria-selected：头部动作条就是「选中什么就操作什么」。
+    const tileIndex = this.folders.length + index
+    const ext = extOf(asset.filename)
+    return html`<li class="tile">
+      <button
+        class="cell"
+        type="button"
+        tabindex=${tileIndex === this.activeIndex ? 0 : -1}
+        aria-selected=${selected ? 'true' : 'false'}
+        aria-multiselectable=${multi ? 'true' : nothing}
+        title=${asset.filename}
+        @focus=${() => (this.activeIndex = tileIndex)}
+        @click=${() => this.onCellClick(asset, index)}
+        @dblclick=${() => this.onCellDblClick(asset)}
+      >
+        <span class="thumb">
+          ${asset.kind === 'image'
+            ? html`<img src=${this.mediaUrl(thumbnailOf(asset))} alt=${altOf(asset)} loading="lazy" />`
+            : html`<span class="placeholder" data-kind=${asset.kind}>
+                ${icon(kindIcon(asset.kind), 26)}
+                <span class="kind-label">${kindLabelOf(asset.kind, t.kinds)}</span>
+              </span>`}
+          ${ext ? html`<span class="badge" aria-hidden="true">${ext}</span>` : nothing}
+          ${selected ? html`<span class="check" aria-hidden="true">${icon('check', 12)}</span>` : nothing}
+          <span
+            class="zoom"
+            role="button"
+            tabindex="-1"
+            aria-label=${formatMessage(t.preview, { name: asset.filename })}
+            title=${formatMessage(t.preview, { name: asset.filename })}
+            @click=${(event: Event) => this.openPreview(asset, event)}
+            @keydown=${(event: KeyboardEvent) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                event.stopPropagation()
+                this.openPreview(asset, event)
+              }
+            }}
+          >
+            ${icon('eye', 14)}
+          </span>
+        </span>
+        <span class="name">${asset.filename}</span>
+      </button>
+    </li>`
   }
 
   private renderGrid(): TemplateResult {
     const t = this.t
-    const multi = this.multiActive
-    return html`<ul
-      class="grid"
-      role="list"
-      aria-label=${t.searchLabel}
-      aria-multiselectable=${multi ? 'true' : nothing}
-      @keydown=${this.onGridKeydown}
-    >
-      ${this.items.map((asset, index) => {
-        const selected = this.selectedIds.includes(asset.id)
-        // 单选看 aria-current（「当前项」），多选看 aria-selected（「已选」）——
-        // 两者语义不同，别混用。
-        const currentAttr = multi ? nothing : selected ? 'true' : 'false'
-        const selectedAttr = multi ? (selected ? 'true' : 'false') : nothing
-        return html`<li>
-          <button
-            class="cell"
-            type="button"
-            tabindex=${index === this.activeIndex ? 0 : -1}
-            aria-current=${currentAttr}
-            aria-selected=${selectedAttr}
-            title=${asset.filename}
-            @focus=${() => (this.activeIndex = index)}
-            @click=${() => this.onCellClick(asset, index)}
-          >
-            <span class="thumb">
-              ${
-                asset.kind === 'image'
-                  ? html`<img src=${this.mediaUrl(thumbnailOf(asset))} alt=${altOf(asset)} loading="lazy" />`
-                  : html`<span class="placeholder" data-kind=${asset.kind}>
-                      <span class="glyph" aria-hidden="true">${kindGlyph(asset.kind)}</span>
-                      <span class="kind-label">${kindLabelOf(asset.kind, t.kinds)}</span>
-                    </span>`
-              }
-              <span
-                class="zoom"
-                role="button"
-                tabindex="-1"
-                aria-label=${formatMessage(t.preview, { name: asset.filename })}
-                title=${formatMessage(t.preview, { name: asset.filename })}
-                @click=${(event: Event) => this.openPreview(asset, event)}
-                @keydown=${(event: KeyboardEvent) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    this.openPreview(asset, event)
-                  }
-                }}
-                >⤢</span
-              >
-            </span>
-            <span class="name">${asset.filename}</span>
-          </button>
-        </li>`
-      })}
+    return html`<ul class="grid" role="list" aria-label=${t.searchLabel} @keydown=${this.onGridKeydown}>
+      ${this.folders.map((folder, index) => this.renderFolderTile(folder, index))}
+      ${this.items.map((asset, index) => this.renderCell(asset, index))}
     </ul>`
   }
 
-  private renderList(): TemplateResult {
+  private renderContent(): TemplateResult {
     const t = this.t
-    return html`
+    const empty = !this.folders.length && !this.items.length
+    return html`<div class="content">
       ${this.errorText ? html`<p class="error" role="alert">${this.errorText}</p>` : nothing}
-      ${this.items.length ? this.renderGrid() : this.loading ? nothing : html`<p class="empty">${t.empty}</p>`}
-      ${
-        this.nextCursor
-          ? html`<button class="more" type="button" ?disabled=${this.loading} @click=${() => void this.fetchPage()}>
-              ${this.loading ? t.loading : t.loadMore}
-            </button>`
-          : nothing
-      }
-      ${this.loading && !this.items.length ? html`<p class="status">${t.loading}</p>` : nothing}
-      ${this.renderSelectionBar()}
-    `
+      ${this.noticeText ? html`<p class="notice" role="status" aria-live="polite">${this.noticeText}</p>` : nothing}
+      ${this.uploadFailures.length
+        ? html`<div class="report">
+            <div class="report__head">
+              <span>${formatMessage(t.reportTitle, { count: this.uploadFailures.length })}</span>
+              <button class="btn" type="button" @click=${() => void this.copyReport()}>
+                ${icon('copy', 14)}<span>${t.copyReport}</span>
+              </button>
+            </div>
+            <pre>${this.uploadFailures.join('\n')}</pre>
+          </div>`
+        : nothing}
+      ${empty
+        ? html`<p class="empty">
+            ${icon(this.folder ? 'folder' : 'image', 28)}
+            <span>${this.folder ? t.emptyFolder : t.empty}</span>
+          </p>`
+        : html`${this.renderGrid()} ${this.renderSelectionBar()}`}
+      ${this.loading && empty ? html`<p class="status">${t.loading}</p>` : nothing}
+    </div>`
   }
 
   /** 多选操作条（只在多选模式且选了东西时出现）。 */
@@ -1258,6 +2587,76 @@ export class WeaveAssetPickerElement extends LitElement {
       <button class="btn" type="button" @click=${() => (this.selectedIds = [])}>${t.clear}</button>
       <button class="btn btn--primary" type="button" @click=${() => this.confirmMulti()}>${t.use}</button>
     </div>`
+  }
+
+  /** 页脚分页（Q5：页码 ＋ 跳页，`offset` 分页）。 */
+  private renderPager(): TemplateResult {
+    const t = this.t
+    const page = this.pageIndex
+    const pages = this.pages
+    return html`<footer class="pager">
+      <span class="pager__info"
+        >${formatMessage(t.count, { total: this.total })} ·
+        ${formatMessage(t.pagerInfo, { page: page + 1, pages })}</span
+      >
+      <button
+        class="btn btn--icon"
+        type="button"
+        aria-label=${t.firstPage}
+        title=${t.firstPage}
+        ?disabled=${page <= 0}
+        @click=${() => this.goPage(0)}
+      >
+        ${icon('chevronsLeft', 14)}
+      </button>
+      <button
+        class="btn btn--icon"
+        type="button"
+        aria-label=${t.prevPage}
+        title=${t.prevPage}
+        ?disabled=${page <= 0}
+        @click=${() => this.goPage(page - 1)}
+      >
+        ${icon('chevronLeft', 14)}
+      </button>
+      <button
+        class="btn btn--icon"
+        type="button"
+        aria-label=${t.nextPage}
+        title=${t.nextPage}
+        ?disabled=${page >= pages - 1}
+        @click=${() => this.goPage(page + 1)}
+      >
+        ${icon('chevronRight', 14)}
+      </button>
+      <button
+        class="btn btn--icon"
+        type="button"
+        aria-label=${t.lastPage}
+        title=${t.lastPage}
+        ?disabled=${page >= pages - 1}
+        @click=${() => this.goPage(pages - 1)}
+      >
+        ${icon('chevronsRight', 14)}
+      </button>
+      <input
+        class="pager__jump"
+        type="number"
+        min="1"
+        max=${pages}
+        inputmode="numeric"
+        aria-label=${t.jumpTo}
+        placeholder=${t.jumpPlaceholder}
+        @keydown=${(event: KeyboardEvent) => {
+          if (event.key !== 'Enter') return
+          const input = event.currentTarget as HTMLInputElement
+          const wanted = Number.parseInt(input.value, 10)
+          input.value = ''
+          if (!Number.isFinite(wanted)) return
+          this.goPage(wanted - 1)
+        }}
+      />
+    </footer>`
   }
 
   /** 大图预览层。 */
@@ -1278,14 +2677,16 @@ export class WeaveAssetPickerElement extends LitElement {
       <div class="modal" role="dialog" aria-modal="true" aria-label=${formatMessage(t.preview, { name: asset.filename })} tabindex="-1">
         <div class="modal__head">
           <span class="modal__title">${asset.filename}</span>
-          <button class="modal__close" type="button" @click=${() => this.closePreview()}>${t.close}</button>
+          <button class="modal__close" type="button" aria-label=${t.close} title=${t.close} @click=${() => this.closePreview()}>
+            ${icon('close', 16)}
+          </button>
         </div>
         <div class="preview">
           ${renderPreviewBody(asset, this.mediaUrl(asset.url))}
           <p class="preview__meta">
             ${asset.mime ?? asset.kind}${asset.width ? ` · ${asset.width}×${asset.height ?? '?'}` : ''}${asset.alt
               ? ` · alt: ${asset.alt}`
-              : ''}
+              : ''}${asset.folder ? ` · ${asset.folder}` : ''}
           </p>
         </div>
         <div class="modal__foot">
@@ -1305,6 +2706,176 @@ export class WeaveAssetPickerElement extends LitElement {
     </div>`
   }
 
+  /** 改名 / 删除 / 删除文件夹 / 移动 / 新建文件夹 —— 一次只有一个。 */
+  private renderDialog(): TemplateResult | typeof nothing {
+    const dialog = this.dialog
+    if (!dialog) return nothing
+    const t = this.t
+    const close = () => {
+      this.dialog = null
+      this.dialogError = ''
+    }
+    const error = this.dialogError ? html`<p class="dialog__error" role="alert">${this.dialogError}</p>` : nothing
+    const overlayClose = (event: Event): void => {
+      if (event.target === event.currentTarget) close()
+    }
+    const escapeClose = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        close()
+      }
+    }
+
+    if (dialog.kind === 'rename') {
+      return html`<div class="overlay" @click=${overlayClose} @keydown=${escapeClose}>
+        <div class="dialog dialog--rename" role="dialog" aria-modal="true" aria-label=${t.renameTitle}>
+          <h2 class="dialog__title">${t.renameTitle}</h2>
+          <div class="dialog__body">
+            <label class="dialog__field">
+              <span>${t.renamePlaceholder}</span>
+              <input type="text" .value=${dialog.asset.filename} @keydown=${(event: KeyboardEvent) => {
+                if (event.key === 'Enter') void this.doRename()
+              }} />
+            </label>
+            ${error}
+          </div>
+          <div class="dialog__foot">
+            <button class="btn" type="button" @click=${close}>${t.cancel}</button>
+            <button class="btn btn--primary" type="button" @click=${() => void this.doRename()}>${t.confirm}</button>
+          </div>
+        </div>
+      </div>`
+    }
+
+    if (dialog.kind === 'delete') {
+      return html`<div class="overlay" @click=${overlayClose} @keydown=${escapeClose}>
+        <div class="dialog dialog--delete" role="alertdialog" aria-modal="true" aria-label=${t.removeTitle}>
+          <h2 class="dialog__title">${t.removeTitle}</h2>
+          <div class="dialog__body">
+            <p>${formatMessage(t.removeConfirm, { name: dialog.asset.filename })}</p>
+            ${error}
+          </div>
+          <div class="dialog__foot">
+            <button class="btn" type="button" @click=${close}>${t.cancel}</button>
+            <button class="btn btn--danger" type="button" @click=${() => void this.doDelete()}>${t.remove}</button>
+          </div>
+        </div>
+      </div>`
+    }
+
+    if (dialog.kind === 'removeFolder') {
+      const name = dialog.folder.name ?? dialog.folder.path
+      return html`<div class="overlay" @click=${overlayClose} @keydown=${escapeClose}>
+        <div class="dialog dialog--remove-folder" role="alertdialog" aria-modal="true" aria-label=${t.removeFolderTitle}>
+          <h2 class="dialog__title">${t.removeFolderTitle}</h2>
+          <div class="dialog__body">
+            <p>${formatMessage(t.removeFolderConfirm, { name })}</p>
+            ${error}
+          </div>
+          <div class="dialog__foot">
+            <button class="btn" type="button" @click=${close}>${t.cancel}</button>
+            <button class="btn btn--danger" type="button" @click=${() => void this.doRemoveFolder()}>
+              ${t.remove}
+            </button>
+          </div>
+        </div>
+      </div>`
+    }
+
+    if (dialog.kind === 'createFolder') {
+      return html`<div class="overlay" @click=${overlayClose} @keydown=${escapeClose}>
+        <div class="dialog dialog--create" role="dialog" aria-modal="true" aria-label=${t.newFolderTitle}>
+          <h2 class="dialog__title">${t.newFolderTitle}</h2>
+          <div class="dialog__body">
+            <label class="dialog__field">
+              <span>${t.newFolderPlaceholder}</span>
+              <input type="text" @keydown=${(event: KeyboardEvent) => {
+                if (event.key === 'Enter') void this.doCreateFolder()
+              }} />
+            </label>
+            ${error}
+          </div>
+          <div class="dialog__foot">
+            <button class="btn" type="button" @click=${close}>${t.cancel}</button>
+            <button class="btn btn--primary" type="button" @click=${() => void this.doCreateFolder()}>
+              ${t.create}
+            </button>
+          </div>
+        </div>
+      </div>`
+    }
+
+    // 移动
+    const current = this.movePath || t.moveRoot
+    return html`<div class="overlay" @click=${overlayClose} @keydown=${escapeClose}>
+      <div class="dialog dialog--move" role="dialog" aria-modal="true" aria-label=${formatMessage(t.moveTitle, { name: dialog.asset.filename })}>
+        <h2 class="dialog__title">${formatMessage(t.moveTitle, { name: dialog.asset.filename })}</h2>
+        <div class="dialog__body">
+          <div class="move">
+            <div class="move__bar">
+              <button
+                class="btn btn--icon"
+                type="button"
+                aria-label=${t.moveUp}
+                title=${t.moveUp}
+                ?disabled=${!this.movePath}
+                @click=${() => {
+                  const parts = splitFolder(this.movePath)
+                  parts.pop()
+                  void this.enterMoveFolder(parts.join('/'))
+                }}
+              >
+                ${icon('cornerUp', 14)}
+              </button>
+              <span class="crumbs__note" title=${current}>${formatMessage(t.moveCurrent, { path: current })}</span>
+            </div>
+            <ul class="move__list">
+              ${this.moveFolders.length
+                ? this.moveFolders.map(
+                    (folder) => html`<li>
+                      <button class="move__item" type="button" @click=${() => void this.enterMoveFolder(folder.path)}>
+                        ${icon('folder', 18)}<span>${folder.name ?? folder.path}</span>
+                      </button>
+                    </li>`,
+                  )
+                : html`<li class="status">${t.emptyFolder}</li>`}
+            </ul>
+            <div class="move__create">
+              <input type="text" placeholder=${t.newFolderPlaceholder} aria-label=${t.newFolderTitle} />
+              <button class="btn" type="button" @click=${() => void this.createInMove()}>
+                ${icon('folderPlus', 14)}<span>${t.create}</span>
+              </button>
+            </div>
+          </div>
+          ${error}
+        </div>
+        <div class="dialog__foot">
+          <button class="btn" type="button" @click=${close}>${t.cancel}</button>
+          <button class="btn btn--primary" type="button" @click=${() => void this.doMove()}>
+            ${t.moveHere}
+          </button>
+        </div>
+      </div>
+    </div>`
+  }
+
+  /** 骨架：侧栏 + 主区（顶栏 / 面包屑 / 内容 / 分页）。 */
+  private renderShell(): TemplateResult {
+    const collapsed = this.sidebarCollapsed
+    return html`<div class="shell">
+      <div
+        class="layout"
+        data-collapsed=${collapsed ? 'true' : 'false'}
+        data-sidebar=${this.showSidebar ? 'true' : 'false'}
+      >
+        ${this.renderSidebar()}
+        <div class="main">
+          ${this.renderTopbar()} ${this.renderCrumbs()} ${this.renderContent()} ${this.renderPager()}
+        </div>
+      </div>
+    </div>`
+  }
+
   /** 模态选择层（`pickAsset()` 用）。 */
   private renderModalPicker(): TemplateResult {
     const t = this.t
@@ -1314,7 +2885,7 @@ export class WeaveAssetPickerElement extends LitElement {
         if (event.target === event.currentTarget) this.cancelModal()
       }}
       @keydown=${(event: KeyboardEvent) => {
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' && !this.dialog) {
           event.stopPropagation()
           this.cancelModal()
         }
@@ -1323,18 +2894,21 @@ export class WeaveAssetPickerElement extends LitElement {
       <div class="modal" role="dialog" aria-modal="true" aria-label=${t.searchLabel} tabindex="-1">
         <div class="modal__head">
           <span class="modal__title">${t.searchLabel}</span>
-          <button class="modal__close" type="button" @click=${() => this.cancelModal()}>${t.cancel}</button>
+          <button class="modal__close" type="button" aria-label=${t.cancel} title=${t.cancel} @click=${() => this.cancelModal()}>
+            ${icon('close', 16)}
+          </button>
         </div>
-        ${this.renderToolbar()} ${this.renderList()}
+        ${this.renderShell()}
       </div>
     </div>`
   }
 
   protected override render(): TemplateResult {
     return html`
-      ${this.modalOpen ? nothing : this.renderToolbar()} ${this.modalOpen ? nothing : this.renderList()}
+      ${this.modalOpen ? nothing : this.renderShell()}
       ${this.dragging && this.allowUpload ? html`<div class="dropzone">${this.t.dropHint}</div>` : nothing}
       ${this.previewAsset ? this.renderPreview(this.previewAsset) : nothing}
+      ${this.dialog ? this.renderDialog() : nothing}
       ${this.modalOpen ? this.renderModalPicker() : nothing}
     `
   }

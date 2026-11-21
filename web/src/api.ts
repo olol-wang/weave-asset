@@ -3,8 +3,8 @@
  *
  * ## 为什么 `fetch` 是可注入的
  *
- * 这是「换一个假后端也能工作」（A4）的**证明手段**：
- * 测试塞一个按 `spec/openapi.yaml` 造响应的假 `fetch` 进来，
+ * 这是「换一个假后端也能工作」（A4）的**证明手段**：测试塞一个按
+ * `spec/openapi.yaml` 造响应的假 `fetch` 进来，
  * 面板全程**不打真后端**却能跑完 —— 说明它没有依赖任何实现细节。
  *
  * ## 错误口径
@@ -12,8 +12,19 @@
  * 契约要求**按 `code` 判断业务含义**，不按 HTTP 状态码
  * （403 可能是令牌过期也可能是目录无权 ⇒ 处置完全不同）。
  * ⇒ 这里把非 2xx 统一解成 `AssetApiError`，`code` 原样带出。
+ *
+ * ⚠️ v0.5.0 起多了**文件夹**与**偏移分页**：所有新方法同样只依赖 openapi，
+ * 不假设服务端是哪个语言写的。
  */
-import type { Asset, AssetList, ContractError, ListQuery } from './types.ts'
+import type {
+  Asset,
+  AssetList,
+  ContractError,
+  FolderCreated,
+  FolderList,
+  FolderQuery,
+  ListQuery,
+} from './types.ts'
 
 /** 与 `fetch` 同形的传输函数（默认用全局 `fetch`）。 */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
@@ -43,8 +54,21 @@ export interface UploadOptions {
   filename?: string
   /** 替代文本。 */
   alt?: string
+  /**
+   * 目标素材文件夹（R13）。缺省 = 根。
+   * ⚠️ 服务端会**隐式创建**不存在的目录（R14 的 `mkdir -p`），与移动语义不同。
+   */
+  folder?: string
   /** 派生图时机；不传就用服务端默认（async）。 */
   derivatives?: 'sync' | 'async'
+}
+
+/** 改资产时可提交的字段（PATCH /assets/{id}）。 */
+export interface PatchOptions {
+  filename?: string
+  alt?: string
+  /** 目标文件夹（移动，R14）。⚠️ 目标必须**已存在**，否则 `invalid_request`。 */
+  folder?: string
 }
 
 /** 契约错误（非 2xx 响应体）。 */
@@ -53,7 +77,7 @@ export class AssetApiError extends Error {
   readonly code: string
   /** HTTP 状态码。⚠️ 只用于日志/兜底，**不要**拿它判断业务含义。 */
   readonly status: number
-  /** 结构化上下文（`max_bytes` 这类）。 */
+  /** 结构化上下文（`max_bytes` / `reason` 这类）。 */
   readonly detail?: Record<string, unknown>
 
   constructor(status: number, body: Partial<ContractError>) {
@@ -84,8 +108,17 @@ export class AssetApi {
     if (query.kind) params.set('kind', query.kind)
     if (query.q) params.set('q', query.q)
     if (query.prefix) params.set('prefix', query.prefix)
+    /*
+     * ⚠️ `folder` 有**三档语义**（openapi 写死了）：
+     *   不传 = 不限文件夹；空串 = 只要根；`a/b` = 只要该文件夹直属。
+     *   ⇒ 判据必须是 `!== undefined`，不能用真值判断（空串会被吞掉，
+     *   那样「根」就会退化成「全部」，搜索与浏览的行为会悄悄互串）。
+     */
+    if (query.folder !== undefined) params.set('folder', query.folder)
     if (query.limit) params.set('limit', String(query.limit))
     if (query.cursor) params.set('cursor', query.cursor)
+    // `offset` 同理：0 是合法值（第一页），不能用真值判断。
+    if (typeof query.offset === 'number') params.set('offset', String(query.offset))
     const qs = params.toString()
     return this.request<AssetList>(`/assets${qs ? `?${qs}` : ''}`)
   }
@@ -93,6 +126,42 @@ export class AssetApi {
   /** 详情（`GET /assets/{id}`）。 */
   async get(id: string): Promise<Asset> {
     return this.request<Asset>(`/assets/${encodeURIComponent(id)}`)
+  }
+
+  /** 列直接子文件夹（`GET /folders`，R16）。 */
+  async listFolders(query: FolderQuery = {}): Promise<FolderList> {
+    const params = new URLSearchParams()
+    // 同上：`parent=''` 是「根」，与「不传」等价，但显式传更不容易被误读。
+    if (query.parent !== undefined) params.set('parent', query.parent)
+    if (query.kind) params.set('kind', query.kind)
+    if (query.limit) params.set('limit', String(query.limit))
+    const qs = params.toString()
+    return this.request<FolderList>(`/folders${qs ? `?${qs}` : ''}`)
+  }
+
+  /**
+   * 创建文件夹（`POST /folders`，R14）。
+   *
+   * ⚠️ **幂等**：已存在也返回 200，用 `created` 区分「这次真的建了没有」。
+   */
+  async createFolder(path: string): Promise<FolderCreated> {
+    return this.send<FolderCreated>('POST', '/folders', { path })
+  }
+
+  /** 删除空文件夹（`DELETE /folders?path=`，R14）。非空 ⇒ `folder_not_empty`。 */
+  async deleteFolder(path: string): Promise<void> {
+    const params = new URLSearchParams({ path })
+    await this.send<null>('DELETE', `/folders?${params.toString()}`)
+  }
+
+  /** 改展示名 / 替代文本 / 所属文件夹（`PATCH /assets/{id}`）。 */
+  async patch(id: string, body: PatchOptions): Promise<Asset> {
+    return this.send<Asset>('PATCH', `/assets/${encodeURIComponent(id)}`, body)
+  }
+
+  /** 删除资产（`DELETE /assets/{id}`）。⚠️ 引用检查由宿主先做（auth.md §6）。 */
+  async remove(id: string): Promise<void> {
+    await this.send<null>('DELETE', `/assets/${encodeURIComponent(id)}`)
   }
 
   /**
@@ -107,6 +176,7 @@ export class AssetApi {
     form.append('file', file, file.name)
     if (options.filename) form.append('filename', options.filename)
     if (options.alt) form.append('alt', options.alt)
+    if (options.folder) form.append('folder', options.folder)
     if (options.derivatives) form.append('derivatives', options.derivatives)
 
     // ⚠️ 不设 Content-Type：让运行时自己带 multipart boundary（手设会漏 boundary）。
@@ -134,6 +204,23 @@ export class AssetApi {
       method: 'GET',
       headers: await this.authHeaders(),
     })
+    return this.parse<T>(response)
+  }
+
+  /** 发一次带 JSON body 的写请求（DELETE 也可能没有 body）。 */
+  private async send<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const headers = await this.authHeaders()
+    const init: RequestInit = { method, headers }
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json'
+      init.body = JSON.stringify(body)
+    }
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, init)
+    if (response.status === 204) {
+      // 契约：DELETE 成功是 204 且**没有响应体** ⇒ 不能去 parse JSON。
+      if (!response.ok) throw new AssetApiError(response.status, {})
+      return undefined as T
+    }
     return this.parse<T>(response)
   }
 

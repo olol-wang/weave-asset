@@ -19,7 +19,7 @@ export type PickerLocale = 'zh' | 'en'
 
 /** 一条资产的选中结果（与内核 `PickedAsset` 同形）。 */
 export interface PickerMessages {
-  /** 类型筛选项的标签（v0.4.0 起五档）。 */
+  /** 侧栏分类的标签（v0.5.0 起从「tab 行」搬到左侧栏，键名保持不变以免宿主覆盖失效）。 */
   tabs: { all: string; image: string; video: string; audio: string; document: string }
   /** 卡片占位上的类型名（非图片资产看不到缩略图，靠这个说明它是什么）。 */
   kinds: { image: string; video: string; audio: string; document: string; other: string }
@@ -27,17 +27,27 @@ export interface PickerMessages {
   searchPlaceholder: string
   /** 搜索框无障碍名称。 */
   searchLabel: string
-  /** 上传入口。 */
+  /** 侧栏（nav）的无障碍名称。 */
+  sidebarLabel: string
+  /** 上传入口（菜单按钮）。 */
   upload: string
+  /** 菜单项：上传文件。 */
+  uploadFile: string
+  /** 菜单项：上传文件夹（保留子目录结构）。 */
+  uploadFolder: string
   /** 上传中。 */
   uploading: string
+  /** 上传进度，格式 `正在上传 {done} / {total}`。 */
+  uploadProgress: string
   /** 加载中。 */
   loading: string
   /** 空列表。 */
   empty: string
+  /** 空文件夹。 */
+  emptyFolder: string
   /** 结果数，格式 `共 {total} 项`。 */
   count: string
-  /** 加载更多。 */
+  /** （已弃用，0.5.0 起用页码分页；保留键名避免宿主覆盖报类型错。） */
   loadMore: string
   /** 预览按钮（无障碍名称 + title），格式 `预览 {name}`。 */
   preview: string
@@ -45,16 +55,111 @@ export interface PickerMessages {
   close: string
   /** 取消。 */
   cancel: string
+  /** 确定。 */
+  confirm: string
   /** 选用 / 确定。 */
   use: string
   /** 多选已选的条数，格式 `已选 {count} 张`。 */
   selectedCount: string
+  /** 单选时的头部提示，格式 `已选：{name}`。 */
+  selectedOne: string
   /** 清空选择。 */
   clear: string
   /** 拖拽悬停时的提示。 */
   dropHint: string
   /** 体积超限，格式 `文件超过体积上限（{max}）`。 */
   tooLargeLimit: string
+
+  // ── 侧栏 ──────────────────────────────────────────────
+  /** 收起侧栏。 */
+  collapseSidebar: string
+  /** 展开侧栏。 */
+  expandSidebar: string
+
+  // ── 文件夹（R13 / R14） ────────────────────────────────
+  /** 面包屑的根。 */
+  breadcrumbRoot: string
+  /** 新建文件夹按钮。 */
+  newFolder: string
+  /** 新建文件夹对话框标题。 */
+  newFolderTitle: string
+  /** 文件夹名输入框占位符。 */
+  newFolderPlaceholder: string
+  /** 创建。 */
+  create: string
+  /** 文件夹里的项目数，格式 `{count} 项`。 */
+  folderCount: string
+  /** 删除文件夹（标题栏按钮的无障碍名称），格式 `删除文件夹 {name}`。 */
+  removeFolder: string
+  /** 删除文件夹对话框标题。 */
+  removeFolderTitle: string
+  /** 删除文件夹确认，格式 `确定删除文件夹「{name}」？只能删空文件夹。` */
+  removeFolderConfirm: string
+
+  // ── 管理动作（R14 / ADR-0006） ─────────────────────────
+  /** 选择。 */
+  choose: string
+  /** 查看。 */
+  view: string
+  /** 下载。 */
+  download: string
+  /** 改名。 */
+  rename: string
+  /** 改名对话框标题。 */
+  renameTitle: string
+  /** 改名输入框占位符。 */
+  renamePlaceholder: string
+  /** 删除资产。 */
+  remove: string
+  /** 删除资产对话框标题。 */
+  removeTitle: string
+  /** 删除确认，格式 `确定删除「{name}」？删除后不可恢复。` */
+  removeConfirm: string
+  /** 宿主钩子判定不可删除。 */
+  removeBlocked: string
+  /** 移动。 */
+  move: string
+  /** 移动对话框标题，格式 `移动「{name}」`。 */
+  moveTitle: string
+  /** 移动到上一级。 */
+  moveUp: string
+  /** 移到这里（确认）。 */
+  moveHere: string
+  /** 当前所在位置，格式 `当前位置：{path}`。 */
+  moveCurrent: string
+  /** 根目录（移动对话框里）。 */
+  moveRoot: string
+
+  // ── 分页（R15） ───────────────────────────────────────
+  /** 页码信息，格式 `第 {page} / {pages} 页`。 */
+  pagerInfo: string
+  /** 首页。 */
+  firstPage: string
+  /** 上一页。 */
+  prevPage: string
+  /** 下一页。 */
+  nextPage: string
+  /** 末页。 */
+  lastPage: string
+  /** 跳页输入框的无障碍名称。 */
+  jumpTo: string
+  /** 跳页输入框占位符。 */
+  jumpPlaceholder: string
+
+  // ── 上传结果 ──────────────────────────────────────────
+  /** 搜索态提示，格式 `搜索「{q}」`。 */
+  searching: string
+  /** 清除搜索。 */
+  clearSearch: string
+  /** 上传失败清单标题，格式 `{count} 个文件上传失败`。 */
+  reportTitle: string
+  /** 复制失败清单。 */
+  copyReport: string
+  /** 已复制。 */
+  copied: string
+
+  /** `detail.reason` → 文案（比 `invalid_request` 那句通用文案更具体）。 */
+  reasons: Record<string, string>
   /** 错误码 → 文案（认识的码用这张表，不认识的回落服务端 `message`）。 */
   errors: Record<string, string>
 }
@@ -65,20 +170,73 @@ export const ZH_MESSAGES: PickerMessages = {
   kinds: { image: '图片', video: '视频', audio: '音频', document: '文档', other: '文件' },
   searchPlaceholder: '搜索素材名或替代文本',
   searchLabel: '搜索素材',
+  sidebarLabel: '素材分类',
   upload: '上传',
+  uploadFile: '文件上传',
+  uploadFolder: '文件夹上传',
   uploading: '上传中…',
+  uploadProgress: '正在上传 {done} / {total}',
   loading: '加载中…',
   empty: '还没有素材',
+  emptyFolder: '这个文件夹是空的',
   count: '共 {total} 项',
   loadMore: '加载更多',
   preview: '预览 {name}',
   close: '关闭',
   cancel: '取消',
+  confirm: '确定',
   use: '选用',
   selectedCount: '已选 {count} 张',
+  selectedOne: '已选：{name}',
   clear: '清除',
   dropHint: '松开即可上传',
   tooLargeLimit: '文件超过体积上限（{max}）',
+  collapseSidebar: '收起侧栏',
+  expandSidebar: '展开侧栏',
+  breadcrumbRoot: '全部素材',
+  newFolder: '新建文件夹',
+  newFolderTitle: '新建文件夹',
+  newFolderPlaceholder: '文件夹名，可用 / 分隔多级',
+  create: '新建',
+  folderCount: '{count} 项',
+  removeFolder: '删除文件夹 {name}',
+  removeFolderTitle: '删除文件夹',
+  removeFolderConfirm: '确定删除文件夹「{name}」？只能删空文件夹。',
+  choose: '选择',
+  view: '查看',
+  download: '下载',
+  rename: '改名',
+  renameTitle: '重命名素材',
+  renamePlaceholder: '展示名（不影响素材地址）',
+  remove: '删除',
+  removeTitle: '删除素材',
+  removeConfirm: '确定删除「{name}」？删除后不可恢复。',
+  removeBlocked: '这个素材仍在使用中，不能在这里删除',
+  move: '移动',
+  moveTitle: '移动「{name}」',
+  moveUp: '上一级',
+  moveHere: '移到这里',
+  moveCurrent: '当前位置：{path}',
+  moveRoot: '根目录',
+  pagerInfo: '第 {page} / {pages} 页',
+  firstPage: '首页',
+  prevPage: '上一页',
+  nextPage: '下一页',
+  lastPage: '末页',
+  jumpTo: '跳转到指定页',
+  jumpPlaceholder: '页码',
+  searching: '搜索「{q}」',
+  clearSearch: '清除搜索',
+  reportTitle: '{count} 个文件上传失败',
+  copyReport: '复制清单',
+  copied: '已复制到剪贴板',
+  reasons: {
+    invalid_folder_path: '文件夹名不合法（不能含 / 之外的路径字符、控制字符或首尾的点）',
+    folder_too_deep: '文件夹层级太深（最多 8 级）',
+    folder_segment_too_long: '文件夹名太长（每级最多 64 个字符）',
+    folder_not_found: '目标文件夹不存在',
+    cursor_offset_conflict: '分页参数冲突',
+  },
   errors: {
     unauthenticated: '登录已失效，请重新登录后重试',
     forbidden: '没有该目录的权限',
@@ -90,6 +248,8 @@ export const ZH_MESSAGES: PickerMessages = {
     derivative_failed: '原图已入库，但缩略图生成失败',
     not_found: '资产不存在或已被删除',
     invalid_request: '请求参数不合法',
+    folder_not_empty: '这个文件夹里还有素材或子文件夹，不能删除',
+    name_taken: '已经有同名的了',
   },
 }
 
@@ -99,20 +259,73 @@ export const EN_MESSAGES: PickerMessages = {
   kinds: { image: 'Image', video: 'Video', audio: 'Audio', document: 'Document', other: 'File' },
   searchPlaceholder: 'Search by name or alt text',
   searchLabel: 'Search assets',
+  sidebarLabel: 'Asset categories',
   upload: 'Upload',
+  uploadFile: 'File upload',
+  uploadFolder: 'Folder upload',
   uploading: 'Uploading…',
+  uploadProgress: 'Uploading {done} / {total}',
   loading: 'Loading…',
   empty: 'No assets yet',
+  emptyFolder: 'This folder is empty',
   count: '{total} in total',
   loadMore: 'Load more',
   preview: 'Preview {name}',
   close: 'Close',
   cancel: 'Cancel',
+  confirm: 'Confirm',
   use: 'Use this',
   selectedCount: '{count} selected',
+  selectedOne: 'Selected: {name}',
   clear: 'Clear',
   dropHint: 'Drop to upload',
   tooLargeLimit: 'File exceeds the size limit ({max})',
+  collapseSidebar: 'Collapse sidebar',
+  expandSidebar: 'Expand sidebar',
+  breadcrumbRoot: 'All assets',
+  newFolder: 'New folder',
+  newFolderTitle: 'New folder',
+  newFolderPlaceholder: 'Folder name; use / for nested levels',
+  create: 'Create',
+  folderCount: '{count} items',
+  removeFolder: 'Delete folder {name}',
+  removeFolderTitle: 'Delete folder',
+  removeFolderConfirm: 'Delete folder "{name}"? Only empty folders can be deleted.',
+  choose: 'Choose',
+  view: 'View',
+  download: 'Download',
+  rename: 'Rename',
+  renameTitle: 'Rename asset',
+  renamePlaceholder: 'Display name (does not change the URL)',
+  remove: 'Delete',
+  removeTitle: 'Delete asset',
+  removeConfirm: 'Delete "{name}"? This cannot be undone.',
+  removeBlocked: 'This asset is still in use and cannot be deleted here',
+  move: 'Move',
+  moveTitle: 'Move "{name}"',
+  moveUp: 'Up one level',
+  moveHere: 'Move here',
+  moveCurrent: 'Current: {path}',
+  moveRoot: 'Root',
+  pagerInfo: 'Page {page} / {pages}',
+  firstPage: 'First page',
+  prevPage: 'Previous page',
+  nextPage: 'Next page',
+  lastPage: 'Last page',
+  jumpTo: 'Go to page',
+  jumpPlaceholder: 'Page',
+  searching: 'Search "{q}"',
+  clearSearch: 'Clear search',
+  reportTitle: '{count} file(s) failed to upload',
+  copyReport: 'Copy list',
+  copied: 'Copied to clipboard',
+  reasons: {
+    invalid_folder_path: 'Invalid folder name (no control characters, no leading/trailing dots)',
+    folder_too_deep: 'Folder is nested too deep (max 8 levels)',
+    folder_segment_too_long: 'Folder name is too long (max 64 characters per level)',
+    folder_not_found: 'Target folder does not exist',
+    cursor_offset_conflict: 'Conflicting pagination parameters',
+  },
   errors: {
     unauthenticated: 'Session expired — please sign in again',
     forbidden: 'You do not have access to this folder',
@@ -124,6 +337,8 @@ export const EN_MESSAGES: PickerMessages = {
     derivative_failed: 'Original stored, but the thumbnail failed',
     not_found: 'Asset not found or already deleted',
     invalid_request: 'Invalid request',
+    folder_not_empty: 'This folder still contains assets or subfolders',
+    name_taken: 'That name is already taken',
   },
 }
 
@@ -133,10 +348,11 @@ export const MESSAGES: Record<PickerLocale, PickerMessages> = {
   en: EN_MESSAGES,
 }
 
-/** 宿主可以只写要改的那几条（`errors` 是按键合并，不是整表替换）。 */
-export type PickerMessagesOverrides = Partial<Omit<PickerMessages, 'tabs' | 'errors'>> & {
+/** 宿主可以只写要改的那几条（`errors` / `reasons` 是按键合并，不是整表替换）。 */
+export type PickerMessagesOverrides = Partial<Omit<PickerMessages, 'tabs' | 'errors' | 'reasons'>> & {
   tabs?: Partial<PickerMessages['tabs']>
   kinds?: Partial<PickerMessages['kinds']>
+  reasons?: Record<string, string>
   errors?: Record<string, string>
 }
 
@@ -148,7 +364,7 @@ export function formatMessage(template: string, values: Record<string, string | 
 }
 
 /**
- * 解析出最终文案：内置语言包 ← 宿主覆盖（深合并 `tabs` / `errors`）。
+ * 解析出最终文案：内置语言包 ← 宿主覆盖（深合并 `tabs` / `errors` / `reasons`）。
  *
  * ⚠️ 返回的是新对象，不改内置包（否则一个实例改了会污染其它实例）。
  */
@@ -163,6 +379,7 @@ export function resolveMessages(
     ...overrides,
     tabs: { ...base.tabs, ...(overrides.tabs ?? {}) },
     kinds: { ...base.kinds, ...(overrides.kinds ?? {}) },
+    reasons: { ...base.reasons, ...(overrides.reasons ?? {}) },
     errors: { ...base.errors, ...(overrides.errors ?? {}) },
   }
 }

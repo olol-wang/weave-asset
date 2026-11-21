@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ERROR_EVENT, PICK_EVENT, PICK_MANY_EVENT, WeaveAssetPickerElement, defineAssetPicker } from '../src/index.ts'
 import type { PickedAsset } from '../src/index.ts'
-import { createFakeBackend, makeAsset } from './fake-api.ts'
+import { createFakeBackend, makeAsset, type RecordedCall } from './fake-api.ts'
 
 /**
  * 等面板把异步那一步走完（属性变更 → 加载 → 渲染）。
@@ -35,6 +35,50 @@ async function mount(props: Partial<WeaveAssetPickerElement> = {}): Promise<Weav
 /** 读面板内部状态（测试用；typed 访问绕过私有修饰）。 */
 function internals(el: WeaveAssetPickerElement): { items: unknown[]; errorText: string; modalOpen: boolean } {
   return el as unknown as { items: unknown[]; errorText: string; modalOpen: boolean }
+}
+
+/**
+ * 只取打 `/assets` 的调用。
+ *
+ * ⚠️ 0.5.0 起一次加载会打**两个**端点（`/assets` ＋ `/folders`）⇒
+ * `calls.at(-1)` 会抓成文件夹那条，断言就会莫名其妙地失败。
+ */
+function assetCalls(calls: RecordedCall[]): RecordedCall[] {
+  return calls.filter((call) => new URL(call.url, 'http://fake.local').pathname.endsWith('/assets'))
+}
+
+/** 最后一次资产列表调用。 */
+function lastAssetCall(calls: RecordedCall[]): RecordedCall | undefined {
+  return assetCalls(calls).at(-1)
+}
+
+/** 查某个查询参数（解过码，便于断言 `kind=video,audio` 这类值）。 */
+function paramOf(call: RecordedCall | undefined, name: string): string | null {
+  if (!call) return null
+  return new URL(call.url, 'http://fake.local').searchParams.get(name)
+}
+
+/**
+ * 选中第一张并点头部「选择」。
+ *
+ * ⚠️ 0.5.0 的语义变更：**单击 = 选中**（为了露出头部动作条），
+ * 「选用」改成显式第二步（双击卡片是同一件事的快捷方式）。
+ */
+async function chooseFirst(el: WeaveAssetPickerElement): Promise<void> {
+  ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+  await el.updateComplete
+  ;(el.shadowRoot?.querySelector('.actions .btn--primary') as HTMLButtonElement).click()
+}
+
+/** 打开上传菜单（文件上传 / 文件夹上传二选一）。 */
+async function openUploadMenu(el: WeaveAssetPickerElement): Promise<void> {
+  ;(el.shadowRoot?.querySelector('.upload > .btn') as HTMLButtonElement).click()
+  await el.updateComplete
+}
+
+/** 上传菜单里的两个 file input（第 0 个是文件，第 1 个是文件夹）。 */
+function uploadInputs(el: WeaveAssetPickerElement): HTMLInputElement[] {
+  return Array.from(el.shadowRoot?.querySelectorAll<HTMLInputElement>('.menu input[type="file"]') ?? [])
 }
 
 beforeEach(() => {
@@ -67,8 +111,12 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
     await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
 
     expect(backend.calls.length).toBeGreaterThan(0)
-    expect(backend.calls[0]?.method).toBe('GET')
-    expect(backend.calls[0]?.url).toBe('/api/v1/assets?limit=24')
+    const first = assetCalls(backend.calls)[0]
+    expect(first?.method).toBe('GET')
+    // 0.5.0：浏览态必须带 `folder=`（空串 = 只要根）与 `offset`（页码分页）。
+    expect(first?.url).toBe('/api/v1/assets?folder=&limit=24&offset=0')
+    // 同时要拉当前层的文件夹（R16）。
+    expect(backend.calls.some((call) => call.url.includes('/folders?'))).toBe(true)
   })
 
   it('类型筛选走 `kind` 查询参数', async () => {
@@ -83,11 +131,11 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
     el.kind = 'document'
     await settle(el)
 
-    expect(backend.calls.at(-1)?.url).toContain('kind=document')
+    expect(lastAssetCall(backend.calls)?.url).toContain('kind=document')
     expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
   })
 
-  it('游标分页：「加载更多」带上 `cursor`', async () => {
+  it('页码分页：`offset` 按页推进，`total` 决定页数（R15）', async () => {
     const assets = Array.from({ length: 3 }, (_, i) =>
       makeAsset({ id: `01J8ZQ3K7YB2M4N6P8R0T2V4Z${i}`, filename: `p${i}.png` }),
     )
@@ -95,14 +143,17 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
     const el = await mount({ baseUrl: '/api/v1', limit: 2, fetchImpl: backend.fetch })
 
     expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(2)
-    const more = el.shadowRoot?.querySelector('.more') as HTMLButtonElement
-    expect(more).not.toBeNull()
+    // 第 1 / 2 页 · 共 3 项
+    expect(el.shadowRoot?.querySelector('.pager')?.textContent).toContain('第 1 / 2 页')
 
-    more.click()
+    const pagerButtons = Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.pager .btn') ?? [])
+    // [首页, 上一页, 下一页, 末页]
+    pagerButtons[2]?.click()
     await settle(el)
 
-    expect(backend.calls.at(-1)?.url).toContain('cursor=2')
-    expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(3)
+    expect(paramOf(lastAssetCall(backend.calls), 'offset')).toBe('2')
+    expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
+    expect(el.shadowRoot?.querySelector('.pager')?.textContent).toContain('第 2 / 2 页')
   })
 
   it('目录前缀走 `prefix` 查询参数', async () => {
@@ -114,7 +165,7 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
     })
     const el = await mount({ baseUrl: '/api/v1', prefix: '2026/12', fetchImpl: backend.fetch })
 
-    expect(backend.calls.at(-1)?.url).toContain('prefix=2026%2F12')
+    expect(paramOf(lastAssetCall(backend.calls), 'prefix')).toBe('2026/12')
     expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
   })
 
@@ -140,7 +191,7 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
     await settle(el)
     await settle(el)
 
-    expect(backend.calls.at(-1)?.url).toContain('q=alpha')
+    expect(lastAssetCall(backend.calls)?.url).toContain('q=alpha')
     expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
   })
 })
@@ -151,20 +202,20 @@ describe('面板 · 令牌不落在面板手里（N3）', () => {
     const getToken = vi.fn(() => 'token-123')
     await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, getToken })
 
-    expect(getToken).toHaveBeenCalledTimes(1)
-    expect(backend.calls[0]?.headers.authorization).toBe('Bearer token-123')
+    expect(getToken).toHaveBeenCalledTimes(2) // /assets ＋ /folders 各一次
+    expect(assetCalls(backend.calls)[0]?.headers.authorization).toBe('Bearer token-123')
   })
 
   it('宿主还没准备好令牌时不带 Authorization（面板不自己编一个）', async () => {
     const backend = createFakeBackend()
     await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, getToken: () => '' })
 
-    expect(backend.calls[0]?.headers.authorization).toBeUndefined()
+    expect(assetCalls(backend.calls)[0]?.headers.authorization).toBeUndefined()
   })
 })
 
 describe('面板 · 选中（唯一的对外出口）', () => {
-  it('点一张 ⇒ 派 `pick` 事件，detail 是 PickedAsset', async () => {
+  it('单击只选中（露出头部动作条），点「选择」才派 `pick`', async () => {
     const backend = createFakeBackend({
       assets: [
         makeAsset({
@@ -178,18 +229,41 @@ describe('面板 · 选中（唯一的对外出口）', () => {
     })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
 
-    const picked = new Promise<PickedAsset>((resolve) => {
+    let picked = 0
+    el.addEventListener(PICK_EVENT, () => (picked += 1))
+
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    // 0.5.0：单击**不再**直接选用 —— 否则选中态与头部动作条没有存在的意义。
+    expect(picked).toBe(0)
+    expect(el.shadowRoot?.querySelector('.cell')?.getAttribute('aria-selected')).toBe('true')
+
+    const detail = new Promise<PickedAsset>((resolve) => {
       el.addEventListener(PICK_EVENT, (event) => resolve((event as CustomEvent<PickedAsset>).detail))
     })
-    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    ;(el.shadowRoot?.querySelector('.actions .btn--primary') as HTMLButtonElement).click()
 
-    await expect(picked).resolves.toEqual({
+    await expect(detail).resolves.toEqual({
       url: '/media/2026/11/a.png',
       id: '01J8ZQ3K7YB2M4N6P8R0T2V4XA',
       width: 400,
       height: 300,
       alt: '一只猫',
     })
+  })
+
+  it('双击卡片 = 直接选用（老手感的快捷方式）', async () => {
+    const backend = createFakeBackend({ assets: [makeAsset({ url: '/media/2026/11/dbl.png' })] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const picked = new Promise<PickedAsset>((resolve) => {
+      el.addEventListener(PICK_EVENT, (event) => resolve((event as CustomEvent<PickedAsset>).detail))
+    })
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).dispatchEvent(
+      new MouseEvent('dblclick', { bubbles: true }),
+    )
+
+    await expect(picked).resolves.toMatchObject({ url: '/media/2026/11/dbl.png' })
   })
 
   it('`pick` 事件冒泡且能穿过 shadow 边界（宿主在 document 上也能接）', async () => {
@@ -199,7 +273,7 @@ describe('面板 · 选中（唯一的对外出口）', () => {
     const fromDocument = new Promise<boolean>((resolve) => {
       document.addEventListener(PICK_EVENT, () => resolve(true), { once: true })
     })
-    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await chooseFirst(el)
 
     await expect(fromDocument).resolves.toBe(true)
   })
@@ -232,6 +306,8 @@ describe('面板 · 模态入口 pickAsset()（对接 weave-editor 的那一层�
     expect(el.shadowRoot?.querySelector('.overlay')).not.toBeNull()
 
     ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('.actions .btn--primary') as HTMLButtonElement).click()
 
     await expect(pending).resolves.toMatchObject({ url: '/media/2026/11/pick.png' })
     expect(el.shadowRoot?.querySelector('.overlay')).toBeNull()
@@ -321,7 +397,8 @@ describe('面板 · 上传（场景 B）', () => {
     })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowUpload: true })
 
-    const input = el.shadowRoot?.querySelector('.upload input') as HTMLInputElement
+    await openUploadMenu(el)
+    const input = uploadInputs(el)[0] as HTMLInputElement
     const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'new.png', { type: 'image/png' })
     Object.defineProperty(input, 'files', { value: [file], configurable: true })
     input.dispatchEvent(new Event('change'))
@@ -345,14 +422,17 @@ describe('面板 · 上传（场景 B）', () => {
     })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowUpload: true })
 
-    const input = el.shadowRoot?.querySelector('.upload input') as HTMLInputElement
+    await openUploadMenu(el)
+    const input = uploadInputs(el)[0] as HTMLInputElement
     const file = new File([new Uint8Array([1])], 'big.png', { type: 'image/png' })
     Object.defineProperty(input, 'files', { value: [file], configurable: true })
     input.dispatchEvent(new Event('change'))
     await settle(el)
     await settle(el)
 
-    expect(el.shadowRoot?.querySelector('.error')?.textContent).toContain('20 MB')
+    // 0.5.0：单个文件失败进「失败清单」（不打断整批），不落全局错误条。
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.report pre')).not.toBeNull(), { timeout: 3000 })
+    expect(el.shadowRoot?.querySelector('.report pre')?.textContent).toContain('20 MB')
   })
 
   it('没开 allowUpload 就不出现上传入口', async () => {
@@ -444,7 +524,7 @@ describe('面板 · 无障碍与主题（票 10）', () => {
     await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
     const css = WeaveAssetPickerElement.styles.toString()
     expect(css).toContain('--wa-accent')
-    expect(css).toContain('prefers-color-scheme')
+    expect(css).toContain('light-dark(')
     expect(css).toContain(':host')
   })
 })
@@ -498,6 +578,8 @@ describe('面板 · 媒体地址解析（R12 的落点）', () => {
       el.addEventListener(PICK_EVENT, (event) => resolve((event as CustomEvent<PickedAsset>).detail))
     })
     ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('.actions .btn--primary') as HTMLButtonElement).click()
 
     await expect(picked).resolves.toMatchObject({ url: '/media/2026/11/rel.png' })
   })
@@ -573,6 +655,8 @@ describe('面板 · 多选（pick-many）', () => {
     const pending = el.pickAsset()
     await settle(el)
     ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('.actions .btn--primary') as HTMLButtonElement).click()
 
     await expect(pending).resolves.toMatchObject({ url: '/media/2026/11/m1.png' })
   })
@@ -632,7 +716,7 @@ describe('面板 · 拖拽与粘贴上传', () => {
   // ⚠️ 一律从**面板内部**派发（真拖拽的 target 是内部节点，不是宿主）：
   //    这样顺带证明监听挂在 shadow root 上、不依赖事件的 `composed` 语义。
   const inner = (el: HTMLElement): Element => {
-    const node = el.shadowRoot?.querySelector('.toolbar')
+    const node = el.shadowRoot?.querySelector('.topbar')
     if (!node) throw new Error('面板内部节点还没渲染出来')
     return node
   }
@@ -791,7 +875,7 @@ describe('面板 · 五类资产与主题（v0.4.0）', () => {
     expect(cells.length).toBe(2)
     // 一张 <img> 都不该有（视频没有派生图，塞 img 只会裂）
     expect(el.shadowRoot?.querySelectorAll('.thumb img').length).toBe(0)
-    expect(el.shadowRoot?.querySelectorAll('.placeholder .glyph').length).toBe(2)
+    expect(el.shadowRoot?.querySelectorAll('.placeholder svg').length).toBe(2)
     const text = el.shadowRoot?.textContent ?? ''
     expect(text).toContain('视频')
     expect(text).toContain('音频')
@@ -848,7 +932,8 @@ describe('面板 · 五类资产与主题（v0.4.0）', () => {
     const backend = createFakeBackend()
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'image', allowUpload: true })
 
-    const accept = el.shadowRoot?.querySelector<HTMLInputElement>('input[type=file]')?.getAttribute('accept') ?? ''
+    await openUploadMenu(el)
+    const accept = uploadInputs(el)[0]?.getAttribute('accept') ?? ''
     expect(accept).toContain('image/png')
     expect(accept).not.toContain('video/')
   })
@@ -857,35 +942,41 @@ describe('面板 · 五类资产与主题（v0.4.0）', () => {
     const backend = createFakeBackend()
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'video,audio', allowUpload: true })
 
-    const accept = el.shadowRoot?.querySelector<HTMLInputElement>('input[type=file]')?.getAttribute('accept') ?? ''
+    await openUploadMenu(el)
+    const accept = uploadInputs(el)[0]?.getAttribute('accept') ?? ''
     expect(accept).toContain('video/mp4')
     expect(accept).toContain('audio/mpeg')
     expect(accept).not.toContain('image/png')
   })
 })
 
-  it('kind 非空时**不渲染**切类 tab（宿主指定类型 = 锁定，用户不能绕到「全部」）', async () => {
+  it('锁定成单一类型时**整栏隐藏**（没有可切换的东西，省出宽度）', async () => {
     const backend = createFakeBackend({ assets: [makeAsset({ id: 'v1', kind: 'video', mime: 'video/mp4', filename: 'clip.mp4', width: null, height: null }), makeAsset({ id: 'a1', kind: 'audio', mime: 'audio/mpeg', filename: 'voice.mp3', width: null, height: null })] })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'image' })
 
-    // 0 个切类按钮 —— 否则用户点「全部」就能把 mp4 填进 <img>
-    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(0)
+    // 0 个分类（连「全部」都没有）—— 否则用户点「全部」就能把 mp4 填进 <img>
+    expect(el.shadowRoot?.querySelectorAll('.nav-item').length).toBe(0)
+    expect(el.shadowRoot?.querySelector('.sidebar')).toBeNull()
     // 搜索框与计数仍在（锁的是类型，不是整个工具栏）
     expect(el.shadowRoot?.querySelector('input.search')).toBeTruthy()
   })
 
-  it('kind 为空时保留全部五个切类 tab', async () => {
+  it('kind 为空时侧栏列全部 / 图片 / 视频 / 音频 / 文档', async () => {
     const backend = createFakeBackend({ assets: [makeAsset({ id: 'v1', kind: 'video', mime: 'video/mp4', filename: 'clip.mp4', width: null, height: null })] })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
 
-    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(5)
+    expect(el.shadowRoot?.querySelectorAll('.nav-item').length).toBe(5)
+    expect(el.shadowRoot?.querySelector('.nav-item[aria-current="page"]')?.textContent).toContain('全部')
   })
 
-  it('多值 kind 同样锁定（媒体入口是一个入口，但不能切到图片）', async () => {
+  it('多值 kind 只列允许的分类（媒体入口能切视频/音频，切不到图片）', async () => {
     const backend = createFakeBackend({ assets: [makeAsset({ id: 'v1', kind: 'video', mime: 'video/mp4', filename: 'clip.mp4', width: null, height: null }), makeAsset({ id: 'a1', kind: 'audio', mime: 'audio/mpeg', filename: 'voice.mp3', width: null, height: null })] })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, kind: 'video,audio' })
 
-    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(0)
+    const labels = Array.from(el.shadowRoot?.querySelectorAll('.nav-item') ?? []).map((item) =>
+      item.textContent?.trim(),
+    )
+    expect(labels).toEqual(['全部', '视频', '音频'])
   })
 
 describe('面板 · 用户切类 ≠ 宿主锁定（0.4.2 回归）', () => {
@@ -897,7 +988,7 @@ describe('面板 · 用户切类 ≠ 宿主锁定（0.4.2 回归）', () => {
 
   /** 按可见文案点一个切类 tab（文案来自内置中文包）。 */
   async function clickTab(el: WeaveAssetPickerElement, label: string): Promise<void> {
-    const target = Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('button.tab') ?? []).find(
+    const target = Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.nav-item') ?? []).find(
       (button) => button.textContent?.trim() === label,
     )
     expect(target, `没找到「${label}」按钮`).toBeTruthy()
@@ -905,9 +996,10 @@ describe('面板 · 用户切类 ≠ 宿主锁定（0.4.2 回归）', () => {
     await settle(el)
   }
 
-  const tabStates = (el: WeaveAssetPickerElement): Array<string | null> =>
-    Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('button.tab') ?? []).map((button) =>
-      button.getAttribute('aria-pressed'),
+  /** 侧栏各分类的高亮状态（`aria-current="page"` ⇔ 当前项）。 */
+  const tabStates = (el: WeaveAssetPickerElement): string[] =>
+    Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.nav-item') ?? []).map((button) =>
+      button.getAttribute('aria-current') === 'page' ? 'true' : 'false',
     )
 
   /*
@@ -922,7 +1014,7 @@ describe('面板 · 用户切类 ≠ 宿主锁定（0.4.2 回归）', () => {
 
     await clickTab(el, '视频')
 
-    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(5)
+    expect(el.shadowRoot?.querySelectorAll('.nav-item').length).toBe(5)
     expect(tabStates(el)).toEqual(['false', 'false', 'true', 'false', 'false'])
   })
 
@@ -956,11 +1048,11 @@ describe('面板 · 用户切类 ≠ 宿主锁定（0.4.2 回归）', () => {
     await clickTab(el, '音频')
     el.kind = 'image'
     await settle(el)
-    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(0)
+    expect(el.shadowRoot?.querySelectorAll('.nav-item').length).toBe(0)
 
     el.kind = ''
     await settle(el)
-    expect(el.shadowRoot?.querySelectorAll('button.tab').length).toBe(5)
+    expect(el.shadowRoot?.querySelectorAll('.nav-item').length).toBe(5)
   })
 
   it('模态每次打开都从「全部」开始（上一轮的筛选不残留）', async () => {
@@ -976,6 +1068,267 @@ describe('面板 · 用户切类 ≠ 宿主锁定（0.4.2 回归）', () => {
     // 收尾：取消这次模态，别让 Promise 悬挂
     ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement | null)?.click()
     await expect(pending).resolves.toBeNull()
+  })
+})
+
+describe('面板 · 素材文件夹（R13 / R14 / R16）', () => {
+  it('文件夹块先于资产渲染，点进去会带 `folder=` 并显示面包屑', async () => {
+    const backend = createFakeBackend({
+      folders: ['photos', 'photos/2024', 'archive'],
+      assets: [
+        makeAsset({ id: 'root1', filename: 'root.png', folder: '' }),
+        makeAsset({ id: 'p1', filename: 'in-photos.png', folder: 'photos' }),
+      ],
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    // 根层：两个文件夹块 + 根下的那张图
+    expect(el.shadowRoot?.querySelectorAll('.folder__open').length).toBe(2)
+    expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
+
+    // 进 photos（直接子级按 path 升序 ⇒ 第一个是 archive，不能盲点）
+    const photosTile = Array.from(
+      el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.folder__open') ?? [],
+    ).find((tile) => tile.textContent?.includes('photos'))
+    photosTile?.click()
+    await settle(el)
+
+    expect(paramOf(lastAssetCall(backend.calls), 'folder')).toBe('photos')
+    expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
+    expect(el.shadowRoot?.querySelector('.crumbs')?.textContent).toContain('photos')
+    // photos 下还有一个子文件夹 2024
+    expect(el.shadowRoot?.querySelectorAll('.folder__open').length).toBe(1)
+  })
+
+  it('面包屑能回到根（`folder=` 空串，不是「不限」）', async () => {
+    const backend = createFakeBackend({ folders: ['photos'] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    ;(el.shadowRoot?.querySelector('.folder__open') as HTMLButtonElement).click()
+    await settle(el)
+    expect(paramOf(lastAssetCall(backend.calls), 'folder')).toBe('photos')
+
+    ;(el.shadowRoot?.querySelector('.crumbs .crumb') as HTMLButtonElement).click()
+    await settle(el)
+    // ⚠️ 必须是空串（根），不能是 null（不限）—— 否则根会显示「全部文件夹」的资产。
+    expect(paramOf(lastAssetCall(backend.calls), 'folder')).toBe('')
+  })
+
+  it('空文件夹给的是「这个文件夹是空的」，不是「还没有素材」', async () => {
+    const backend = createFakeBackend({ folders: ['empty'], assets: [] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    ;(el.shadowRoot?.querySelector('.folder__open') as HTMLButtonElement).click()
+    await settle(el)
+
+    expect(el.shadowRoot?.querySelector('.empty')?.textContent).toContain('这个文件夹是空的')
+  })
+
+  it('搜索是**全局**的：搜索态不传 `folder`，并隐藏文件夹块', async () => {
+    vi.useFakeTimers()
+    const backend = createFakeBackend({
+      folders: ['photos'],
+      assets: [makeAsset({ filename: 'alpha.png', folder: 'photos' })],
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    ;(el.shadowRoot?.querySelector('.folder__open') as HTMLButtonElement).click()
+    await settle(el)
+
+    const input = el.shadowRoot?.querySelector('.search') as HTMLInputElement
+    input.value = 'alpha'
+    input.dispatchEvent(new Event('input'))
+    await vi.advanceTimersByTimeAsync(300)
+    vi.useRealTimers()
+    await settle(el)
+
+    const call = lastAssetCall(backend.calls)
+    expect(paramOf(call, 'q')).toBe('alpha')
+    expect(new URL(String(call?.url), 'http://fake.local').searchParams.has('folder')).toBe(false)
+    expect(el.shadowRoot?.querySelectorAll('.folder__open').length).toBe(0)
+    expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
+  })
+
+  it('新建文件夹：路径拼在**当前目录**下（不是永远建在根）', async () => {
+    const backend = createFakeBackend({ folders: ['photos'] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowManage: true })
+
+    ;(el.shadowRoot?.querySelector('.folder__open') as HTMLButtonElement).click()
+    await settle(el)
+
+    const newFolder = Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.topbar .btn') ?? []).find(
+      (button) => button.textContent?.includes('新建文件夹'),
+    )
+    newFolder?.click()
+    await el.updateComplete
+
+    const input = el.shadowRoot?.querySelector('.dialog--create input') as HTMLInputElement
+    input.value = '2024'
+    ;(el.shadowRoot?.querySelector('.dialog--create .btn--primary') as HTMLButtonElement).click()
+    await settle(el)
+    await settle(el)
+
+    const post = backend.calls.find((call) => call.method === 'POST' && call.url.includes('/folders'))
+    expect(JSON.parse(String(post?.body))).toEqual({ path: 'photos/2024' })
+  })
+
+  it('删除非空文件夹 ⇒ 把 `folder_not_empty` 翻译成人话（留在对话框里）', async () => {
+    const backend = createFakeBackend({
+      folders: ['busy'],
+      assets: [makeAsset({ folder: 'busy' })],
+      folderDeleteFailWith: { status: 409, code: 'folder_not_empty' },
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowManage: true })
+
+    ;(el.shadowRoot?.querySelector('.folder__del') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('.dialog--remove-folder .btn--danger') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.dialog__error')).not.toBeNull(), {
+      timeout: 3000,
+    })
+
+    expect(el.shadowRoot?.querySelector('.dialog__error')?.textContent).toContain('不能删除')
+  })
+
+  it('侧栏可收起（`data-collapsed` 驱动宽度）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+
+    expect(el.shadowRoot?.querySelector('.layout')?.getAttribute('data-collapsed')).toBe('false')
+    ;(el.shadowRoot?.querySelector('.sidebar__toggle') as HTMLButtonElement).click()
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.layout')?.getAttribute('data-collapsed')).toBe('true')
+  })
+})
+
+describe('面板 · 管理动作（allow-manage + canDelete，ADR-0006）', () => {
+  const one = () => makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2MG01', filename: 'target.png' })
+
+  it('没开 allow-manage ⇒ 只有选择/查看/下载，没有改名/移动/删除', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend({ assets: [one()] }).fetch })
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+
+    expect(el.shadowRoot?.querySelector('button[aria-label="改名"]')).toBeNull()
+    expect(el.shadowRoot?.querySelector('button[aria-label="移动"]')).toBeNull()
+    expect(el.shadowRoot?.querySelector('button[aria-label="删除"]')).toBeNull()
+  })
+
+  it('开了 allow-manage 但**没给 canDelete** ⇒ 仍然不渲染删除按钮（D8）', async () => {
+    const el = await mount({
+      baseUrl: '/api/v1',
+      fetchImpl: createFakeBackend({ assets: [one()] }).fetch,
+      allowManage: true,
+    })
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+
+    expect(el.shadowRoot?.querySelector('button[aria-label="改名"]')).not.toBeNull()
+    expect(el.shadowRoot?.querySelector('button[aria-label="移动"]')).not.toBeNull()
+    expect(el.shadowRoot?.querySelector('button[aria-label="删除"]')).toBeNull()
+  })
+
+  it('canDelete 返回 false ⇒ 不弹确认框，只给一句提示', async () => {
+    const el = await mount({
+      baseUrl: '/api/v1',
+      fetchImpl: createFakeBackend({ assets: [one()] }).fetch,
+      allowManage: true,
+      canDelete: () => false,
+    })
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('button[aria-label="删除"]') as HTMLButtonElement).click()
+    await settle(el)
+
+    expect(el.shadowRoot?.querySelector('.dialog--delete')).toBeNull()
+    expect(el.shadowRoot?.querySelector('.notice')?.textContent).toContain('不能在这里删除')
+  })
+
+  it('canDelete 放行 ⇒ 确认后真的 DELETE，并从列表里消失', async () => {
+    const backend = createFakeBackend({ assets: [one()] })
+    const el = await mount({
+      baseUrl: '/api/v1',
+      fetchImpl: backend.fetch,
+      allowManage: true,
+      canDelete: () => true,
+    })
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('button[aria-label="删除"]') as HTMLButtonElement).click()
+    // ⚠️ `askDelete` 是异步的（要 `await canDelete(asset)`）⇒ 等确认框真的出现再点。
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.dialog--delete')).not.toBeNull(), {
+      timeout: 3000,
+    })
+    ;(el.shadowRoot?.querySelector('.dialog--delete .btn--danger') as HTMLButtonElement).click()
+
+    await vi.waitFor(() => expect(backend.assets.length).toBe(0), { timeout: 3000 })
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(0), {
+      timeout: 3000,
+    })
+    expect(backend.calls.some((call) => call.method === 'DELETE' && call.url.includes('/assets/'))).toBe(true)
+  })
+
+  it('改名 ⇒ PATCH `filename`（不动地址）', async () => {
+    const backend = createFakeBackend({ assets: [one()] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowManage: true })
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('button[aria-label="改名"]') as HTMLButtonElement).click()
+    await el.updateComplete
+
+    const input = el.shadowRoot?.querySelector('.dialog--rename input') as HTMLInputElement
+    input.value = 'renamed.png'
+    ;(el.shadowRoot?.querySelector('.dialog--rename .btn--primary') as HTMLButtonElement).click()
+    await settle(el)
+    await settle(el)
+
+    const patch = backend.calls.find((call) => call.method === 'PATCH')
+    expect(JSON.parse(String(patch?.body))).toEqual({ filename: 'renamed.png' })
+    expect(backend.assets[0]?.url).toContain('/media/2026/11/')
+  })
+
+  it('移动 ⇒ PATCH `folder`，且 URL 不变（R14 / R2）', async () => {
+    const backend = createFakeBackend({ assets: [one()], folders: ['archive'] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowManage: true })
+    const originalUrl = backend.assets[0]?.url
+
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('button[aria-label="移动"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.move__item')).not.toBeNull(), {
+      timeout: 3000,
+    })
+
+    ;(el.shadowRoot?.querySelector('.move__item') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('.dialog--move .btn--primary') as HTMLButtonElement).click()
+    await settle(el)
+    await settle(el)
+
+    const patch = backend.calls.find((call) => call.method === 'PATCH')
+    expect(JSON.parse(String(patch?.body))).toEqual({ folder: 'archive' })
+    expect(backend.assets[0]?.folder).toBe('archive')
+    expect(backend.assets[0]?.url).toBe(originalUrl)
+  })
+})
+
+describe('面板 · 文件夹上传（保留子目录结构）', () => {
+  it('按 `webkitRelativePath` 逐段建目录（photos/2024/a.png ⇒ folder=photos/2024）', async () => {
+    const backend = createFakeBackend({ uploaded: makeAsset({ filename: 'a.png' }) })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowUpload: true })
+    await openUploadMenu(el)
+
+    const file = new File([new Uint8Array([0x89, 0x50])], 'a.png', { type: 'image/png' })
+    Object.defineProperty(file, 'webkitRelativePath', { value: 'photos/2024/a.png', configurable: true })
+
+    const input = uploadInputs(el)[1] as HTMLInputElement
+    Object.defineProperty(input, 'files', { value: [file], configurable: true })
+    input.dispatchEvent(new Event('change'))
+
+    await vi.waitFor(() => expect(backend.calls.some((call) => call.method === 'POST')).toBe(true), {
+      timeout: 3000,
+    })
+    const post = backend.calls.find((call) => call.method === 'POST')
+    expect(((post?.body as FormData).get('folder') as string) ?? '').toBe('photos/2024')
   })
 })
 

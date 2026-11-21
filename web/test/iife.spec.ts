@@ -51,7 +51,10 @@ describe.skipIf(!existsSync(iifePath))('产物 · IIFE（一个 <script> 标签�
 
     await el.ready
     await vi.waitFor(() => expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1))
+    // 0.5.0：单击只选中 ⇒ 还要点头部「选择」（双击卡片是快捷方式）。
     ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.actions .btn--primary')).not.toBeNull())
+    ;(el.shadowRoot?.querySelector('.actions .btn--primary') as HTMLButtonElement).click()
 
     await expect(picked).resolves.toMatchObject({ url: expect.stringContaining('/media/') })
   })

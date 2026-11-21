@@ -55,6 +55,9 @@ describe('在 Vue 宿主里（A3 前半句）', () => {
     expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
 
     ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    // 0.5.0 起单击只选中 ⇒ 还要点头部「选择」（双击卡片是快捷方式）。
+    ;(el.shadowRoot?.querySelector('.actions .btn--primary') as HTMLButtonElement).click()
 
     expect(picked.value).toMatchObject({ url: '/media/2026/11/vue-host.png', width: 640, height: 480 })
     app.unmount()
