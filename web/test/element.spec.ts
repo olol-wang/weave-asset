@@ -446,6 +446,72 @@ describe('面板 · 大图预览', () => {
     await expect(pending).resolves.toBeNull()
   })
 
+  it('图片预览可以缩放：范围 50%–400%，百分比按钮就是重置键', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+
+    const value = () => el.shadowRoot?.querySelector('.preview__zoom-value')?.textContent?.trim()
+    const btn = (label: string) =>
+      el.shadowRoot?.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement
+
+    expect(value()).toBe('100%')
+    btn('放大').click()
+    await el.updateComplete
+    expect(value()).toBe('125%')
+    btn('缩小').click()
+    btn('缩小').click()
+    await el.updateComplete
+    expect(value()).toBe('75%')
+
+    // 上限 400%（不能无限放大）
+    for (let i = 0; i < 20; i += 1) {
+      btn('放大').click()
+      await el.updateComplete
+    }
+    expect(value()).toBe('400%')
+    expect(btn('放大').disabled).toBe(true)
+
+    // 下限 50%（不能缩到看不见）
+    for (let i = 0; i < 30; i += 1) {
+      btn('缩小').click()
+      await el.updateComplete
+    }
+    expect(value()).toBe('50%')
+    expect(btn('缩小').disabled).toBe(true)
+
+    ;(el.shadowRoot?.querySelector('.preview__zoom-value') as HTMLButtonElement).click()
+    await el.updateComplete
+    expect(value()).toBe('100%')
+  })
+
+  it('重新打开预览回到 100%（上一张的缩放不残留）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('button[aria-label="放大"]') as HTMLButtonElement).click()
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.preview__zoom-value')?.textContent?.trim()).toBe('125%')
+
+    ;(el.shadowRoot?.querySelector('.modal--preview .modal__close') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.preview__zoom-value')?.textContent?.trim()).toBe('100%')
+  })
+
+  it('视频/音频预览不显示缩放控件（缩放只对图片有意义）', async () => {
+    const backend = createFakeBackend({
+      assets: [makeAsset({ kind: 'video', mime: 'video/mp4', filename: 'clip.mp4', width: null, height: null })],
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+
+    expect(el.shadowRoot?.querySelector('video')).not.toBeNull()
+    expect(el.shadowRoot?.querySelector('.preview__zoom')).toBeNull()
+  })
+
   it('预览层里按 Esc 能关掉', async () => {
     const backend = createFakeBackend()
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })

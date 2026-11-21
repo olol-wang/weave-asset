@@ -146,6 +146,16 @@ export interface PickerMessages {
   /** 跳页输入框占位符。 */
   jumpPlaceholder: string
 
+  // ── 图片预览缩放 ───────────────────────────────────────
+  /** 缩放控件组的无障碍名称。 */
+  zoomLabel: string
+  /** 放大。 */
+  zoomIn: string
+  /** 缩小。 */
+  zoomOut: string
+  /** 重置为 100%（适应窗口）。 */
+  zoomReset: string
+
   // ── 上传结果 ──────────────────────────────────────────
   /** 搜索态提示，格式 `搜索「{q}」`。 */
   searching: string
@@ -225,6 +235,10 @@ export const ZH_MESSAGES: PickerMessages = {
   lastPage: '末页',
   jumpTo: '跳转到指定页',
   jumpPlaceholder: '页码',
+  zoomLabel: '图片缩放',
+  zoomIn: '放大',
+  zoomOut: '缩小',
+  zoomReset: '重置为适应窗口（100%）',
   searching: '搜索「{q}」',
   clearSearch: '清除搜索',
   reportTitle: '{count} 个文件上传失败',
@@ -314,6 +328,10 @@ export const EN_MESSAGES: PickerMessages = {
   lastPage: 'Last page',
   jumpTo: 'Go to page',
   jumpPlaceholder: 'Page',
+  zoomLabel: 'Image zoom',
+  zoomIn: 'Zoom in',
+  zoomOut: 'Zoom out',
+  zoomReset: 'Reset to fit (100%)',
   searching: 'Search "{q}"',
   clearSearch: 'Clear search',
   reportTitle: '{count} file(s) failed to upload',

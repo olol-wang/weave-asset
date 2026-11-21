@@ -67,6 +67,21 @@ const SEARCH_DEBOUNCE = 300
 const NOTICE_MS = 3000
 
 /**
+ * 预览缩放的**上下限**（100% = 适应窗口）。
+ *
+ * ⚠️ 为什么基准是「适应窗口」而不是自然像素：素材里既有 8×8 的占位图，
+ * 也有 4000px 的原图 —— 以自然像素为 100% 时，前者永远是个点、后者一开就巨大。
+ * 以「适应窗口」为 100% 对两者都合理；放大后用容器滚动查看（不引入拖拽，
+ * 滚动条本身就是键盘可达的平移手段）。
+ */
+const PREVIEW_ZOOM_MIN = 0.5
+const PREVIEW_ZOOM_MAX = 4
+const PREVIEW_ZOOM_STEP = 0.25
+
+/** 小图放大的**长边上限**（避免把 8×8 的图标糊成半屏）。 */
+const PREVIEW_UPSCALE_MAX_PX = 240
+
+/**
  * 内联图标（Lucide 风格，`stroke=currentColor`）。
  *
  * ⚠️ 为什么不用 emoji / 图标字体 / 外部 sprite：
@@ -104,6 +119,8 @@ const ICONS: Record<string, string> = {
   chevronDown: '<path d="m6 10 6 6 6-6" />',
   chevronUp: '<path d="m6 14 6-6 6 6" />',
   cornerUp: '<path d="M9 5 4 10l5 5" /><path d="M4 10h11a5 5 0 0 1 5 5v4" />',
+  plus: '<path d="M12 5v14M5 12h14" />',
+  minus: '<path d="M5 12h14" />',
 }
 
 /**
@@ -200,10 +217,23 @@ function extOf(filename: string): string {
  * ⚠️ 视频**没有**服务端生成的首帧缩略图（D4：派生图只对图片）⇒ 这是宿主/用户
  *    能看到的第一个画面，不是「缓存没命中」。
  */
-function renderPreviewBody(asset: Asset, src: string): unknown {
+function renderPreviewBody(
+  asset: Asset,
+  src: string,
+  /** 图片分支的缩放内联样式 + 加载回调（量 100% 基准要用 naturalWidth）。 */
+  image: { style: string; onLoad: () => void },
+): unknown {
   switch (asset.kind) {
     case 'image':
-      return html`<img src=${src} alt=${altOf(asset)} />`
+      return html`<div class="preview__stage">
+        <img
+          class="preview__img"
+          src=${src}
+          alt=${altOf(asset)}
+          style=${image.style}
+          @load=${image.onLoad}
+        />
+      </div>`
     case 'video':
       return html`<video src=${src} controls preload="metadata"></video>`
     case 'audio':
@@ -294,6 +324,8 @@ export class WeaveAssetPickerElement extends LitElement {
     activeIndex: { state: true },
     query: { state: true },
     previewAsset: { state: true },
+    previewZoom: { state: true },
+    previewBase: { state: true },
     modalOpen: { state: true },
     dragging: { state: true },
     filter: { state: true },
@@ -352,6 +384,10 @@ export class WeaveAssetPickerElement extends LitElement {
   declare private query: string
   /** 正在预览的大图（null = 没开预览层）。 */
   declare private previewAsset: Asset | null
+  /** 预览缩放倍数（1 = 适应窗口；范围见 PREVIEW_ZOOM_MIN/MAX）。 */
+  declare private previewZoom: number
+  /** 预览图在 100% 时的像素尺寸（量出来之前是 null，此时交给 CSS 自适应）。 */
+  declare private previewBase: { w: number; h: number } | null
   /** 模态选择模式是否打开（`pickAsset()` 用）。 */
   declare private modalOpen: boolean
   /** 是否正有文件被拖到面板上。 */
@@ -434,6 +470,8 @@ export class WeaveAssetPickerElement extends LitElement {
     this.activeIndex = 0
     this.query = ''
     this.previewAsset = null
+    this.previewZoom = 1
+    this.previewBase = null
     this.modalOpen = false
     this.dragging = false
     this.filter = ''
@@ -481,6 +519,7 @@ export class WeaveAssetPickerElement extends LitElement {
     root.removeEventListener('dragleave', this.onDragLeave)
     root.removeEventListener('drop', this.onDrop)
     root.removeEventListener('paste', this.onPaste)
+    window.removeEventListener('resize', this.onPreviewResize)
     if (this.searchTimer) clearTimeout(this.searchTimer)
     if (this.noticeTimer) clearTimeout(this.noticeTimer)
   }
@@ -509,6 +548,14 @@ export class WeaveAssetPickerElement extends LitElement {
       changed.has('fetchImpl')
     ) {
       this.queueReload()
+    }
+    /*
+     * 预览打开后要量一次「100% = 适应窗口」的基准。
+     * ⚠️ 不能在 updated() 里同步写 reactive state（lit 会警告「scheduled an update
+     *    after an update completed」）⇒ 延到本轮更新完成之后。
+     */
+    if (this.previewAsset && !this.previewBase) {
+      void this.updateComplete.then(() => this.measurePreview())
     }
     // 列数在方向键按下时**按需**计算（见 `gridColumns` 的注释）。
   }
@@ -1135,14 +1182,77 @@ export class WeaveAssetPickerElement extends LitElement {
     // ⚠️ 别让点击冒到卡片上（那会改选中态）。
     event.stopPropagation()
     this.lastFocused = (event.currentTarget as Element | null) ?? null
+    // 每次打开都从「适应窗口」开始，并且重新量一次基准尺寸。
+    this.previewZoom = 1
+    this.previewBase = null
     this.previewAsset = asset
+    window.addEventListener('resize', this.onPreviewResize)
   }
 
   private closePreview(): void {
     this.previewAsset = null
+    this.previewZoom = 1
+    this.previewBase = null
+    window.removeEventListener('resize', this.onPreviewResize)
     const target = this.lastFocused
     this.lastFocused = null
     if (target instanceof HTMLElement) target.focus()
+  }
+
+  /** 窗口尺寸变了 ⇒ 100% 的基准也跟着变（重新量一次）。 */
+  private onPreviewResize = (): void => {
+    if (!this.previewAsset) return
+    this.previewBase = null
+    void this.updateComplete.then(() => this.measurePreview())
+  }
+
+  /** 缩放一档（夹在上下限之间；步进 25%，用整数百分比避免浮点误差）。 */
+  private setPreviewZoom(next: number): void {
+    const percent = Math.round(next * 100)
+    const clamped = Math.min(PREVIEW_ZOOM_MAX * 100, Math.max(PREVIEW_ZOOM_MIN * 100, percent))
+    this.previewZoom = clamped / 100
+  }
+
+  /**
+   * 量出「100% ＝ 适应窗口」时图片的像素尺寸。
+   *
+   * ⚠️ 上限：小图最多放大到长边 240px（8×8 占位图不该糊成半屏）；
+   *    大图照常缩小到能放进舞台。量不到（happy-dom / 还没加载）就保持 null，
+   *    此时模板不带内联尺寸，交给 CSS 的 max-width/max-height 自适应。
+   */
+  private measurePreview(): void {
+    if (!this.previewAsset) return
+    const stage = this.shadowRoot?.querySelector('.preview__stage') as HTMLElement | null
+    const img = this.shadowRoot?.querySelector('.preview__img') as HTMLImageElement | null
+    if (!stage || !img) return
+    const naturalW = img.naturalWidth || this.previewAsset.width || 0
+    const naturalH = img.naturalHeight || this.previewAsset.height || 0
+    const boxW = stage.clientWidth
+    const boxH = stage.clientHeight
+    if (!naturalW || !naturalH || !boxW || !boxH) return
+    const fit = Math.min(boxW / naturalW, boxH / naturalH)
+    const upscaleCap = Math.max(1, PREVIEW_UPSCALE_MAX_PX / Math.max(naturalW, naturalH))
+    const scale = Math.min(fit, upscaleCap)
+    const next = {
+      w: Math.max(1, Math.round(naturalW * scale)),
+      h: Math.max(1, Math.round(naturalH * scale)),
+    }
+    if (this.previewBase?.w === next.w && this.previewBase?.h === next.h) return
+    this.previewBase = next
+  }
+
+  /** 预览图的内联尺寸（没量到基准时返回空串，交给 CSS）。 */
+  private previewImgStyle(): string {
+    const base = this.previewBase
+    if (!base) return ''
+    const width = Math.round(base.w * this.previewZoom)
+    const height = Math.round(base.h * this.previewZoom)
+    return `width:${width}px;height:${height}px;max-width:none;max-height:none;`
+  }
+
+  /** 图片加载完 ⇒ 有了 naturalWidth/Height，可以量基准了。 */
+  private onPreviewImageLoad = (): void => {
+    void this.updateComplete.then(() => this.measurePreview())
   }
 
   private get modalRoot(): HTMLElement | null {
@@ -2144,15 +2254,41 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     /* ── 预览 ─────────────────────────────────────────────── */
-    .preview img {
+    /*
+     * 缩放舞台：固定视口 + 滚动条。
+     * ⚠️ 用 place-items: safe center —— 普通 center 在内容大于容器时会把上/左边裁掉，
+     *    滚动条也拉不回来（safe 关键字让溢出时退回 start）。
+     */
+    .preview__stage {
+      display: grid;
+      place-items: safe center;
+      width: 100%;
+      height: min(60vh, 560px);
+      min-height: 220px;
+      overflow: auto;
+      border-radius: 8px;
+      background: var(--wa-surface-2);
+    }
+    .preview__img {
       display: block;
       max-width: 100%;
-      max-height: 62vh;
-      /* 小图（比如 8×8 的占位图标）在预览里也要看得见 —— 只是 CSS 放大，不重新编码。 */
-      min-width: 120px;
-      min-height: 120px;
-      margin: 0 auto;
+      max-height: 100%;
       object-fit: contain;
+    }
+    .preview__tools {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: auto;
+    }
+    .preview__zoom {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .preview__zoom-value {
+      min-width: 56px;
+      font-variant-numeric: tabular-nums;
     }
     .preview video {
       display: block;
@@ -2727,6 +2863,48 @@ export class WeaveAssetPickerElement extends LitElement {
     </footer>`
   }
 
+  /**
+   * 图片预览的缩放控件。
+   *
+   * 100% ＝ **适应窗口**（不是自然像素）—— 理由见 `PREVIEW_ZOOM_MIN` 的注释。
+   * 中间那个百分比按钮**就是重置键**（点回 100%），比再塞一个「1:1」图标更省地方。
+   */
+  private renderZoomControls(): TemplateResult {
+    const t = this.t
+    const percent = Math.round(this.previewZoom * 100)
+    return html`<div class="preview__zoom" role="group" aria-label=${t.zoomLabel}>
+      <button
+        class="btn btn--icon"
+        type="button"
+        aria-label=${t.zoomOut}
+        title=${t.zoomOut}
+        ?disabled=${percent <= PREVIEW_ZOOM_MIN * 100}
+        @click=${() => this.setPreviewZoom(this.previewZoom - PREVIEW_ZOOM_STEP)}
+      >
+        ${icon('minus', 14)}
+      </button>
+      <button
+        class="btn preview__zoom-value"
+        type="button"
+        aria-label=${t.zoomReset}
+        title=${t.zoomReset}
+        @click=${() => this.setPreviewZoom(1)}
+      >
+        ${percent}%
+      </button>
+      <button
+        class="btn btn--icon"
+        type="button"
+        aria-label=${t.zoomIn}
+        title=${t.zoomIn}
+        ?disabled=${percent >= PREVIEW_ZOOM_MAX * 100}
+        @click=${() => this.setPreviewZoom(this.previewZoom + PREVIEW_ZOOM_STEP)}
+      >
+        ${icon('plus', 14)}
+      </button>
+    </div>`
+  }
+
   /** 大图预览层。 */
   private renderPreview(asset: Asset): TemplateResult {
     const t = this.t
@@ -2745,12 +2923,18 @@ export class WeaveAssetPickerElement extends LitElement {
       <div class="modal modal--preview" role="dialog" aria-modal="true" aria-label=${formatMessage(t.preview, { name: asset.filename })} tabindex="-1">
         <div class="modal__head">
           <span class="modal__title">${asset.filename}</span>
-          <button class="modal__close" type="button" aria-label=${t.close} title=${t.close} @click=${() => this.closePreview()}>
-            ${icon('close', 16)}
-          </button>
+          <div class="preview__tools">
+            ${asset.kind === 'image' ? this.renderZoomControls() : nothing}
+            <button class="modal__close" type="button" aria-label=${t.close} title=${t.close} @click=${() => this.closePreview()}>
+              ${icon('close', 16)}
+            </button>
+          </div>
         </div>
         <div class="preview">
-          ${renderPreviewBody(asset, this.mediaUrl(asset.url))}
+          ${renderPreviewBody(asset, this.mediaUrl(asset.url), {
+            style: this.previewImgStyle(),
+            onLoad: this.onPreviewImageLoad,
+          })}
           <p class="preview__meta">
             ${asset.mime ?? asset.kind}${asset.width ? ` · ${asset.width}×${asset.height ?? '?'}` : ''}${asset.alt
               ? ` · alt: ${asset.alt}`
