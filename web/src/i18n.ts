@@ -33,6 +33,12 @@ export interface PickerMessages {
   searchPlaceholder: string
   /** 搜索框无障碍名称。 */
   searchLabel: string
+  /** 文件网格（列表）的无障碍名称。
+   *
+   * ⚠️ 别拿 `searchLabel` 顶上 —— 那样读屏用户听到的是「搜索文件 列表」，
+   * 等于把一个输入框的名字当成了整片内容区的名字。
+   */
+  gridLabel: string
   /** 侧栏（nav）的无障碍名称。 */
   sidebarLabel: string
   /** 把弹层撑满视口。 */
@@ -225,6 +231,7 @@ export const ZH_MESSAGES: PickerMessages = {
   dialogTitle: '文件管理',
   searchPlaceholder: '搜索文件名或替代文本',
   searchLabel: '搜索文件',
+  gridLabel: '文件列表',
   sidebarLabel: '文件分类',
   fullscreen: '全屏',
   exitFullscreen: '退出全屏',
@@ -336,6 +343,7 @@ export const EN_MESSAGES: PickerMessages = {
   searchPlaceholder: 'Search by name or alt text',
   dialogTitle: 'File manager',
   searchLabel: 'Search files',
+  gridLabel: 'File list',
   sidebarLabel: 'File categories',
   fullscreen: 'Fullscreen',
   exitFullscreen: 'Exit fullscreen',

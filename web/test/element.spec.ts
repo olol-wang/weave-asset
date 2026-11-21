@@ -1344,7 +1344,15 @@ describe('面板 · 无障碍与主题（票 10）', () => {
   it('列表与状态区有可用的 ARIA 语义', async () => {
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
     const list = el.shadowRoot?.querySelector('.grid')
+    const search = el.shadowRoot?.querySelector('.search')
     expect(list?.getAttribute('role')).toBe('list')
+    /*
+     * ⚠️ 列表名必须**自己的**：曾经借用 `searchLabel`，读屏听到的是
+     *    「搜索文件 列表」—— 把一个输入框的名字当成了整片内容区的名字。
+     */
+    expect(list?.getAttribute('aria-label')).toBe('文件列表')
+    expect(search?.getAttribute('aria-label')).toBe('搜索文件')
+    expect(list?.getAttribute('aria-label')).not.toBe(search?.getAttribute('aria-label'))
     expect(el.shadowRoot?.querySelector('.count')?.getAttribute('aria-live')).toBe('polite')
   })
 

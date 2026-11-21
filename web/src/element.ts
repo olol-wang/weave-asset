@@ -2016,6 +2016,24 @@ export class WeaveAssetPickerElement extends LitElement {
       display: none;
     }
 
+    /* ── 盒模型基线 ───────────────────────────────────────── */
+    /*
+     * ⚠️ 必须显式给 border-box（本组件的样式里没有全局重置）。
+     *
+     *    content-box 下「宽/高 + padding + border」是相加的，于是：
+     *      · .modal  width: 92vw ＋ padding 24 ⇒ 375 的屏上实测 369px 宽、
+     *        右缘 385（视口 375）⇒ 被裁掉 10px（真机可复现）；
+     *      · .dialog 同样 92vw ＋ 32 ⇒ 377px，右缘 393，裁掉 18px；
+     *      · .overlay height: 100dvh ＋ padding 32 ⇒ 699 > 667。
+     *    这类缺陷靠「哪坏补哪」会一直漏，所以统一给一份基线。
+     *    作用域仅限本 shadow root，不影响宿主页面。
+     */
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
     /* ── 骨架 ─────────────────────────────────────────────── */
     .shell {
       display: flex;
@@ -2053,46 +2071,10 @@ export class WeaveAssetPickerElement extends LitElement {
     .layout[data-sidebar='false'] {
       grid-template-columns: minmax(0, 1fr);
     }
-    @container (max-width: 720px) {
-      .layout {
-        grid-template-columns: 52px minmax(0, 1fr);
-      }
-      .layout[data-sidebar='false'] {
-        grid-template-columns: minmax(0, 1fr);
-      }
-      .sidebar__label,
-      .sidebar__toggle-label {
-        display: none;
-      }
-      /* 排序：窄容器只留下拉（可访问名称靠 select 的 aria-label） */
-      .sort__label {
-        display: none;
-      }
-      .sort__select {
-        max-width: 112px;
-      }
-      /* 搜索框独占首行：它是最常用的入口，窄容器里值得一整行 */
-      .search {
-        flex: 1 1 100%;
-      }
-    }
     /*
-     * 再窄一档（手机竖屏）：把计数让出来。
-     *
-     * ⚠️ 用 visually-hidden 而不是 display:none —— 它是 role="status" 的 live region，
-     *    从 DOM 里藏掉会让读屏用户彻底听不到「共 N 项」。这里只是视觉让位。
+     * ⚠️ 响应式规则（@container / @media）统一放在本样式表**末尾**的
+     *    「响应式与适配」一节 —— 原因见那里的说明，别在中间再插一条。
      */
-    @container (max-width: 560px) {
-      .count {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        margin: -1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
-      }
-    }
     .main {
       display: flex;
       flex-direction: column;
@@ -2107,6 +2089,7 @@ export class WeaveAssetPickerElement extends LitElement {
       gap: 2px;
       padding: 8px;
       overflow: auto;
+      overscroll-behavior: contain;
       background: var(--wa-surface);
       border-right: 1px solid var(--wa-separator);
     }
@@ -2405,10 +2388,23 @@ export class WeaveAssetPickerElement extends LitElement {
       flex: 1 1 auto;
       min-height: 220px;
       overflow: auto;
+      /* 滚到底别把背后的宿主页面一起带着滚（触屏上是真的会一路滚走）。 */
+      overscroll-behavior: contain;
     }
     .grid {
       display: grid;
+      /*
+       * 两行是同一件事的降级写法：
+       *  - 第一行兜底（不支持 cqi 的浏览器拿到固定 118px 轨道）；
+       *  - 第二行按容器宽度**连续**缩放：17cqi 让「一行能放几个」随宽度平滑变化，
+       *    下限 84px（手机上再小就点不准），上限 118px（再大就稀疏）。
+       *
+       * ⚠️ 别退回「固定 92 / 118 两档」：那个做法在 520 / 521 的断点处
+       *    会从 5 列直接掉到 3 列（真机量到过：520→5 列 93px，560→3 列 154px，
+       *    宽度变大反而更稀疏）。
+       */
       grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(clamp(84px, 17cqi, 118px), 1fr));
       gap: 10px;
       margin: 0;
       padding: 12px;
@@ -2653,6 +2649,9 @@ export class WeaveAssetPickerElement extends LitElement {
     /* ── 页脚分页 ─────────────────────────────────────────── */
     .pager {
       display: flex;
+      /* 窄屏放不下一整条时就换行 —— 压扁会把页码输入框挤到 0 宽。 */
+      flex-wrap: wrap;
+      row-gap: 6px;
       align-items: center;
       justify-content: center;
       gap: 8px;
@@ -2736,11 +2735,24 @@ export class WeaveAssetPickerElement extends LitElement {
     .overlay {
       position: fixed;
       inset: 0;
+      /*
+       * ⚠️ 必须显式给高度：inset: 0 撑开的是**布局视口**，移动端浏览器收起地址栏
+       *    时它不变 ⇒ 撑满态（.modal--full）的底部会藏到地址栏 / 手势条后面。
+       *    dvh 是动态视口；不认 dvh 的浏览器丢掉这行，退回 inset: 0。
+       */
+      height: 100dvh;
       /* z-index 分层：遮罩 2147483000；预览/对话框再高一层（见 .overlay--front）。 */
       z-index: 2147483000;
       display: grid;
-      place-items: center;
+      /*
+       * safe：内容比视口高时退回 start。普通 center 会把顶部顶到视口外，
+       * 而且滚不回来（同 .preview__stage 的理由）。
+       */
+      place-items: safe center;
       padding: 16px;
+      /* 刘海／手势条：内边距至少让开安全区（不认 env() 的浏览器保留上一条）。 */
+      padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+        max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
       background: rgb(0 0 0 / 55%);
     }
     /*
@@ -2755,9 +2767,18 @@ export class WeaveAssetPickerElement extends LitElement {
       display: flex;
       flex-direction: column;
       /* Q4：截图那套是一个「够大」的模态 —— 侧栏 + 页码都要地方。 */
-      width: min(1200px, 92vw);
+      /*
+       * 92vw 是「视口百分比」，而这里的可用宽度是**遮罩的内容盒**（视口 − 32
+       * 内边距 − 15 滚动条）⇒ 手机上 92vw 反而更大。实测 375 下模态 345 宽、
+       * 右缘 361，比可视区宽 1px；320 下宽 5px（右侧被裁）。
+       * 第三个参数 100% 指的是网格区（遮罩内容盒），由它兜住。
+       */
+      width: min(1200px, 92vw, 100%);
+      /* 两行是同一件事的降级写法：不认 dvh 的浏览器保留第一行。 */
       height: min(86vh, 860px);
+      height: min(86dvh, 860px);
       max-height: 86vh;
+      max-height: 86dvh;
       padding: 12px;
       border-radius: 10px;
       background: var(--wa-bg);
@@ -2768,8 +2789,15 @@ export class WeaveAssetPickerElement extends LitElement {
       flex: 1 1 auto;
       min-height: 0;
     }
+    /*
+     * ⚠️ 模态里的 .layout 必须把 min-height 清零。
+     *    .layout 有 360px 的兜底，而模态在横屏手机（667×375）里自己只有
+     *    ~322px 高 ⇒ 兜底赢过 height: 100%，分页与网格底部被 .modal 的
+     *    overflow: hidden 直接裁掉，而且滚不回来（真机验收可复现）。
+     */
     .modal .layout {
       height: 100%;
+      min-height: 0;
       max-height: none;
     }
     .modal .content {
@@ -2780,9 +2808,10 @@ export class WeaveAssetPickerElement extends LitElement {
      * 但预览如果也 860px 高，看一张小图时整块面板都是空的（真机验收看到过）。
      */
     .modal--preview {
-      width: min(920px, 92vw);
+      width: min(920px, 92vw, 100%);
       height: auto;
       max-height: 86vh;
+      max-height: 86dvh;
       overflow: auto;
     }
     .modal__head {
@@ -2793,6 +2822,15 @@ export class WeaveAssetPickerElement extends LitElement {
     }
     .modal__title {
       flex: 1 1 auto;
+      /*
+       * ⚠️ 预览标题是**文件名**（用户可控、无空格）。没有 min-width: 0 时
+       *    flex 项的最小尺寸是内容的 min-content ⇒ 一个长文件名会把右侧
+       *    工具栏整个挤出弹层（溢出被 .modal 裁掉，按钮就点不到了）。
+       */
+      min-width: 0;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
       font-weight: 600;
     }
     /*
@@ -2832,15 +2870,21 @@ export class WeaveAssetPickerElement extends LitElement {
     }
     .modal--full {
       /*
-       * ⚠️ 必须显式 border-box：本组件的 CSS 没有任何全局 box-sizing 规则
-       *    （默认 content-box），而 .modal 带 padding: 12px ⇒ 光写 width: 100%
-       *    会变成「视口宽 ＋ 24px」，真机上实测溢出 12px、右下被裁掉。
+       * ⚠️ 显式 border-box（样式表顶部已有全局基线，这里保留是为了就地可读）：
+       *    光写 width: 100% ＋ padding 12px 会变成「视口宽 ＋ 24px」，
+       *    真机上实测溢出、右下被裁掉。
        */
       box-sizing: border-box;
       width: 100%;
       height: 100%;
       max-height: none;
       border-radius: 0;
+      /*
+       * 撑满态下遮罩的内边距已经归零（.overlay--full），12px 的留白只能记在这里；
+       * 再叠上安全区，否则 iPhone 的刘海与手势条会压住标题和页脚按钮。
+       */
+      padding: calc(12px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right))
+        calc(12px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
     }
 
     /* ── 预览 ─────────────────────────────────────────────── */
@@ -2854,8 +2898,10 @@ export class WeaveAssetPickerElement extends LitElement {
       place-items: safe center;
       width: 100%;
       height: min(60vh, 560px);
+      height: min(60dvh, 560px);
       min-height: 220px;
       overflow: auto;
+      overscroll-behavior: contain;
       border-radius: 8px;
       background: var(--wa-surface-2);
       /* 可缩放的操作暗示：未放大时是放大镜，放大后是缩小镜。 */
@@ -2904,6 +2950,7 @@ export class WeaveAssetPickerElement extends LitElement {
       display: block;
       max-width: 100%;
       max-height: 62vh;
+      max-height: 62dvh;
       margin: 0 auto;
       background: #000;
     }
@@ -2951,13 +2998,16 @@ export class WeaveAssetPickerElement extends LitElement {
     .dialog {
       display: flex;
       flex-direction: column;
-      width: min(460px, 92vw);
+      /* 同上：100% 兜住遮罩内容盒，别让 92vw 在手机上溢出。 */
+      width: min(460px, 92vw, 100%);
       max-height: 80vh;
+      max-height: 80dvh;
       padding: 16px;
       border-radius: 10px;
       background: var(--wa-bg);
       box-shadow: var(--wa-shadow-lg);
       overflow: auto;
+      overscroll-behavior: contain;
     }
     .dialog__title {
       margin: 0 0 10px;
@@ -3025,6 +3075,7 @@ export class WeaveAssetPickerElement extends LitElement {
       border-radius: var(--wa-radius);
       list-style: none;
       overflow: auto;
+      overscroll-behavior: contain;
     }
     .move__item {
       display: flex;
@@ -3060,6 +3111,281 @@ export class WeaveAssetPickerElement extends LitElement {
       background: var(--wa-bg);
       color: var(--wa-fg);
       font: inherit;
+    }
+
+    /*
+     * 触屏上「双击缩放」会带来 300ms 的点击延迟 —— 按钮类元素统一交给浏览器
+     * 优化（桌面端无副作用）。输入框不加：那边双击是选词。
+     */
+    .btn,
+    .nav-item,
+    .cell,
+    .crumb,
+    .menu__item,
+    .move__item,
+    .modal__btn,
+    .folder__open,
+    .folder__del,
+    .zoom,
+    .pager__page {
+      touch-action: manipulation;
+    }
+
+    /* ═══════════════════════════════════════════════════════════
+     * 响应式与适配（v0.6.1）
+     *
+     * ⚠️ 这一整段必须留在样式表**最后**。
+     *
+     *    CSS 级联里同特异性只看先后，而 @container / @media **不增加特异性** ——
+     *    写在基础规则前面的那条会被后面的基础规则直接盖掉，且不报错。
+     *    上一版就是把 .search 的 flex 与 .sort__select 的 max-width 写在
+     *    .search / .sort__select 基础规则之前，两条全静默失效（真机只表现为
+     *    「窄屏怎么没按预期收」）。新增适配规则一律追加到这里。
+     * ═══════════════════════════════════════════════════════════ */
+
+    /* ── 容器 ≤ 720px：侧栏收成 52px 图标列 ───────────────── */
+    @container (max-width: 720px) {
+      .layout {
+        grid-template-columns: 52px minmax(0, 1fr);
+      }
+      .layout[data-sidebar='false'] {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .sidebar__label,
+      .sidebar__toggle-label {
+        display: none;
+      }
+      /*
+       * 收成固定 52px 之后，「收起 / 展开」点了不会有任何变化（宽度已被本查询
+       * 钉死）—— 留着就是一个能点、但什么都不做的控件。直接收掉。
+       */
+      .sidebar__toggle {
+        display: none;
+      }
+      /* 排序：窄容器只留下拉（可访问名称靠 select 的 aria-label） */
+      .sort__label {
+        display: none;
+      }
+      .sort__select {
+        max-width: 112px;
+      }
+    }
+
+    /* ── 容器 ≤ 560px：搜索独占一行，计数让位 ─────────────── */
+    @container (max-width: 560px) {
+      /* 搜索框是最常用的入口，窄容器里值得一整行 */
+      .search {
+        flex: 1 1 100%;
+      }
+      /*
+       * 用 visually-hidden 而不是 display:none —— 它是 role="status" 的 live
+       * region，从 DOM 里藏掉会让读屏用户彻底听不到「共 N 项」。这里只是视觉让位。
+       */
+      .count {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+    }
+
+    /* ── 容器 ≤ 520px（手机竖屏）：分类列改底部图标条 ─────── */
+    @container (max-width: 520px) {
+      /*
+       * 52px 的图标列在 320 宽的屏上吃掉近 1/5 的内容宽度，网格只能排一列
+       * （真机：320px 下每格 245px，一张图占满整行）。改成底部一条图标条，
+       * 整宽还给网格 —— 顺带落在手机上拇指够得着的位置。
+       */
+      .layout,
+      .layout[data-collapsed='true'] {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) auto;
+      }
+      .layout[data-sidebar='false'] {
+        grid-template-rows: minmax(0, 1fr);
+      }
+      .main {
+        order: 1;
+      }
+      .sidebar {
+        order: 2;
+        flex-direction: row;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 8px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        border-right: 0;
+        border-top: 1px solid var(--wa-separator);
+      }
+      .sidebar__nav {
+        flex-direction: row;
+        gap: 4px;
+      }
+      .sidebar__spacer {
+        display: none;
+      }
+      .nav-item {
+        width: auto;
+        min-width: 40px;
+        justify-content: center;
+        padding: 6px;
+      }
+      /* 轨道由 .grid 里的 cqi 规则连续缩放，这里只收紧留白。 */
+      .grid {
+        gap: 8px;
+        padding: 10px;
+      }
+      .topbar {
+        padding: 8px;
+      }
+      .crumbs {
+        padding: 6px 8px;
+      }
+      .pager {
+        gap: 6px;
+        padding: 6px 8px;
+      }
+    }
+
+    /* ── 容器 ≤ 400px（窄手机 / 分栏里的窄侧栏）──────────── */
+    @container (max-width: 400px) {
+      .grid {
+        gap: 6px;
+        padding: 8px;
+      }
+      .sort__select {
+        max-width: 96px;
+      }
+      .crumbs__note {
+        max-width: 100%;
+      }
+    }
+
+    /* ── 视口 ≤ 640px：预览标题独占一行，工具栏不挤成一团 ─── */
+    @media (max-width: 640px) {
+      .modal--preview .modal__head {
+        flex-wrap: wrap;
+        row-gap: 6px;
+      }
+      .modal--preview .modal__title {
+        flex: 1 1 100%;
+      }
+      .preview__tools {
+        flex-wrap: wrap;
+        row-gap: 6px;
+        justify-content: flex-end;
+      }
+      /*
+       * 标题与工具栏各占一行后，舞台若仍是 60dvh，页脚按钮会被顶到弹层外
+       * （实测 320×568 下超 75px，要滚才看得到「取消 / 使用」）⇒ 手机上收到 44dvh。
+       */
+      .preview__stage {
+        height: min(44vh, 420px);
+        height: min(44dvh, 420px);
+      }
+    }
+
+    /* ── 视口高度 ≤ 480px（横屏手机 / 被压扁的窗口）──────── */
+    @media (max-height: 480px) {
+      /*
+       * 360 / 220 的兜底在矮视口里会把内容顶出容器（.layout 有 overflow: hidden，
+       * 分页与网格底部直接被裁掉，且滚不回来）。
+       */
+      .layout {
+        min-height: 0;
+      }
+      .content {
+        min-height: 0;
+      }
+      .overlay {
+        padding: 8px;
+      }
+      /* 撑满态不吃遮罩内边距，安全区由 .modal--full 自己让。 */
+      .overlay--full {
+        padding: 0;
+      }
+      .preview__stage {
+        min-height: 140px;
+      }
+    }
+
+    /* ── 触控设备（手机 / 平板 / 触屏本）───────────────────── */
+    /*
+     * 判据用 pointer（**主**输入）而不是 any-pointer：带触摸屏的 Windows 本
+     * 很常见，any-pointer 会让「用鼠标的人」也拿到 38px 的按钮 —— 那是拿
+     * 桌面密度去换一个他用不到的好处。主输入是手指时才放大。
+     */
+    @media (pointer: coarse) {
+      /*
+       * 鼠标下 30px 的按钮刚好，手指就不行了。WCAG 2.2 的下限是 24×24，
+       * 但那是「允许的最小值」，不是「好点的值」—— 统一抬到 38px。
+       */
+      .btn {
+        min-height: 38px;
+        padding: 0 12px;
+      }
+      .btn--icon {
+        width: 38px;
+        /*
+         * ⚠️ 必须重申 padding: 0。本块前面的 .btn 设了 0 12px，同特异性下
+         *    它排在基础规则 .btn--icon 之后 ⇒ 图标按钮会被撑成 38+24px。
+         */
+        padding: 0;
+      }
+      .nav-item {
+        min-height: 40px;
+      }
+      .search,
+      .sort__select {
+        min-height: 38px;
+      }
+      .modal__btn {
+        width: 38px;
+        height: 38px;
+      }
+      .pager__page {
+        min-height: 34px;
+      }
+      .move__item {
+        min-height: 38px;
+      }
+      .dialog__field input,
+      .move__create input {
+        min-height: 38px;
+      }
+      .menu__item {
+        padding: 10px;
+      }
+      .crumb {
+        padding: 6px 8px;
+      }
+      /* 触屏没有 hover：删除不能等悬停才显形，命中区也要够大。 */
+      .folder__del {
+        top: 2px;
+        right: 2px;
+        width: 32px;
+        height: 32px;
+        opacity: 1;
+      }
+      .zoom {
+        width: 30px;
+        height: 30px;
+      }
+      /*
+       * iOS Safari 的输入框字号 < 16px 会在聚焦时把整页放大，而且退不回去
+       * （桌面用的 13px 在触屏上必须抬到 16px，这不是美观问题）。
+       */
+      .search,
+      .sort__select,
+      .pager__page,
+      .dialog__field input,
+      .move__create input {
+        font-size: 16px;
+      }
     }
 
     /* 尊重系统的「减少动态效果」。 */
@@ -3359,7 +3685,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
   private renderGrid(): TemplateResult {
     const t = this.t
-    return html`<ul class="grid" role="list" aria-label=${t.searchLabel} @keydown=${this.onGridKeydown}>
+    return html`<ul class="grid" role="list" aria-label=${t.gridLabel} @keydown=${this.onGridKeydown}>
       ${this.folders.map((folder, index) => this.renderFolderTile(folder, index))}
       ${this.items.map((asset, index) => this.renderCell(asset, index))}
     </ul>`
@@ -3614,7 +3940,8 @@ export class WeaveAssetPickerElement extends LitElement {
     >
       <div class="modal modal--preview" role="dialog" aria-modal="true" aria-label=${formatMessage(t.preview, { name: asset.filename })} tabindex="-1">
         <div class="modal__head">
-          <span class="modal__title">${asset.filename}</span>
+          <!-- 标题会按宽度省略，title 兜住完整文件名（触屏上没有悬停，但桌面有）。 -->
+          <span class="modal__title" title=${asset.filename}>${asset.filename}</span>
           <div class="preview__tools">
             ${navable ? this.renderPreviewNav() : nothing}
             ${asset.kind === 'image' ? this.renderZoomControls() : nothing}
