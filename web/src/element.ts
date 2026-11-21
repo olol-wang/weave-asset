@@ -3190,6 +3190,30 @@ export class WeaveAssetPickerElement extends LitElement {
         clip-path: inset(50%);
         white-space: nowrap;
       }
+      /*
+       * 已选动作条：名字独占一行，按钮整行右对齐。
+       *
+       * 屏窄时它和面包屑抢同一行，会断成「名字＋选择＋眼睛」＋「下载＋改名＋移动＋删除」
+       * 这种参差的两截（真机 372px 宽实测：只差 24px 就能排成一行）。
+       * 既然一行放不下，就明确切成「名字 / 按钮」两段，别让按钮在两行之间漂。
+       *
+       * ⚠️ 只作用于**单选动作条**（.actions--selection）。搜索态的 .actions 里只有
+       *    一个「清除搜索」，同样套用会把一行拆成两行，纯属浪费。
+       */
+      .actions--selection {
+        flex: 1 1 100%;
+        margin-left: 0;
+        justify-content: flex-end;
+      }
+      .actions--selection .crumbs__note {
+        flex: 1 1 100%;
+        min-width: 0;
+        max-width: none;
+      }
+      /* 危险动作拉开一点（触屏更容易误点）。 */
+      .actions--selection .btn--danger {
+        margin-left: 4px;
+      }
     }
 
     /* ── 容器 ≤ 520px（手机竖屏）：分类列改底部图标条 ─────── */
@@ -3572,7 +3596,11 @@ export class WeaveAssetPickerElement extends LitElement {
     const asset = this.selectedAsset
     if (!asset) return nothing
     const t = this.t
-    return html`<div class="actions" role="toolbar" aria-label=${formatMessage(t.selectedOne, { name: asset.filename })}>
+    return html`<div
+      class="actions actions--selection"
+      role="toolbar"
+      aria-label=${formatMessage(t.selectedOne, { name: asset.filename })}
+    >
       <span class="crumbs__note" title=${asset.filename}
         >${formatMessage(t.selectedOne, { name: asset.filename })}</span
       >
