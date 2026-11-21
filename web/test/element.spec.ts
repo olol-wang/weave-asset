@@ -638,6 +638,312 @@ describe('面板 · 大图预览', () => {
   })
 })
 
+/**
+ * 在某个元素上按 Tab。
+ *
+ * ⚠️ `bubbles` + `composed` 都必须有：陷阱挂在 `document` 的**捕获**阶段，
+ *    非 composed 的事件走不出 shadow root，那样测的就只剩遮罩上的兜底路径了。
+ */
+function pressTab(target: Element, shiftKey = false): void {
+  target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, composed: true }))
+}
+
+/**
+ * 某个弹层里「可 Tab 到」的元素。
+ *
+ * ⚠️ 选择器在测试里**手写一遍**、不从源码导出：这样改了源码的口径而忘了改
+ * 语义时，测试会红，而不是两边一起改动、一起通过。
+ */
+function focusables(root: Element): HTMLElement[] {
+  return Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'a[href]:not([tabindex="-1"]), button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
+    ),
+  )
+}
+
+describe('面板 · 焦点陷阱（Tab 不许溜到弹层背后）', () => {
+  it('模态里：最后一个控件按 Tab 回到第一个', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    const pending = el.pickAsset()
+    await settle(el)
+
+    const modal = el.shadowRoot?.querySelector('.modal') as HTMLElement
+    const items = focusables(modal)
+    expect(items.length).toBeGreaterThan(3)
+    const first = items[0] as HTMLElement
+    const last = items[items.length - 1] as HTMLElement
+
+    last.focus()
+    expect(el.shadowRoot?.activeElement).toBe(last)
+    pressTab(last)
+    // 反例：不拦住 ⇒ 焦点会离开 shadow root，落到宿主页面上
+    expect(el.shadowRoot?.activeElement).toBe(first)
+
+    ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement).click()
+    await expect(pending).resolves.toBeNull()
+  })
+
+  it('模态里：第一个控件按 Shift+Tab 回到最后一个', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    const pending = el.pickAsset()
+    await settle(el)
+
+    const modal = el.shadowRoot?.querySelector('.modal') as HTMLElement
+    const items = focusables(modal)
+    const first = items[0] as HTMLElement
+    const last = items[items.length - 1] as HTMLElement
+
+    first.focus()
+    pressTab(first, true)
+    expect(el.shadowRoot?.activeElement).toBe(last)
+
+    ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement).click()
+    await expect(pending).resolves.toBeNull()
+  })
+
+  it('带 `tabindex="-1"` 的卡片**不算** Tab 站（否则首尾循环落在到不了的格子上）', async () => {
+    const backend = createFakeBackend({
+      assets: [
+        makeAsset({ id: '01A000000000000000000001', filename: 'a.png' }),
+        makeAsset({ id: '01A000000000000000000002', filename: 'b.png' }),
+      ],
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+    const pending = el.pickAsset()
+    await settle(el)
+
+    const modal = el.shadowRoot?.querySelector('.modal') as HTMLElement
+    const tiles = Array.from(modal.querySelectorAll<HTMLElement>('.cell'))
+    // roving tabindex：一屏里只有「当前格」是可 Tab 到的
+    expect(tiles.length).toBeGreaterThan(1)
+    expect(tiles.filter((tile) => tile.getAttribute('tabindex') === '0')).toHaveLength(1)
+
+    const items = focusables(modal)
+    /*
+     * 反例：把 `-1` 的卡片也算进来（`button:not([disabled])` 就会）⇒ `last` 落到最后一张
+     * 卡上，而它根本 Tab 不到 ⇒ 首尾循环在**真正的**最后一个站上不触发、Tab 溜出弹层。
+     * 这个缺陷在 happy-dom 里测不出来（`focus()` 对 `-1` 元素照样生效），是真机抓到的。
+     */
+    expect(items.filter((item) => item.classList.contains('cell'))).toHaveLength(1)
+    expect(items.every((item) => item.getAttribute('tabindex') !== '-1')).toBe(true)
+
+    ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement).click()
+    await expect(pending).resolves.toBeNull()
+  })
+
+  it('焦点已经掉到弹层外（点了空白处）⇒ Tab 先把它拉回圈内', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    const pending = el.pickAsset()
+    await settle(el)
+
+    const overlay = el.shadowRoot?.querySelector('.overlay') as HTMLElement
+    ;(el.shadowRoot?.activeElement as HTMLElement | null)?.blur()
+    expect(el.shadowRoot?.activeElement).toBeNull()
+
+    pressTab(overlay)
+    expect(el.shadowRoot?.activeElement).toBe(focusables(el.shadowRoot?.querySelector('.modal') as HTMLElement)[0])
+
+    ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement).click()
+    await expect(pending).resolves.toBeNull()
+  })
+
+  it('预览层同样圈住焦点（它盖在模态之上，也是模态）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+
+    const dialog = el.shadowRoot?.querySelector('.modal--preview') as HTMLElement
+    const items = focusables(dialog)
+    const first = items[0] as HTMLElement
+    const last = items[items.length - 1] as HTMLElement
+
+    last.focus()
+    pressTab(last)
+    expect(el.shadowRoot?.activeElement).toBe(first)
+  })
+
+  it('对话框打开 ⇒ 焦点落在输入框；关掉 ⇒ 还给触发它的那个按钮', async () => {
+    const backend = createFakeBackend({ assets: [makeAsset()] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowManage: true })
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+
+    const trigger = el.shadowRoot?.querySelector('button[aria-label="改名"]') as HTMLButtonElement
+    trigger.focus()
+    trigger.click()
+    await el.updateComplete
+    await el.updateComplete
+
+    const input = el.shadowRoot?.querySelector('.dialog--rename input') as HTMLInputElement
+    expect(el.shadowRoot?.activeElement).toBe(input)
+
+    ;(el.shadowRoot?.querySelector('.dialog--rename .btn:not(.btn--primary)') as HTMLButtonElement).click()
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.dialog--rename')).toBeNull()
+    // 反例：不还回去 ⇒ 焦点被丢给 body，键盘用户要从头 Tab 一遍
+    expect(el.shadowRoot?.activeElement).toBe(trigger)
+  })
+
+  it('破坏性对话框默认落在「取消」上（回车不该顺手把东西删掉）', async () => {
+    const backend = createFakeBackend({ assets: [makeAsset()] })
+    const el = await mount({
+      baseUrl: '/api/v1',
+      fetchImpl: backend.fetch,
+      allowManage: true,
+      canDelete: () => true,
+    })
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('button[aria-label="删除"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.dialog--delete')).not.toBeNull(), {
+      timeout: 1000,
+    })
+    await el.updateComplete
+
+    const cancel = el.shadowRoot?.querySelector('.dialog--delete .dialog__foot .btn') as HTMLButtonElement
+    expect(el.shadowRoot?.activeElement).toBe(cancel)
+    expect(backend.calls.some((call) => call.method === 'DELETE')).toBe(false)
+  })
+})
+
+describe('面板 · 预览切图（← → 在图片之间走）', () => {
+  const images = [
+    makeAsset({ id: '01IMG0000000000000000001', url: '/media/2026/11/a.png', filename: 'a.png' }),
+    makeAsset({ id: '01IMG0000000000000000002', url: '/media/2026/11/b.png', filename: 'b.png' }),
+    makeAsset({ id: '01IMG0000000000000000003', url: '/media/2026/11/c.png', filename: 'c.png' }),
+  ]
+
+  /** 打开第 n 张图的预览。 */
+  async function openNth(el: WeaveAssetPickerElement, n: number): Promise<void> {
+    ;(el.shadowRoot?.querySelectorAll('.zoom')[n] as HTMLElement).click()
+    await el.updateComplete
+  }
+
+  const overlayOf = (el: WeaveAssetPickerElement) => el.shadowRoot?.querySelector('.overlay') as HTMLElement
+  const titleOf = (el: WeaveAssetPickerElement) =>
+    el.shadowRoot?.querySelector('.modal__title')?.textContent?.trim()
+  const posOf = (el: WeaveAssetPickerElement) =>
+    el.shadowRoot?.querySelector('.preview__pos')?.textContent?.trim()
+
+  function arrow(el: WeaveAssetPickerElement, key: 'ArrowLeft' | 'ArrowRight'): void {
+    overlayOf(el).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+  }
+
+  it('→ 往前走、← 往回走，首尾停住（不循环）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend({ assets: images }).fetch })
+    await openNth(el, 0)
+
+    expect(titleOf(el)).toBe('a.png')
+    expect(posOf(el)).toBe('1 / 3')
+
+    arrow(el, 'ArrowRight')
+    await el.updateComplete
+    expect(titleOf(el)).toBe('b.png')
+    expect(posOf(el)).toBe('2 / 3')
+
+    arrow(el, 'ArrowRight')
+    await el.updateComplete
+    expect(titleOf(el)).toBe('c.png')
+
+    // 到尾了 ⇒ 再按不动（循环会让「到头了」这个信息消失）
+    arrow(el, 'ArrowRight')
+    await el.updateComplete
+    expect(titleOf(el)).toBe('c.png')
+
+    arrow(el, 'ArrowLeft')
+    await el.updateComplete
+    expect(titleOf(el)).toBe('b.png')
+  })
+
+  it('切到下一张 ⇒ 缩放回到 100%（上一张的倍率不残留）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend({ assets: images }).fetch })
+    await openNth(el, 0)
+
+    ;(el.shadowRoot?.querySelector('button[aria-label="放大"]') as HTMLButtonElement).click()
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.preview__zoom-value')?.textContent?.trim()).toBe('125%')
+
+    arrow(el, 'ArrowRight')
+    await el.updateComplete
+    expect(titleOf(el)).toBe('b.png')
+    expect(el.shadowRoot?.querySelector('.preview__zoom-value')?.textContent?.trim()).toBe('100%')
+  })
+
+  it('前后按钮在首尾是禁用的，且位置计数跟着走', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend({ assets: images }).fetch })
+    await openNth(el, 0)
+
+    const prev = () => el.shadowRoot?.querySelector('button[aria-label="上一张"]') as HTMLButtonElement
+    const next = () => el.shadowRoot?.querySelector('button[aria-label="下一张"]') as HTMLButtonElement
+    expect(prev().disabled).toBe(true)
+    expect(next().disabled).toBe(false)
+
+    next().click()
+    await el.updateComplete
+    expect(posOf(el)).toBe('2 / 3')
+    expect(prev().disabled).toBe(false)
+
+    next().click()
+    await el.updateComplete
+    expect(next().disabled).toBe(true)
+    expect(posOf(el)).toBe('3 / 3')
+  })
+
+  it('只有一张图 ⇒ 不渲染切图控件，提示里也不提 ← →', async () => {
+    const el = await mount({
+      baseUrl: '/api/v1',
+      fetchImpl: createFakeBackend({ assets: [images[0] as ReturnType<typeof makeAsset>] }).fetch,
+    })
+    await openNth(el, 0)
+
+    expect(el.shadowRoot?.querySelector('.preview__nav')).toBeNull()
+    expect(el.shadowRoot?.querySelector('.preview__hint')?.textContent).not.toContain('←')
+  })
+
+  it('多张图时提示里写明 ← →（可见文本，不是只挂 title）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend({ assets: images }).fetch })
+    await openNth(el, 0)
+
+    expect(el.shadowRoot?.querySelector('.preview__hint')?.textContent).toContain('←')
+    expect(el.shadowRoot?.querySelector('.preview__hint')?.textContent).toContain('→')
+  })
+
+  it('视频预览**不抢** ← →（那是播放器的快进 / 快退）', async () => {
+    const video = makeAsset({
+      id: '01VID0000000000000000001',
+      url: '/media/2026/11/v.mp4',
+      filename: 'v.mp4',
+      mime: 'video/mp4',
+      kind: 'video',
+    })
+    const el = await mount({
+      baseUrl: '/api/v1',
+      fetchImpl: createFakeBackend({ assets: [images[0] as ReturnType<typeof makeAsset>, video] }).fetch,
+    })
+    await openNth(el, 1)
+    expect(titleOf(el)).toBe('v.mp4')
+
+    arrow(el, 'ArrowRight')
+    await el.updateComplete
+    // 反例：抢了键 ⇒ 视频预览会被切成图片，播放器再也收不到左右键
+    expect(titleOf(el)).toBe('v.mp4')
+  })
+
+  it('关掉预览后焦点回到**当前这一张**所在的格子（切过图也不回到旧的那张）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend({ assets: images }).fetch })
+    await openNth(el, 0)
+
+    arrow(el, 'ArrowRight')
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('.modal--preview .modal__close') as HTMLButtonElement).click()
+    await el.updateComplete
+
+    const cells = Array.from(el.shadowRoot?.querySelectorAll<HTMLElement>('.cell') ?? [])
+    expect(el.shadowRoot?.activeElement).toBe(cells[1])
+  })
+})
+
 describe('面板 · 上传（场景 B）', () => {
   it('选了文件 ⇒ POST multipart 到 /assets，成功后刷新列表', async () => {
     const backend = createFakeBackend({

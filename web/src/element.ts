@@ -82,6 +82,29 @@ const PREVIEW_ZOOM_STEP = 0.25
 const PREVIEW_UPSCALE_MAX_PX = 240
 
 /**
+ * 弹层里「可 Tab 到」的元素。
+ *
+ * ⚠️ 每一类都要显式排掉 `[tabindex="-1"]`。只给最后的裸 `[tabindex]` 加这个条件是不够的：
+ *    **`button` 即使带 `tabindex="-1"` 也仍匹配 `button:not([disabled])`** —— 而网格用的是
+ *    roving tabindex，一屏里除「当前格」外的卡片全是 `-1`。照那样算，`last` 会落到一张
+ *    根本 Tab 不到的卡片上 ⇒ 首尾循环永远不触发，Tab 直接溜出弹层。
+ *    （这个缺陷是**真浏览器验收**抓到的：happy-dom 里 `focus()` 对 `-1` 元素照样生效，
+ *    单测因此全绿。）
+ *
+ * ⚠️ 只用选择器判定，**不**按 `offsetWidth` / `getClientRects()` 过滤可见性：
+ *    面板从来不用 `display:none` 藏可聚焦控件（那会把按钮移出 Tab 序列），
+ *    需要藏的控件一律 `disabled`。换成几何判定反而会在 happy-dom（不布局）里判成空表。
+ */
+const FOCUSABLE_SELECTOR = [
+  'a[href]:not([tabindex="-1"])',
+  'button:not([disabled]):not([tabindex="-1"])',
+  'input:not([disabled]):not([tabindex="-1"])',
+  'select:not([disabled]):not([tabindex="-1"])',
+  'textarea:not([disabled]):not([tabindex="-1"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',')
+
+/**
  * 内联图标（Lucide 风格，`stroke=currentColor`）。
  *
  * ⚠️ 为什么不用 emoji / 图标字体 / 外部 sprite：
@@ -450,8 +473,22 @@ export class WeaveAssetPickerElement extends LitElement {
   /** 模态选择器的 resolver（选中或取消时结算）。 */
   private resolver: ((value: PickedAsset | null) => void) | null = null
 
-  /** 打开弹层前焦点在哪（关闭时归还）。 */
+  /** 打开选择器模态前焦点在哪（关闭时归还）。 */
   private lastFocused: Element | null = null
+
+  /**
+   * 打开预览前焦点在哪。
+   *
+   * ⚠️ 与 `lastFocused` 分开存：模态里点「查看」会**覆盖**同一份记录，
+   * 于是关掉预览后焦点就回不到那张卡片上（模态还开着，两者生命周期不同）。
+   */
+  private previewReturnFocus: HTMLElement | null = null
+
+  /** 打开对话框前焦点在哪（对话框关掉时归还，别把焦点丢给 body）。 */
+  private dialogReturnFocus: HTMLElement | null = null
+
+  /** `document` 级的焦点陷阱是否已挂上（开层时挂、全关掉时摘）。 */
+  private trapAttached = false
 
   constructor() {
     super()
@@ -531,11 +568,15 @@ export class WeaveAssetPickerElement extends LitElement {
     root.removeEventListener('drop', this.onDrop)
     root.removeEventListener('paste', this.onPaste)
     window.removeEventListener('resize', this.onPreviewResize)
+    document.removeEventListener('keydown', this.onDocumentKeydown, true)
+    this.trapAttached = false
     if (this.searchTimer) clearTimeout(this.searchTimer)
     if (this.noticeTimer) clearTimeout(this.noticeTimer)
   }
 
   protected override updated(changed: PropertyValues): void {
+    // 有层打开 ⇒ 挂 document 级焦点陷阱；全关掉 ⇒ 摘掉（幂等）。
+    this.syncFocusTrap()
     // 首次更新：宿主注入的属性（baseUrl / getToken / fetchImpl …）这时都已就位 ⇒ 该加载了。
     //
     // ⚠️ 不能在 `connectedCallback` 里加载：`<script>` 场景下元素**先**连上、
@@ -606,6 +647,7 @@ export class WeaveAssetPickerElement extends LitElement {
     this.selectedIds = []
     this.dialog = null
     this.dialogError = ''
+    this.dialogReturnFocus = null
     // 每次从宿主入口打开都回到「根 + 全部」：上一轮残留的筛选会让人以为素材丢了。
     this.filter = ''
     this.folder = ''
@@ -900,6 +942,7 @@ export class WeaveAssetPickerElement extends LitElement {
   private closeModal(): void {
     this.modalOpen = false
     this.dialog = null
+    this.dialogReturnFocus = null
     this.uploadMenuOpen = false
     const target = this.lastFocused
     this.lastFocused = null
@@ -1188,25 +1231,78 @@ export class WeaveAssetPickerElement extends LitElement {
     })
   }
 
+  /** 当前列表里的图片（预览切图的取景范围：只在**这一页**里走，不跨页）。 */
+  private get previewImages(): Asset[] {
+    return this.items.filter((asset) => asset.kind === 'image')
+  }
+
+  /** 当前预览图在 `previewImages` 里的下标（不在里面 ⇒ -1）。 */
+  private get previewImageIndex(): number {
+    const id = this.previewAsset?.id
+    if (!id) return -1
+    return this.previewImages.findIndex((asset) => asset.id === id)
+  }
+
   /** 打开大图预览。 */
   private openPreview(asset: Asset, event: Event): void {
     // ⚠️ 别让点击冒到卡片上（那会改选中态）。
     event.stopPropagation()
-    this.lastFocused = (event.currentTarget as Element | null) ?? null
-    // 每次打开都从「适应窗口」开始，并且重新量一次基准尺寸。
+    this.previewReturnFocus = (event.currentTarget as HTMLElement | null) ?? null
+    window.addEventListener('resize', this.onPreviewResize)
+    this.showPreview(asset)
+  }
+
+  /**
+   * 真正把某张图放进预览层（首开与切图共用）。
+   *
+   * ⚠️ 每次换图都要把缩放**打回 100% 并重新量基准**：上一张的 fit 是按它自己的
+   *    尺寸算的，套到下一张上既不对、也看不出来（表现为「一打开就歪」）。
+   * ⚠️ 焦点必须跟着进预览层 —— 否则 Tab 仍从**背后**的网格继续走，
+   *    「模态」就只剩视觉效果了（键盘用户能一路摸到背后的按钮）。
+   */
+  private showPreview(asset: Asset): void {
     this.previewZoom = 1
     this.previewBase = null
     this.previewAsset = asset
-    window.addEventListener('resize', this.onPreviewResize)
+    void this.updateComplete.then(() => this.previewDialog?.focus())
+  }
+
+  /** 预览层的容器（初始焦点与焦点陷阱都用它）。 */
+  private get previewDialog(): HTMLElement | null {
+    return (this.shadowRoot?.querySelector('.modal--preview') as HTMLElement | null) ?? null
+  }
+
+  /**
+   * 切到相邻的图片（`delta` = ±1）。
+   *
+   * ⚠️ 只在首尾之间走、**不循环**：循环时「到头了」这个信息会消失，
+   *    用户会一直按下去以为后面还有。
+   */
+  private stepPreview(delta: number): void {
+    const images = this.previewImages
+    if (images.length < 2) return
+    const current = this.previewImageIndex
+    const from = current < 0 ? 0 : current
+    const next = Math.min(images.length - 1, Math.max(0, from + delta))
+    if (next === current) return
+    const target = images[next]
+    if (target) this.showPreview(target)
   }
 
   private closePreview(): void {
+    const shown = this.previewAsset
     this.previewAsset = null
     this.previewZoom = 1
     this.previewBase = null
     window.removeEventListener('resize', this.onPreviewResize)
-    const target = this.lastFocused
-    this.lastFocused = null
+    /*
+     * 归还焦点：优先还给**当前这一张**所在的格子 —— 切过图还回到最初那张，
+     * 键盘用户会以为自己按错了（视线在 B，焦点在 A）。
+     */
+    const index = shown ? this.items.findIndex((asset) => asset.id === shown.id) : -1
+    const cell = index >= 0 ? (this.tiles[this.folders.length + index] as HTMLElement | undefined) : undefined
+    const target = cell ?? this.previewReturnFocus
+    this.previewReturnFocus = null
     if (target instanceof HTMLElement) target.focus()
   }
 
@@ -1287,6 +1383,111 @@ export class WeaveAssetPickerElement extends LitElement {
     return (this.shadowRoot?.querySelector('.modal') as HTMLElement | null) ?? null
   }
 
+  // ── 弹层焦点（焦点陷阱） ─────────────────────────────────
+
+  /** 当前弹层里「该被圈住」的那一块（截到 `[role=dialog]` / `[role=alertdialog]`）。 */
+  private layerDialog(from: EventTarget | null): HTMLElement | null {
+    const overlay = from as HTMLElement | null
+    if (!overlay) return null
+    return overlay.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]') ?? overlay
+  }
+
+  /** 容器里所有可 Tab 到的元素（DOM 顺序）。 */
+  private focusables(container: HTMLElement): HTMLElement[] {
+    return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+  }
+
+  /**
+   * 焦点陷阱：把 Tab / Shift+Tab 圈在弹层里。
+   *
+   * ⚠️ 为什么必须自己写：`aria-modal="true"` 只是**语义**，浏览器不会因此挡住
+   *    Tab —— 焦点照样能从最后一个按钮走到宿主页面上；更要命的是走出去之后
+   *    弹层里的 `Esc` 也收不到了（keydown 不再经过这一层）⇒「关不掉的墙」。
+   */
+  private trapTabIn(overlay: HTMLElement, event: KeyboardEvent): void {
+    const container = this.layerDialog(overlay)
+    if (!container) return
+    const items = this.focusables(container)
+    const active = this.shadowRoot?.activeElement as HTMLElement | null
+    if (!items.length) {
+      // 圈里没有可聚焦项 ⇒ 焦点钉在容器上，别漏到背后的页面。
+      event.preventDefault()
+      container.focus()
+      return
+    }
+    const first = items[0] as HTMLElement
+    const last = items[items.length - 1] as HTMLElement
+    const inside = active != null && container.contains(active)
+    if (event.shiftKey) {
+      if (!inside || active === first) {
+        event.preventDefault()
+        last.focus()
+      }
+      return
+    }
+    if (!inside || active === last) {
+      event.preventDefault()
+      first.focus()
+    }
+  }
+
+  /** 最上面那一层（渲染顺序：选择器模态 → 预览 → 对话框）。 */
+  private get topLayerOverlay(): HTMLElement | null {
+    const root = this.shadowRoot
+    if (!root) return null
+    const overlays = root.querySelectorAll<HTMLElement>('.overlay')
+    return overlays[overlays.length - 1] ?? null
+  }
+
+  /**
+   * 有层打开时，在 `document` 的**捕获阶段**拦 Tab。
+   *
+   * ⚠️ 为什么不能只挂在遮罩的冒泡阶段：宿主（编辑器 / cms-kny）经常会自己给弹层
+   *    做焦点管理，也挂在 document 上。实测 weave-editor 的演示页就是这样 ——
+   *    面板已经把焦点绕回 `.modal__close`，宿主的处理器**随后**又把它抢到自己的
+   *    关闭按钮上，于是 Tab 一碰面板边界就再也回不来。挂到 document 捕获阶段并
+   *    `stopPropagation()`，那次 Tab 就不会再传给宿主（原生 Tab 导航是 keydown 的
+   *    默认动作，`stopPropagation` 取消不了它，只有 `preventDefault` 才会）。
+   *
+   * ⚠️ 只接管**从面板内部发出**的 Tab（`composedPath()` 里得有本元素）——
+   *    否则会把宿主自己弹层的 Tab 也一起管了。
+   */
+  private onDocumentKeydown = (event: KeyboardEvent): void => {
+    if (event.key !== 'Tab') return
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+    if (event.target !== this && !path.includes(this)) return
+    const overlay = this.topLayerOverlay
+    if (!overlay) return
+    /*
+     * 整段 Tab 都不再外传：宿主对「到边界」的判定和我们的不一样（它把 shadow
+     * 里的元素当成圈外），让它看见就必然抢焦点。
+     */
+    event.stopPropagation()
+    this.trapTabIn(overlay, event)
+  }
+
+  /** 开 / 关 document 级陷阱（幂等）。 */
+  private syncFocusTrap(): void {
+    const want = !!(this.modalOpen || this.previewAsset || this.dialog)
+    if (want === this.trapAttached) return
+    this.trapAttached = want
+    if (want) document.addEventListener('keydown', this.onDocumentKeydown, true)
+    else document.removeEventListener('keydown', this.onDocumentKeydown, true)
+  }
+
+  /**
+   * 点遮罩空白处 ⇒ **别让焦点掉出去**。
+   *
+   * 遮罩本身关不掉任何一层（D18），但它仍会把焦点抢走（浏览器把焦点交给
+   * `body`）⇒ 之后按 Tab 就从宿主页面第一个按钮开始走，焦点陷阱被整个绕过。
+   * `preventDefault()` 取消「点哪儿聚焦哪儿」的默认动作，再把焦点送回弹层。
+   */
+  private onOverlayMouseDown = (event: MouseEvent): void => {
+    if (event.target !== event.currentTarget) return
+    event.preventDefault()
+    this.layerDialog(event.currentTarget)?.focus()
+  }
+
   /**
    * 把契约给的**相对**媒体路径（R12）解析成能给 `<img src>` 用的地址。
    *
@@ -1308,12 +1509,49 @@ export class WeaveAssetPickerElement extends LitElement {
 
   // ───────────────────────────── 管理动作 ─────────────────────────────
 
+  /** 每种对话框「打开后焦点该落在哪」（选择器按文档顺序命中的第一个生效）。 */
+  private static readonly DIALOG_FIRST_FOCUS: Record<string, string> = {
+    rename: 'input',
+    createFolder: 'input',
+    move: '.move__item, input',
+    delete: '.dialog__foot .btn',
+    removeFolder: '.dialog__foot .btn',
+  }
+
+  /**
+   * 打开一个对话框（一次只有一个）。
+   *
+   * ⚠️ 焦点必须**显式**搬进去：否则它留在背后工具栏的「改名 / 删除」按钮上，
+   *    用户按 Tab 走的是背后的按钮，而对话框看起来才刚弹出来。
+   * ⚠️ 破坏性对话框默认落在「取消」上 —— 回车不该顺手把东西删掉。
+   */
+  private openDialog(state: Exclude<DialogState, null>): void {
+    this.dialogError = ''
+    this.dialogReturnFocus = (this.shadowRoot?.activeElement as HTMLElement | null) ?? null
+    this.dialog = state
+    const selector = WeaveAssetPickerElement.DIALOG_FIRST_FOCUS[state.kind] ?? 'button'
+    void this.updateComplete.then(() => {
+      const dialog = this.shadowRoot?.querySelector<HTMLElement>('.dialog')
+      if (!dialog) return
+      const target = dialog.querySelector<HTMLElement>(selector)
+      ;(target ?? dialog).focus()
+    })
+  }
+
+  /** 关掉对话框，并把焦点还给触发它的那个按钮。 */
+  private closeDialog(): void {
+    this.dialog = null
+    this.dialogError = ''
+    const target = this.dialogReturnFocus
+    this.dialogReturnFocus = null
+    if (target instanceof HTMLElement && target.isConnected) target.focus()
+  }
+
   /** 打开改名对话框。 */
   private openRename(): void {
     const asset = this.selectedAsset
     if (!asset) return
-    this.dialogError = ''
-    this.dialog = { kind: 'rename', asset }
+    this.openDialog({ kind: 'rename', asset })
   }
 
   private async doRename(): Promise<void> {
@@ -1323,7 +1561,7 @@ export class WeaveAssetPickerElement extends LitElement {
     if (!value) return
     try {
       await this.client().patch(asset.id, { filename: value })
-      this.dialog = null
+      this.closeDialog()
       this.notice(this.t.rename)
       await this.reload()
     } catch (caught) {
@@ -1349,8 +1587,7 @@ export class WeaveAssetPickerElement extends LitElement {
       this.notice(this.t.removeBlocked)
       return
     }
-    this.dialogError = ''
-    this.dialog = { kind: 'delete', asset }
+    this.openDialog({ kind: 'delete', asset })
   }
 
   private async doDelete(): Promise<void> {
@@ -1358,7 +1595,7 @@ export class WeaveAssetPickerElement extends LitElement {
     const asset = this.dialog.asset
     try {
       await this.client().remove(asset.id)
-      this.dialog = null
+      this.closeDialog()
       this.selectedIds = []
       await this.reload()
     } catch (caught) {
@@ -1368,8 +1605,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 打开「新建文件夹」对话框。 */
   private openCreateFolder(): void {
-    this.dialogError = ''
-    this.dialog = { kind: 'createFolder' }
+    this.openDialog({ kind: 'createFolder' })
   }
 
   private async doCreateFolder(): Promise<void> {
@@ -1377,7 +1613,7 @@ export class WeaveAssetPickerElement extends LitElement {
     if (!value) return
     try {
       await this.client().createFolder(joinFolder(this.folder, value))
-      this.dialog = null
+      this.closeDialog()
       await this.reload()
     } catch (caught) {
       this.dialogError = this.failureText(caught)
@@ -1386,15 +1622,14 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 打开「删除文件夹」确认（只能删空的，R14）。 */
   private openRemoveFolder(folder: Folder): void {
-    this.dialogError = ''
-    this.dialog = { kind: 'removeFolder', folder }
+    this.openDialog({ kind: 'removeFolder', folder })
   }
 
   private async doRemoveFolder(): Promise<void> {
     if (this.dialog?.kind !== 'removeFolder') return
     try {
       await this.client().deleteFolder(this.dialog.folder.path)
-      this.dialog = null
+      this.closeDialog()
       await this.reload()
     } catch (caught) {
       // 非空 ⇒ folder_not_empty：留在对话框里说清楚，别把它当致命错误关掉。
@@ -1409,7 +1644,7 @@ export class WeaveAssetPickerElement extends LitElement {
     this.dialogError = ''
     this.movePath = asset.folder ?? ''
     this.moveFolders = []
-    this.dialog = { kind: 'move', asset }
+    this.openDialog({ kind: 'move', asset })
     await this.loadMoveFolders()
   }
 
@@ -1434,7 +1669,7 @@ export class WeaveAssetPickerElement extends LitElement {
     const asset = this.dialog.asset
     try {
       await this.client().patch(asset.id, { folder: this.movePath })
-      this.dialog = null
+      this.closeDialog()
       this.selectedIds = []
       this.notice(this.t.move)
       await this.reload()
@@ -2319,6 +2554,21 @@ export class WeaveAssetPickerElement extends LitElement {
       align-items: center;
       gap: 4px;
     }
+    /*
+     * 切图控件：位置计数用等宽数字 —— 否则 9/10 跳到 10/10 时工具栏会左右抖。
+     */
+    .preview__nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+    .preview__pos {
+      min-width: 44px;
+      color: var(--wa-muted);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      text-align: center;
+    }
     .preview__zoom-value {
       min-width: 56px;
       font-variant-numeric: tabular-nums;
@@ -2948,22 +3198,72 @@ export class WeaveAssetPickerElement extends LitElement {
     </div>`
   }
 
+  /**
+   * 预览层的「上一张 / 下一张」。
+   *
+   * ⚠️ 只在**多于一张图**时出现：只有一张时这两个按钮永远是禁用态，
+   *    除了把工具栏挤满没有任何信息量。
+   */
+  private renderPreviewNav(): TemplateResult | typeof nothing {
+    const images = this.previewImages
+    if (images.length < 2) return nothing
+    const index = this.previewImageIndex
+    const t = this.t
+    return html`<div class="preview__nav" role="group" aria-label=${t.previewNav}>
+      <button
+        class="btn btn--icon"
+        type="button"
+        aria-label=${t.previewPrev}
+        title=${t.previewPrev}
+        ?disabled=${index <= 0}
+        @click=${() => this.stepPreview(-1)}
+      >
+        ${icon('chevronLeft', 16)}
+      </button>
+      <span class="preview__pos" aria-live="polite">${index + 1} / ${images.length}</span>
+      <button
+        class="btn btn--icon"
+        type="button"
+        aria-label=${t.previewNext}
+        title=${t.previewNext}
+        ?disabled=${index >= images.length - 1}
+        @click=${() => this.stepPreview(1)}
+      >
+        ${icon('chevronRight', 16)}
+      </button>
+    </div>`
+  }
+
   /** 大图预览层。 */
   private renderPreview(asset: Asset): TemplateResult {
     const t = this.t
+    /** 能切图吗（只有图片有多张时才有意义）。 */
+    const navable = asset.kind === 'image' && this.previewImages.length > 1
     return html`<div
       class="overlay overlay--front"
       @keydown=${(event: KeyboardEvent) => {
-        if (event.key === 'Escape') {
+          if (event.key === 'Escape') {
           event.stopPropagation()
           this.closePreview()
+          return
         }
+        /*
+         * ← → 切图**只对图片生效**：视频的左右键是播放器的快进 / 快退，
+         * 抢过来会让人以为「视频拖不动」。
+         */
+        if (!navable) return
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+        event.preventDefault()
+        event.stopPropagation()
+        this.stepPreview(event.key === 'ArrowLeft' ? -1 : 1)
       }}
+      @mousedown=${this.onOverlayMouseDown}
     >
       <div class="modal modal--preview" role="dialog" aria-modal="true" aria-label=${formatMessage(t.preview, { name: asset.filename })} tabindex="-1">
         <div class="modal__head">
           <span class="modal__title">${asset.filename}</span>
           <div class="preview__tools">
+            ${navable ? this.renderPreviewNav() : nothing}
             ${asset.kind === 'image' ? this.renderZoomControls() : nothing}
             <button class="modal__close" type="button" aria-label=${t.close} title=${t.close} @click=${() => this.closePreview()}>
               ${icon('close', 16)}
@@ -2978,7 +3278,9 @@ export class WeaveAssetPickerElement extends LitElement {
             onWheel: this.onPreviewWheel,
             onDoubleClick: () => this.togglePreviewZoom(),
           })}
-          ${asset.kind === 'image' ? html`<p class="preview__hint">${t.zoomHint}</p>` : nothing}
+          ${asset.kind === 'image'
+            ? html`<p class="preview__hint">${t.zoomHint}${navable ? t.previewNavHint : ''}</p>`
+            : nothing}
           <p class="preview__meta">
             ${asset.mime ?? asset.kind}${asset.width ? ` · ${asset.width}×${asset.height ?? '?'}` : ''}${asset.alt
               ? ` · alt: ${asset.alt}`
@@ -3008,8 +3310,7 @@ export class WeaveAssetPickerElement extends LitElement {
     if (!dialog) return nothing
     const t = this.t
     const close = () => {
-      this.dialog = null
-      this.dialogError = ''
+      this.closeDialog()
     }
     const error = this.dialogError ? html`<p class="dialog__error" role="alert">${this.dialogError}</p>` : nothing
     /*
@@ -3019,7 +3320,11 @@ export class WeaveAssetPickerElement extends LitElement {
      * 选中全丢，代价远大于「点背景省一次点击」。所以只留**显式**出口：
      * 关闭 / 取消 / × 按钮，外加 Esc（键盘用户必须有个可预期的逃生键）。
      */
-    const escapeClose = (event: KeyboardEvent): void => {
+    /*
+     * 这一层管两件事：`Esc` 关掉（键盘用户唯一的逃生键）、`Tab` 圈在里面
+     * （圈外就是背后那层选择器模态 —— 焦点跑出去等于「看得见摸不着」）。
+     */
+    const layerKeydown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.stopPropagation()
         close()
@@ -3027,7 +3332,7 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'rename') {
-      return html`<div class="overlay overlay--front" @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @keydown=${layerKeydown} @mousedown=${this.onOverlayMouseDown}>
         <div class="dialog dialog--rename" role="dialog" aria-modal="true" aria-label=${t.renameTitle}>
           <h2 class="dialog__title">${t.renameTitle}</h2>
           <div class="dialog__body">
@@ -3048,7 +3353,7 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'delete') {
-      return html`<div class="overlay overlay--front" @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @keydown=${layerKeydown} @mousedown=${this.onOverlayMouseDown}>
         <div class="dialog dialog--delete" role="alertdialog" aria-modal="true" aria-label=${t.removeTitle}>
           <h2 class="dialog__title">${t.removeTitle}</h2>
           <div class="dialog__body">
@@ -3065,7 +3370,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
     if (dialog.kind === 'removeFolder') {
       const name = dialog.folder.name ?? dialog.folder.path
-      return html`<div class="overlay overlay--front" @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @keydown=${layerKeydown} @mousedown=${this.onOverlayMouseDown}>
         <div class="dialog dialog--remove-folder" role="alertdialog" aria-modal="true" aria-label=${t.removeFolderTitle}>
           <h2 class="dialog__title">${t.removeFolderTitle}</h2>
           <div class="dialog__body">
@@ -3083,7 +3388,7 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'createFolder') {
-      return html`<div class="overlay overlay--front" @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @keydown=${layerKeydown} @mousedown=${this.onOverlayMouseDown}>
         <div class="dialog dialog--create" role="dialog" aria-modal="true" aria-label=${t.newFolderTitle}>
           <h2 class="dialog__title">${t.newFolderTitle}</h2>
           <div class="dialog__body">
@@ -3107,7 +3412,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
     // 移动
     const current = this.movePath || t.moveRoot
-    return html`<div class="overlay overlay--front" @keydown=${escapeClose}>
+    return html`<div class="overlay overlay--front" @keydown=${layerKeydown} @mousedown=${this.onOverlayMouseDown}>
       <div class="dialog dialog--move" role="dialog" aria-modal="true" aria-label=${formatMessage(t.moveTitle, { name: dialog.asset.filename })}>
         <h2 class="dialog__title">${formatMessage(t.moveTitle, { name: dialog.asset.filename })}</h2>
         <div class="dialog__body">
@@ -3182,11 +3487,12 @@ export class WeaveAssetPickerElement extends LitElement {
     return html`<div
       class="overlay"
       @keydown=${(event: KeyboardEvent) => {
-        if (event.key === 'Escape' && !this.dialog) {
+          if (event.key === 'Escape' && !this.dialog) {
           event.stopPropagation()
           this.cancelModal()
         }
       }}
+      @mousedown=${this.onOverlayMouseDown}
     >
       <div class="modal" role="dialog" aria-modal="true" aria-label=${t.searchLabel} tabindex="-1">
         <div class="modal__head">

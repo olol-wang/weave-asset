@@ -157,6 +157,19 @@ export interface PickerMessages {
   zoomReset: string
   /** 舞台上的操作提示（双击 / Ctrl+滚轮）。 */
   zoomHint: string
+  /** 预览切图控件组的无障碍名称。 */
+  previewNav: string
+  /** 上一张。 */
+  previewPrev: string
+  /** 下一张。 */
+  previewNext: string
+  /**
+   * 切图提示（← →）。
+   *
+   * ⚠️ 单独一条而不是并进 `zoomHint`：只有一张图时「切换图片」是句空话，
+   *    面板只在**确实多于一张**时才把它拼上去。
+   */
+  previewNavHint: string
 
   // ── 上传结果 ──────────────────────────────────────────
   /** 搜索态提示，格式 `搜索「{q}」`。 */
@@ -242,6 +255,10 @@ export const ZH_MESSAGES: PickerMessages = {
   zoomOut: '缩小',
   zoomReset: '重置为适应窗口（100%）',
   zoomHint: '双击切换 100% / 200%；按住 Ctrl 滚轮缩放',
+  previewNav: '图片切换',
+  previewPrev: '上一张',
+  previewNext: '下一张',
+  previewNavHint: '；← → 切换图片',
   searching: '搜索「{q}」',
   clearSearch: '清除搜索',
   reportTitle: '{count} 个文件上传失败',
@@ -336,6 +353,10 @@ export const EN_MESSAGES: PickerMessages = {
   zoomOut: 'Zoom out',
   zoomReset: 'Reset to fit (100%)',
   zoomHint: 'Double-click to toggle 100% / 200%; Ctrl + wheel to zoom',
+  previewNav: 'Image navigation',
+  previewPrev: 'Previous image',
+  previewNext: 'Next image',
+  previewNavHint: '; ← → to switch images',
   searching: 'Search "{q}"',
   clearSearch: 'Clear search',
   reportTitle: '{count} file(s) failed to upload',
