@@ -221,11 +221,22 @@ function renderPreviewBody(
   asset: Asset,
   src: string,
   /** 图片分支的缩放内联样式 + 加载回调（量 100% 基准要用 naturalWidth）。 */
-  image: { style: string; onLoad: () => void },
+  image: {
+    style: string
+    zoomed: boolean
+    onLoad: () => void
+    onWheel: (event: WheelEvent) => void
+    onDoubleClick: () => void
+  },
 ): unknown {
   switch (asset.kind) {
     case 'image':
-      return html`<div class="preview__stage">
+      return html`<div
+        class="preview__stage"
+        data-zoomed=${image.zoomed ? 'true' : 'false'}
+        @wheel=${image.onWheel}
+        @dblclick=${image.onDoubleClick}
+      >
         <img
           class="preview__img"
           src=${src}
@@ -1211,6 +1222,23 @@ export class WeaveAssetPickerElement extends LitElement {
     const percent = Math.round(next * 100)
     const clamped = Math.min(PREVIEW_ZOOM_MAX * 100, Math.max(PREVIEW_ZOOM_MIN * 100, percent))
     this.previewZoom = clamped / 100
+  }
+
+  /**
+   * Ctrl + 滚轮缩放（每一格一个步进）。
+   *
+   * ⚠️ 只在按住 Ctrl 时接管：否则滚轮要留给舞台自己的滚动（放大后正是靠它平移）。
+   * ⚠️ 必须 `preventDefault()` —— 不然浏览器会顺手把整页缩放掉。
+   */
+  private onPreviewWheel = (event: WheelEvent): void => {
+    if (!event.ctrlKey || event.deltaY === 0) return
+    event.preventDefault()
+    this.setPreviewZoom(this.previewZoom + (event.deltaY < 0 ? PREVIEW_ZOOM_STEP : -PREVIEW_ZOOM_STEP))
+  }
+
+  /** 双击在 **100% 与 200%** 之间切换（其它比例一律先回 100%）。 */
+  private togglePreviewZoom(): void {
+    this.setPreviewZoom(this.previewZoom === 1 ? 2 : 1)
   }
 
   /**
@@ -2268,6 +2296,11 @@ export class WeaveAssetPickerElement extends LitElement {
       overflow: auto;
       border-radius: 8px;
       background: var(--wa-surface-2);
+      /* 可缩放的操作暗示：未放大时是放大镜，放大后是缩小镜。 */
+      cursor: zoom-in;
+    }
+    .preview__stage[data-zoomed='true'] {
+      cursor: zoom-out;
     }
     .preview__img {
       display: block;
@@ -2318,6 +2351,16 @@ export class WeaveAssetPickerElement extends LitElement {
       color: var(--wa-muted);
       font-size: 12px;
       word-break: break-all;
+    }
+    /*
+     * 缩放操作提示。⚠️ 必须有**可见**文案：滚轮 + Ctrl 与双击都不是能猜出来的手势，
+     * 只挂 title（原生 tooltip）等于没有 —— 用户不会去悬停一张大图等提示。
+     */
+    .preview__hint {
+      margin: 8px 0 0;
+      color: var(--wa-muted);
+      font-size: 12px;
+      text-align: center;
     }
     .modal__foot {
       display: flex;
@@ -2933,8 +2976,12 @@ export class WeaveAssetPickerElement extends LitElement {
         <div class="preview">
           ${renderPreviewBody(asset, this.mediaUrl(asset.url), {
             style: this.previewImgStyle(),
+            zoomed: this.previewZoom !== 1,
             onLoad: this.onPreviewImageLoad,
+            onWheel: this.onPreviewWheel,
+            onDoubleClick: () => this.togglePreviewZoom(),
           })}
+          ${asset.kind === 'image' ? html`<p class="preview__hint">${t.zoomHint}</p>` : nothing}
           <p class="preview__meta">
             ${asset.mime ?? asset.kind}${asset.width ? ` · ${asset.width}×${asset.height ?? '?'}` : ''}${asset.alt
               ? ` · alt: ${asset.alt}`

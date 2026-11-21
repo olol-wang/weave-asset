@@ -510,6 +510,84 @@ describe('面板 · 大图预览', () => {
 
     expect(el.shadowRoot?.querySelector('video')).not.toBeNull()
     expect(el.shadowRoot?.querySelector('.preview__zoom')).toBeNull()
+    // 手势提示也只对图片有意义（视频没有缩放）。
+    expect(el.shadowRoot?.querySelector('.preview__hint')).toBeNull()
+  })
+
+  it('Ctrl + 滚轮缩放；不按 Ctrl 的滚轮留给舞台滚动', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+
+    const stage = () => el.shadowRoot?.querySelector('.preview__stage') as HTMLElement
+    const value = () => el.shadowRoot?.querySelector('.preview__zoom-value')?.textContent?.trim()
+    const wheel = (deltaY: number, ctrlKey: boolean) => {
+      const event = new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true })
+      // ⚠️ happy-dom 的 WheelEvent 不吃构造参数里的 ctrlKey/deltaY（实测），显式打上。
+      Object.defineProperty(event, 'ctrlKey', { value: ctrlKey, configurable: true })
+      Object.defineProperty(event, 'deltaY', { value: deltaY, configurable: true })
+      stage().dispatchEvent(event)
+      return event
+    }
+
+    // 不按 Ctrl ⇒ 不缩放（否则普通滚动会把画面一起放大）
+    const plain = wheel(-120, false)
+    await el.updateComplete
+    expect(value()).toBe('100%')
+    expect(plain.defaultPrevented).toBe(false)
+
+    // Ctrl + 上滚 ⇒ 放大一格，并拦掉浏览器默认行为（否则整页缩放）
+    const up = wheel(-120, true)
+    await el.updateComplete
+    expect(value()).toBe('125%')
+    expect(up.defaultPrevented).toBe(true)
+
+    // Ctrl + 下滚 ⇒ 缩回一格
+    wheel(120, true)
+    await el.updateComplete
+    expect(value()).toBe('100%')
+  })
+
+  it('双击在 100% 与 200% 之间切换', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+
+    const stage = () => el.shadowRoot?.querySelector('.preview__stage') as HTMLElement
+    const value = () => el.shadowRoot?.querySelector('.preview__zoom-value')?.textContent?.trim()
+    const doubleClick = () => stage().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+
+    doubleClick()
+    await el.updateComplete
+    expect(value()).toBe('200%')
+
+    doubleClick()
+    await el.updateComplete
+    expect(value()).toBe('100%')
+
+    // 从其它比例双击 ⇒ 先回 100%（不是「在 125% 与 200% 之间切」）
+    ;(el.shadowRoot?.querySelector('button[aria-label="放大"]') as HTMLButtonElement).click()
+    await el.updateComplete
+    expect(value()).toBe('125%')
+    doubleClick()
+    await el.updateComplete
+    expect(value()).toBe('100%')
+  })
+
+  it('缩放提示是**可见**文本，不是只挂在 title 上', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+
+    const hint = el.shadowRoot?.querySelector('.preview__hint')
+    expect(hint).not.toBeNull()
+    expect(hint?.textContent).toContain('双击')
+    expect(hint?.textContent).toContain('Ctrl')
+    /*
+     * 反例：滚轮 + Ctrl 与双击都不是能猜出来的手势，只挂原生 tooltip 等于没有
+     * —— 用户不会去悬停一张大图等提示。所以舞台不留 title，文案必须落在可见元素里。
+     */
+    expect((el.shadowRoot?.querySelector('.preview__stage') as HTMLElement).getAttribute('title')).toBeNull()
   })
 
   it('预览层里按 Esc 能关掉', async () => {

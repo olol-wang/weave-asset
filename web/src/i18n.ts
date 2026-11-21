@@ -155,6 +155,8 @@ export interface PickerMessages {
   zoomOut: string
   /** 重置为 100%（适应窗口）。 */
   zoomReset: string
+  /** 舞台上的操作提示（双击 / Ctrl+滚轮）。 */
+  zoomHint: string
 
   // ── 上传结果 ──────────────────────────────────────────
   /** 搜索态提示，格式 `搜索「{q}」`。 */
@@ -239,6 +241,7 @@ export const ZH_MESSAGES: PickerMessages = {
   zoomIn: '放大',
   zoomOut: '缩小',
   zoomReset: '重置为适应窗口（100%）',
+  zoomHint: '双击切换 100% / 200%；按住 Ctrl 滚轮缩放',
   searching: '搜索「{q}」',
   clearSearch: '清除搜索',
   reportTitle: '{count} 个文件上传失败',
@@ -332,6 +335,7 @@ export const EN_MESSAGES: PickerMessages = {
   zoomIn: 'Zoom in',
   zoomOut: 'Zoom out',
   zoomReset: 'Reset to fit (100%)',
+  zoomHint: 'Double-click to toggle 100% / 200%; Ctrl + wheel to zoom',
   searching: 'Search "{q}"',
   clearSearch: 'Clear search',
   reportTitle: '{count} file(s) failed to upload',
