@@ -180,6 +180,9 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
     input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await settle(el)
     expect(paramOf(lastAssetCall(backend.calls), 'offset')).toBe('4')
+    // ⚠️ 已经在末页时 `goPage` 会提前 return（不重渲染）⇒ 输入框必须被回填成 3，
+    //    否则会留着用户敲的 99（真机验收抓到的）。
+    expect((el.shadowRoot?.querySelector('.pager__page') as HTMLInputElement).value).toBe('3')
 
     // 没按回车就 blur ⇒ 回到当前页（别留下一个看起来生效的假页码）
     const input3 = el.shadowRoot?.querySelector('.pager__page') as HTMLInputElement

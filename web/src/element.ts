@@ -2688,7 +2688,14 @@ export class WeaveAssetPickerElement extends LitElement {
               input.value = String(this.pageIndex + 1)
               return
             }
-            this.goPage(wanted - 1)
+            const target = Math.min(Math.max(0, wanted - 1), pages - 1)
+            /*
+             * ⚠️ 先回填再翻页。`goPage(target)` 在 `target === 当前页` 时会提前 return
+             *    （不触发重渲染）—— 那样输入框会留着用户敲的越界值（真机验到过：敲 99
+             *    停在末页时，框里显示 99 而实际还在第 2 页）。
+             */
+            input.value = String(target + 1)
+            this.goPage(target)
           }}
           @blur=${(event: Event) => {
             // 没按回车就离开 ⇒ 回到当前页（别留下一个「看起来生效了」的假页码）
