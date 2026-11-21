@@ -142,22 +142,35 @@ pnpm build       # ESM + IIFE + d.ts
 
 🔒 **零外部 CDN**（N9）：产物里没有任何 `http(s)://` 外链；图标是字符/内联样式，不引字体。
 
-## 发布前检查清单（**尚未发布**）
+## 发布记录
+
+**已发布**：`@juzee/weave-asset-picker@0.3.0`（2026-11-21，`latest`，MIT，12 个文件 / 113.5 kB）。
+
+发布前检查：
 
 1. `pnpm typecheck`（0 错误）＋ `pnpm test`（50 passed ｜ 1 skipped；带上联调环境变量则 51）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
-3. 包名 `@juzee/weave-asset-picker`，版本跟 spec 走（当前 **0.3.0**）；scope 包**必须** `--access public`
-4. ⚠️ **发布凭据**：npm 的 OIDC（trusted publishing）只支持 GitHub/GitLab/CircleCI ⇒ 本仓在 Gitee
-   ⇒ 只能「网页建带 `bypass 2fa` 的 GAT」或把仓镜像到 GitHub
-5. ⚠️ `<script>` 分发要**自托管**产物（走 unpkg/jsdelivr 会违反 N9）
-6. 发布动作（凭据就位后）：
+3. 包名 `@juzee/weave-asset-picker`，版本跟 spec 走（当前 **0.3.0**）
+4. ⚠️ `<script>` 分发要**自托管**产物（走 unpkg/jsdelivr 会违反 N9）
 
-   ```bash
-   npm -C web publish --access public
-   ```
+⚠️ **直发是不行的**（实测），本包走的是「暂存 → 浏览器批准」两步：
 
-   发完立刻：`npm view @juzee/weave-asset-picker version`、`npm token revoke`（一次性 token 用完即废）。
+```bash
+npm stage publish --tag latest     # 令牌是 Read and write (stage only) ⇒ 直发报 E_STAGE_REQUIRED
+# 状态 validating → staged（约 4 分钟）
+npm stage approve <stage-id>       # 报 EOTP：按提示打开 npmjs.com/auth/cli/… 认证后才真正上线
+```
+
+发布凭据放在**未入库**的 `web/.npmrc.local`（`NPM_TOKEN=` 一行，已被 `.gitignore` 忽略），
+发版前读进 `$env:NPM_TOKEN`（用户级 `.npmrc` 里是 `${NPM_TOKEN}` 插值）。
+换成直接 `npm publish` 需要「能直发」的令牌 —— npm 正在收窄那类 bypass-2FA 令牌，暂不推荐。
+
+⚠️ **无 DOM 环境不能直接 `import`**：产物把 lit 打进来了（宿主不必装 lit），所以在
+Node / SSR 服务端 / vitest 默认 `node` 环境里导入会抛 `HTMLElement is not defined`
+（实测；对照：`lit` 自身有 `node` 条件能导入，`lit-html` 直接导入报 `document is not defined`）。
+SSR 场景请在**客户端侧**动态导入。验证证据：装进干净目录后 `dist/index.js`、`index.iife.js`、
+`index.d.ts`、`i18n.d.ts` 与本地构建 **SHA256 完全一致** ⇒ 验过的就是发出去的那份。
 
 ## 覆盖边界（诚实登记）
 
