@@ -1,0 +1,17 @@
+#!/bin/sh
+#
+# pre-push 钩子：`git push` 之前跑面板的三条自检。
+#
+# ⚠️ 本文件只是 **shim**，真正的逻辑在 `scripts/pre-push.mjs`
+#    （钩子必须是 LF 且被 sh 解释；逻辑写在 .mjs 里才能直接 `node scripts/pre-push.mjs` 手动跑）。
+#
+# ⚠️ **本文件必须保持 LF 行尾** —— CRLF 会让 sh 报 `bad interpreter: /bin/sh^M`，
+#    钩子会**静默失效**（推的时候什么都没跑，而看起来一切正常）。固定规则在根 `.gitattributes`。
+#
+# 一次性安装（每个 clone 各做一次，`core.hooksPath` 是**本地**配置、不入库）：
+#     git config core.hooksPath .githooks
+#
+# 绕过（例如推一个纯文档提交、或已经手动跑过）：
+#     git push --no-verify
+#
+exec node "$(git rev-parse --show-toplevel)/scripts/pre-push.mjs" "$@"

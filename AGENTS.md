@@ -40,6 +40,8 @@
 | `go -C server run ./cmd/weave-asset doctor` | 部署期自检（R10 三条；Windows 上 `dc-file-mode` 显式 SKIP） |
 | `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 50 passed ｜ 1 skipped） |
 | `WA_INTEGRATION_BASE=… WA_INTEGRATION_SECRET=… pnpm -C web test -- test/integration.spec.ts` | 面板 ↔ 真 Go 服务的联调（不设变量则**跳过**，不假装通过） |
+| `git config core.hooksPath .githooks` | **启用推送门禁**（每个 clone 做一次；`core.hooksPath` 是本地配置、不入库） |
+| `node scripts/pre-push.mjs` | 手动跑同一条门禁（面板 typecheck / test / build）；推送时 `git push --no-verify` 可绕过 |
 
 ⚠️ 改样本 ⇒ 必须重跑 `gen` ＋ `verify`；改了 `cases.json` ⇒ 要同步 `spec/rules.md` 的对照表（**文档与向量不许脱节**）。
 
