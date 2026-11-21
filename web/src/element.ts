@@ -2953,9 +2953,6 @@ export class WeaveAssetPickerElement extends LitElement {
     const t = this.t
     return html`<div
       class="overlay overlay--front"
-      @click=${(event: Event) => {
-        if (event.target === event.currentTarget) this.closePreview()
-      }}
       @keydown=${(event: KeyboardEvent) => {
         if (event.key === 'Escape') {
           event.stopPropagation()
@@ -3015,9 +3012,13 @@ export class WeaveAssetPickerElement extends LitElement {
       this.dialogError = ''
     }
     const error = this.dialogError ? html`<p class="dialog__error" role="alert">${this.dialogError}</p>` : nothing
-    const overlayClose = (event: Event): void => {
-      if (event.target === event.currentTarget) close()
-    }
+    /*
+     * ⚠️ 遮罩**点不掉**任何一层弹窗（选择器模态 / 预览 / 本对话框口径一致）。
+     *
+     * 真机反馈：点偏一点点就把整个面板关掉 —— 已翻的页、已进的文件夹、已勾的
+     * 选中全丢，代价远大于「点背景省一次点击」。所以只留**显式**出口：
+     * 关闭 / 取消 / × 按钮，外加 Esc（键盘用户必须有个可预期的逃生键）。
+     */
     const escapeClose = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.stopPropagation()
@@ -3026,7 +3027,7 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'rename') {
-      return html`<div class="overlay overlay--front" @click=${overlayClose} @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @keydown=${escapeClose}>
         <div class="dialog dialog--rename" role="dialog" aria-modal="true" aria-label=${t.renameTitle}>
           <h2 class="dialog__title">${t.renameTitle}</h2>
           <div class="dialog__body">
@@ -3047,7 +3048,7 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'delete') {
-      return html`<div class="overlay overlay--front" @click=${overlayClose} @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @keydown=${escapeClose}>
         <div class="dialog dialog--delete" role="alertdialog" aria-modal="true" aria-label=${t.removeTitle}>
           <h2 class="dialog__title">${t.removeTitle}</h2>
           <div class="dialog__body">
@@ -3064,7 +3065,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
     if (dialog.kind === 'removeFolder') {
       const name = dialog.folder.name ?? dialog.folder.path
-      return html`<div class="overlay overlay--front" @click=${overlayClose} @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @keydown=${escapeClose}>
         <div class="dialog dialog--remove-folder" role="alertdialog" aria-modal="true" aria-label=${t.removeFolderTitle}>
           <h2 class="dialog__title">${t.removeFolderTitle}</h2>
           <div class="dialog__body">
@@ -3082,7 +3083,7 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'createFolder') {
-      return html`<div class="overlay overlay--front" @click=${overlayClose} @keydown=${escapeClose}>
+      return html`<div class="overlay overlay--front" @keydown=${escapeClose}>
         <div class="dialog dialog--create" role="dialog" aria-modal="true" aria-label=${t.newFolderTitle}>
           <h2 class="dialog__title">${t.newFolderTitle}</h2>
           <div class="dialog__body">
@@ -3106,7 +3107,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
     // 移动
     const current = this.movePath || t.moveRoot
-    return html`<div class="overlay overlay--front" @click=${overlayClose} @keydown=${escapeClose}>
+    return html`<div class="overlay overlay--front" @keydown=${escapeClose}>
       <div class="dialog dialog--move" role="dialog" aria-modal="true" aria-label=${formatMessage(t.moveTitle, { name: dialog.asset.filename })}>
         <h2 class="dialog__title">${formatMessage(t.moveTitle, { name: dialog.asset.filename })}</h2>
         <div class="dialog__body">
@@ -3180,9 +3181,6 @@ export class WeaveAssetPickerElement extends LitElement {
     const t = this.t
     return html`<div
       class="overlay"
-      @click=${(event: Event) => {
-        if (event.target === event.currentTarget) this.cancelModal()
-      }}
       @keydown=${(event: KeyboardEvent) => {
         if (event.key === 'Escape' && !this.dialog) {
           event.stopPropagation()

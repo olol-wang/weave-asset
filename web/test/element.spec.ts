@@ -359,6 +359,25 @@ describe('面板 · 模态入口 pickAsset()（对接 weave-editor 的那一层�
     expect(internals(el).modalOpen).toBe(false)
   })
 
+  it('点遮罩**不**关模态（误触不该丢掉已翻的页 / 已进的文件夹）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+
+    const pending = el.pickAsset()
+    await settle(el)
+
+    const overlay = el.shadowRoot?.querySelector('.overlay') as HTMLElement
+    overlay.click()
+    await el.updateComplete
+
+    // 反例：这里若被关掉，用户翻了几页、进了几层文件夹全部白费。
+    expect(el.shadowRoot?.querySelector('.overlay')).not.toBeNull()
+    expect(internals(el).modalOpen).toBe(true)
+
+    // 但显式出口必须还在 —— 否则这一层就成了关不掉的墙。
+    ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement).click()
+    await expect(pending).resolves.toBeNull()
+  })
+
   it('取消（Esc）⇒ resolve **null**（取消不是错误，不 reject）', async () => {
     const backend = createFakeBackend()
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
@@ -588,6 +607,21 @@ describe('面板 · 大图预览', () => {
      * —— 用户不会去悬停一张大图等提示。所以舞台不留 title，文案必须落在可见元素里。
      */
     expect((el.shadowRoot?.querySelector('.preview__stage') as HTMLElement).getAttribute('title')).toBeNull()
+  })
+
+  it('点遮罩**不**关预览（只有 × / 取消 / Esc 才关）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    ;(el.shadowRoot?.querySelector('.zoom') as HTMLElement).click()
+    await el.updateComplete
+
+    const overlay = el.shadowRoot?.querySelector('.overlay') as HTMLElement
+    overlay.click()
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.preview__stage')).not.toBeNull()
+
+    ;(el.shadowRoot?.querySelector('.modal--preview .modal__close') as HTMLButtonElement).click()
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.overlay')).toBeNull()
   })
 
   it('预览层里按 Esc 能关掉', async () => {
@@ -1480,6 +1514,26 @@ describe('面板 · 管理动作（allow-manage + canDelete，ADR-0006）', () =
       timeout: 3000,
     })
     expect(backend.calls.some((call) => call.method === 'DELETE' && call.url.includes('/assets/'))).toBe(true)
+  })
+
+  it('点遮罩**不**关对话框（改名填一半点偏了不该整层消失）', async () => {
+    const backend = createFakeBackend({ assets: [one()] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowManage: true })
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('button[aria-label="改名"]') as HTMLButtonElement).click()
+    await el.updateComplete
+
+    const overlay = el.shadowRoot?.querySelector('.overlay') as HTMLElement
+    overlay.click()
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.dialog--rename')).not.toBeNull()
+    // 没发 PATCH（点遮罩既没关闭、也没当成提交）
+    expect(backend.calls.some((call) => call.method === 'PATCH')).toBe(false)
+
+    ;(el.shadowRoot?.querySelector('.dialog--rename .btn:not(.btn--primary)') as HTMLButtonElement).click()
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.dialog--rename')).toBeNull()
   })
 
   it('改名 ⇒ PATCH `filename`（不动地址）', async () => {

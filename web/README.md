@@ -114,6 +114,8 @@ const picker = useTemplateRef<{
   - 删除**必须**宿主提供 `canDelete`，且确认框是 `role="alertdialog"`；
   - ⚠️ 下载走公开读 URL：**跨源时 `download` 属性无效**，只会新开标签页（规范行为）
 - **多选**（`multiple` 且非模态）：点卡片切换选中，底部「已选 N 张 / 清除 / 选用」；批量改名/删除**不在本版**
+- **弹窗只能显式关闭**：选择器模态 / 大图预览 / 各类对话框都**不接受「点遮罩关闭」**，出口只有 关闭·取消·× 与 `Esc`
+  （实测：误触时点偏一点就整层消失，已翻的页、已进的文件夹、已勾的选中全丢 —— 见 D18）
 - **键盘**：`Tab` 进出面板；方向键在网格里移动（上下按实际列数）、`Home`/`End` 到首末；
   `Enter`/`Space` 走原生按钮语义；`Esc` 关弹层并把焦点**归还**（roving tabindex：只有当前块是 0，其余 -1）
 - **i18n**：`locale` 切内置包（zh / en），`messages` 做部分覆盖（`tabs` / `kinds` / `reasons` / `errors` 按键深合并）
@@ -152,8 +154,8 @@ pnpm build       # ESM + IIFE + d.ts
 
 | 产物 | 大小 | gzip |
 | --- | --- | --- |
-| `dist/index.js`（ESM，含 lit） | 123.3 kB | **35.7 kB** |
-| `dist/index.iife.js`（`<script>` 直接用） | 92.6 kB | **26.3 kB** |
+| `dist/index.js`（ESM，含 lit） | 123.0 kB | **35.7 kB** |
+| `dist/index.iife.js`（`<script>` 直接用） | 92.3 kB | **26.3 kB** |
 
 （两个 `.map` 也会一起发布 ≈ 220 kB —— 出问题能定位到源码；不想发就加 `"sourcemap": false`。）
 
@@ -171,14 +173,14 @@ pnpm build       # ESM + IIFE + d.ts
 - **图标全部换内联 SVG**（去 emoji）、色值改**编辑器那套已过对比度门禁的令牌**、`light-dark()` 主题；
 - ⚠️ **行为变更**：单击 = 选中，双击 = 直接选用（0.4.x 是单击即选用）。
 
-产物随之变大（ESM 55.2→123.3 kB / gzip 18.2→35.7 kB）：新增的三栏布局、图标集与两类上传占了大部分。
+产物随之变大（ESM 55.2→123.0 kB / gzip 18.2→35.7 kB）：新增的三栏布局、图标集与两类上传占了大部分。
 
 **0.4.2（未发布，作废）**：曾 stage 修 0.4.1 的「点一下筛选 tab 整排消失」缺陷；0.5.0 用侧栏替掉了那排 tab，
 该缺陷自然消失 ⇒ 按计划**不再批准 0.4.2**。⚠️ 0.4.1 也在 registry 上被 stage 过、内容带缺陷，**不要批准它**。
 
 发布前检查：
 
-1. `pnpm typecheck`（0 错误）＋ `pnpm test`（90 passed ｜ 1 skipped；带上联调环境变量则 91）＋ `pnpm build`
+1. `pnpm typecheck`（0 错误）＋ `pnpm test`（93 passed ｜ 1 skipped；带上联调环境变量则 94）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
 3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.5.0**（与 spec 同步；0.5.0 起面板版本跟 spec 走）
