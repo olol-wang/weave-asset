@@ -139,6 +139,11 @@ const ICONS: Record<string, string> = {
   pencil: '<path d="m4 20 4-1 10-10-3-3L5 16z" /><path d="m14 6 3 3" />',
   move: '<path d="M12 3v18M3 12h18" /><path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" />',
   download: '<path d="M12 4v12" /><path d="m7 11 5 5 5-5" /><path d="M4 20h16" />',
+  /* 撑满 / 还原（Lucide 的 maximize / minimize 形状）。 */
+  maximize:
+    '<path d="M8 3H5a2 2 0 0 0-2 2v3" /><path d="M21 8V5a2 2 0 0 0-2-2h-3" /><path d="M3 16v3a2 2 0 0 0 2 2h3" /><path d="M16 21h3a2 2 0 0 0 2-2v-3" />',
+  minimize:
+    '<path d="M8 3v3a2 2 0 0 1-2 2H3" /><path d="M21 8h-3a2 2 0 0 1-2-2V3" /><path d="M3 16h3a2 2 0 0 1 2 2v3" /><path d="M16 21v-3a2 2 0 0 1 2-2h3" />',
   eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z" /><circle cx="12" cy="12" r="2.5" />',
   check: '<path d="m5 12 4.5 4.5L19 7" />',
   close: '<path d="M6 6l12 12M18 6L6 18" />',
@@ -381,6 +386,16 @@ export class WeaveAssetPickerElement extends LitElement {
     previewZoom: { state: true },
     previewBase: { state: true },
     modalOpen: { state: true },
+    /*
+     * 模态是否**撑满视口**（v0.6.0）。
+     *
+     * ⚠️ 这是 CSS 层面的最大化，**不是** Fullscreen API：
+     *   ① 面板常被嵌进宿主的 iframe ⇒ `requestFullscreen()` 没有 `allowfullscreen`
+     *      就直接失败，而这里在任何容器里都一样；
+     *   ② 真全屏下浏览器自己接管 Esc（先退全屏再轮到面板），用户会以为「按 Esc 没关掉」。
+     *   代价是浏览器标签栏还在 —— 用户要的是「框太小、想看更多」，那就够。
+     */
+    modalFull: { state: true },
     dragging: { state: true },
     filter: { state: true },
     sort: { state: true },
@@ -450,6 +465,8 @@ export class WeaveAssetPickerElement extends LitElement {
   declare private previewBase: { w: number; h: number } | null
   /** 模态选择模式是否打开（`pickAsset()` 用）。 */
   declare private modalOpen: boolean
+  /** 模态是否撑满视口（CSS 最大化，非 Fullscreen API；见 properties 里的说明）。 */
+  declare private modalFull: boolean
   /** 是否正有文件被拖到面板上。 */
   declare private dragging: boolean
   /**
@@ -564,6 +581,7 @@ export class WeaveAssetPickerElement extends LitElement {
     this.previewZoom = 1
     this.previewBase = null
     this.modalOpen = false
+    this.modalFull = false
     this.dragging = false
     this.filter = ''
     this.sort = 'created_at'
@@ -1012,6 +1030,15 @@ export class WeaveAssetPickerElement extends LitElement {
   /** 关掉模态层，把焦点还给打开它的元素。 */
   private closeModal(): void {
     this.modalOpen = false
+    /*
+     * ⚠️ 关模态必须一起退出「撑满」：否则下次 `pickAsset()` 一打开就是满屏，
+     *    用户会以为面板坏了（他只想要上次那个大小）。
+     *
+     * ⚠️ 这里是**唯一**的归零点 —— `pickAsset()` 里别再写一遍：
+     *    两处都写会让「关掉就还原」这条断言失去分辨力（删掉任意一处测试照样绿，
+     *    实测过）。
+     */
+    this.modalFull = false
     this.dialog = null
     this.dialogReturnFocus = null
     this.uploadMenuOpen = false
@@ -2724,10 +2751,17 @@ export class WeaveAssetPickerElement extends LitElement {
       margin-bottom: 8px;
     }
     .modal__title {
+      flex: 1 1 auto;
       font-weight: 600;
     }
-    .modal__close {
-      margin-left: auto;
+    /*
+     * 标题栏里的图标按钮（关闭 / 撑满共用一个样式）。
+     *
+     * ⚠️ 撑满按钮**不能**复用 .modal__close：那是「关闭」的选择器 ——
+     *    测试与宿主都靠它找出口按钮，混进来一个顺序更靠前的同 class 按钮，
+     *    就会「点关闭却只是切了全屏」（真机验收时表现为：模态关不掉）。
+     */
+    .modal__btn {
       display: grid;
       place-items: center;
       width: 30px;
@@ -2739,8 +2773,33 @@ export class WeaveAssetPickerElement extends LitElement {
       color: var(--wa-fg);
       cursor: pointer;
     }
-    .modal__close:hover {
+    .modal__btn:hover {
       background: var(--wa-hover);
+    }
+    /* 关闭按钮保持既有选择器（测试与宿主都在用），只继承通用样式。 */
+    .modal__close {
+      /* 不再需要 margin-left: auto —— 标题的 flex: 1 已经把按钮推到右边。 */
+    }
+    /*
+     * 撑满视口（v0.6.0）。
+     *
+     * 遮罩本来有 16px 内边距 ⇒ 必须一起归零，否则模态 100% 仍会溢出 32px，
+     * 右侧与底部会被裁掉（真机验收最容易漏的就是这一处）。
+     */
+    .overlay--full {
+      padding: 0;
+    }
+    .modal--full {
+      /*
+       * ⚠️ 必须显式 border-box：本组件的 CSS 没有任何全局 box-sizing 规则
+       *    （默认 content-box），而 .modal 带 padding: 12px ⇒ 光写 width: 100%
+       *    会变成「视口宽 ＋ 24px」，真机上实测溢出 12px、右下被裁掉。
+       */
+      box-sizing: border-box;
+      width: 100%;
+      height: 100%;
+      max-height: none;
+      border-radius: 0;
     }
 
     /* ── 预览 ─────────────────────────────────────────────── */
@@ -3517,7 +3576,7 @@ export class WeaveAssetPickerElement extends LitElement {
           <div class="preview__tools">
             ${navable ? this.renderPreviewNav() : nothing}
             ${asset.kind === 'image' ? this.renderZoomControls() : nothing}
-            <button class="modal__close" type="button" aria-label=${t.close} title=${t.close} @click=${() => this.closePreview()}>
+            <button class="modal__btn modal__close" type="button" aria-label=${t.close} title=${t.close} @click=${() => this.closePreview()}>
               ${icon('close', 16)}
             </button>
           </div>
@@ -3737,7 +3796,7 @@ export class WeaveAssetPickerElement extends LitElement {
   private renderModalPicker(): TemplateResult {
     const t = this.t
     return html`<div
-      class="overlay"
+      class=${this.modalFull ? 'overlay overlay--full' : 'overlay'}
       @keydown=${(event: KeyboardEvent) => {
           if (event.key === 'Escape' && !this.dialog) {
           event.stopPropagation()
@@ -3746,10 +3805,26 @@ export class WeaveAssetPickerElement extends LitElement {
       }}
       @mousedown=${this.onOverlayMouseDown}
     >
-      <div class="modal" role="dialog" aria-modal="true" aria-label=${t.searchLabel} tabindex="-1">
+      <div
+        class=${this.modalFull ? 'modal modal--full' : 'modal'}
+        role="dialog"
+        aria-modal="true"
+        aria-label=${t.dialogTitle}
+        tabindex="-1"
+      >
         <div class="modal__head">
-          <span class="modal__title">${t.searchLabel}</span>
-          <button class="modal__close" type="button" aria-label=${t.cancel} title=${t.cancel} @click=${() => this.cancelModal()}>
+          <span class="modal__title">${t.dialogTitle}</span>
+          <button
+            class="modal__btn modal__full"
+            type="button"
+            aria-label=${this.modalFull ? t.exitFullscreen : t.fullscreen}
+            title=${this.modalFull ? t.exitFullscreen : t.fullscreen}
+            aria-pressed=${this.modalFull ? 'true' : 'false'}
+            @click=${() => (this.modalFull = !this.modalFull)}
+          >
+            ${icon(this.modalFull ? 'minimize' : 'maximize', 16)}
+          </button>
+          <button class="modal__btn modal__close" type="button" aria-label=${t.cancel} title=${t.cancel} @click=${() => this.cancelModal()}>
             ${icon('close', 16)}
           </button>
         </div>

@@ -465,6 +465,76 @@ describe('面板 · 模态入口 pickAsset()（对接 weave-editor 的那一层�
     overlay.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await expect(second).resolves.toBeNull()
   })
+
+  it('全屏：模态撑满视口；再点还原；关掉重开不会还是满屏', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    const pending = el.pickAsset()
+    await settle(el)
+
+    const full = () => el.shadowRoot?.querySelector('.modal__full') as HTMLButtonElement
+    const overlay = () => el.shadowRoot?.querySelector('.overlay') as HTMLElement
+    const modal = () => el.shadowRoot?.querySelector('.modal') as HTMLElement
+
+    // 默认不是满屏 —— 用户没要求就别抢整块屏幕。
+    expect(overlay().classList.contains('overlay--full')).toBe(false)
+    expect(full().getAttribute('title')).toBe('全屏')
+    expect(full().getAttribute('aria-pressed')).toBe('false')
+
+    full().click()
+    await el.updateComplete
+    // 遮罩与模态必须**一起**切：只切模态的话 16px 内边距会让它溢出、右下被裁。
+    expect(overlay().classList.contains('overlay--full')).toBe(true)
+    expect(modal().classList.contains('modal--full')).toBe(true)
+    expect(full().getAttribute('title')).toBe('退出全屏')
+    expect(full().getAttribute('aria-pressed')).toBe('true')
+
+    full().click()
+    await el.updateComplete
+    expect(overlay().classList.contains('overlay--full')).toBe(false)
+
+    // 撑满是会话内状态：关掉再打开必须回到正常尺寸（否则下次一开就是满屏，像坏了）。
+    full().click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement).click()
+    await expect(pending).resolves.toBeNull()
+
+    const again = el.pickAsset()
+    await settle(el)
+    expect(el.shadowRoot?.querySelector('.overlay--full')).toBeNull()
+    expect(el.shadowRoot?.querySelector('.modal--full')).toBeNull()
+    ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement).click()
+    await expect(again).resolves.toBeNull()
+  })
+
+  it('对话框标题是「文件管理」，不是把搜索框标签顶上去', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    const pending = el.pickAsset()
+    await settle(el)
+
+    const dialog = el.shadowRoot?.querySelector('.modal') as HTMLElement
+    expect(dialog.getAttribute('aria-label')).toBe('文件管理')
+    expect(dialog.querySelector('.modal__title')?.textContent?.trim()).toBe('文件管理')
+    // 反例：若复用 `searchLabel`，读屏用户听到的是「搜索文件 对话框」——
+    // 等于把一个控件的名字当成了整层的名字。
+    expect(dialog.getAttribute('aria-label')).not.toBe('搜索文件')
+
+    ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement).click()
+    await expect(pending).resolves.toBeNull()
+  })
+
+  it('界面文案统一到「文件管理」口径（不再出现「素材」）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    const pending = el.pickAsset()
+    await settle(el)
+
+    const root = el.shadowRoot as ShadowRoot
+    expect(root.textContent).not.toContain('素材')
+    expect(root.textContent).toContain('文件管理')
+    expect((root.querySelector('.search') as HTMLInputElement).placeholder).toBe('搜索文件名或替代文本')
+
+    ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement).click()
+    await expect(pending).resolves.toBeNull()
+  })
 })
 
 describe('面板 · 大图预览', () => {

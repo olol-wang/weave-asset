@@ -23,12 +23,22 @@ export interface PickerMessages {
   tabs: { all: string; image: string; video: string; audio: string; document: string }
   /** 卡片占位上的类型名（非图片资产看不到缩略图，靠这个说明它是什么）。 */
   kinds: { image: string; video: string; audio: string; document: string; other: string }
+  /** 弹层的**标题**（对话框无障碍名称）。
+   *
+   * ⚠️ 别拿 `searchLabel` 顶上 —— 那样读屏用户听到的是「搜索文件 对话框」，
+   * 等于把一个控件的名字当成了整层的名字。
+   */
+  dialogTitle: string
   /** 搜索框占位符。 */
   searchPlaceholder: string
   /** 搜索框无障碍名称。 */
   searchLabel: string
   /** 侧栏（nav）的无障碍名称。 */
   sidebarLabel: string
+  /** 把弹层撑满视口。 */
+  fullscreen: string
+  /** 从撑满状态还原。 */
+  exitFullscreen: string
   /** 上传入口（菜单按钮）。 */
   upload: string
   /** 菜单项：上传文件。 */
@@ -212,9 +222,12 @@ export interface PickerMessages {
 export const ZH_MESSAGES: PickerMessages = {
   tabs: { all: '全部', image: '图片', video: '视频', audio: '音频', document: '文档' },
   kinds: { image: '图片', video: '视频', audio: '音频', document: '文档', other: '文件' },
-  searchPlaceholder: '搜索素材名或替代文本',
-  searchLabel: '搜索素材',
-  sidebarLabel: '素材分类',
+  dialogTitle: '文件管理',
+  searchPlaceholder: '搜索文件名或替代文本',
+  searchLabel: '搜索文件',
+  sidebarLabel: '文件分类',
+  fullscreen: '全屏',
+  exitFullscreen: '退出全屏',
   upload: '上传',
   uploadFile: '文件上传',
   uploadFolder: '文件夹上传',
@@ -224,7 +237,7 @@ export const ZH_MESSAGES: PickerMessages = {
   retryFailed: '重试失败项',
   uploadProgress: '正在上传 {done} / {total}',
   loading: '加载中…',
-  empty: '还没有素材',
+  empty: '还没有文件',
   emptyFolder: '这个文件夹是空的',
   count: '共 {total} 项',
   loadMore: '加载更多',
@@ -247,7 +260,7 @@ export const ZH_MESSAGES: PickerMessages = {
   tooLargeLimit: '文件超过体积上限（{max}）',
   collapseSidebar: '收起侧栏',
   expandSidebar: '展开侧栏',
-  breadcrumbRoot: '全部素材',
+  breadcrumbRoot: '全部文件',
   newFolder: '新建文件夹',
   newFolderTitle: '新建文件夹',
   newFolderPlaceholder: '文件夹名，可用 / 分隔多级',
@@ -260,12 +273,12 @@ export const ZH_MESSAGES: PickerMessages = {
   view: '查看',
   download: '下载',
   rename: '改名',
-  renameTitle: '重命名素材',
-  renamePlaceholder: '展示名（不影响素材地址）',
+  renameTitle: '重命名文件',
+  renamePlaceholder: '展示名（不影响文件地址）',
   remove: '删除',
-  removeTitle: '删除素材',
+  removeTitle: '删除文件',
   removeConfirm: '确定删除「{name}」？删除后不可恢复。',
-  removeBlocked: '这个素材仍在使用中，不能在这里删除',
+  removeBlocked: '这个文件仍在使用中，不能在这里删除',
   move: '移动',
   moveTitle: '移动「{name}」',
   moveUp: '上一级',
@@ -311,7 +324,7 @@ export const ZH_MESSAGES: PickerMessages = {
     derivative_failed: '原图已入库，但缩略图生成失败',
     not_found: '资产不存在或已被删除',
     invalid_request: '请求参数不合法',
-    folder_not_empty: '这个文件夹里还有素材或子文件夹，不能删除',
+    folder_not_empty: '这个文件夹里还有文件或子文件夹，不能删除',
     name_taken: '已经有同名的了',
   },
 }
@@ -321,8 +334,11 @@ export const EN_MESSAGES: PickerMessages = {
   tabs: { all: 'All', image: 'Images', video: 'Videos', audio: 'Audio', document: 'Documents' },
   kinds: { image: 'Image', video: 'Video', audio: 'Audio', document: 'Document', other: 'File' },
   searchPlaceholder: 'Search by name or alt text',
-  searchLabel: 'Search assets',
-  sidebarLabel: 'Asset categories',
+  dialogTitle: 'File manager',
+  searchLabel: 'Search files',
+  sidebarLabel: 'File categories',
+  fullscreen: 'Fullscreen',
+  exitFullscreen: 'Exit fullscreen',
   upload: 'Upload',
   uploadFile: 'File upload',
   uploadFolder: 'Folder upload',
@@ -332,7 +348,7 @@ export const EN_MESSAGES: PickerMessages = {
   retryFailed: 'Retry failed',
   uploadProgress: 'Uploading {done} / {total}',
   loading: 'Loading…',
-  empty: 'No assets yet',
+  empty: 'No files yet',
   emptyFolder: 'This folder is empty',
   count: '{total} in total',
   loadMore: 'Load more',
@@ -355,7 +371,7 @@ export const EN_MESSAGES: PickerMessages = {
   tooLargeLimit: 'File exceeds the size limit ({max})',
   collapseSidebar: 'Collapse sidebar',
   expandSidebar: 'Expand sidebar',
-  breadcrumbRoot: 'All assets',
+  breadcrumbRoot: 'All files',
   newFolder: 'New folder',
   newFolderTitle: 'New folder',
   newFolderPlaceholder: 'Folder name; use / for nested levels',
@@ -368,12 +384,12 @@ export const EN_MESSAGES: PickerMessages = {
   view: 'View',
   download: 'Download',
   rename: 'Rename',
-  renameTitle: 'Rename asset',
+  renameTitle: 'Rename file',
   renamePlaceholder: 'Display name (does not change the URL)',
   remove: 'Delete',
-  removeTitle: 'Delete asset',
+  removeTitle: 'Delete file',
   removeConfirm: 'Delete "{name}"? This cannot be undone.',
-  removeBlocked: 'This asset is still in use and cannot be deleted here',
+  removeBlocked: 'This file is still in use and cannot be deleted here',
   move: 'Move',
   moveTitle: 'Move "{name}"',
   moveUp: 'Up one level',
@@ -417,9 +433,9 @@ export const EN_MESSAGES: PickerMessages = {
     corrupt_image: 'The file is not a valid image',
     storage_error: 'The service failed to store it — you can retry',
     derivative_failed: 'Original stored, but the thumbnail failed',
-    not_found: 'Asset not found or already deleted',
+    not_found: 'File not found or already deleted',
     invalid_request: 'Invalid request',
-    folder_not_empty: 'This folder still contains assets or subfolders',
+    folder_not_empty: 'This folder still contains files or subfolders',
     name_taken: 'That name is already taken',
   },
 }
