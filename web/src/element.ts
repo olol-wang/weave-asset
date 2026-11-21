@@ -32,11 +32,20 @@
 import { LitElement, css, html, nothing } from 'lit'
 import type { PropertyValues, TemplateResult } from 'lit'
 import { AssetApi, type FetchLike } from './api.ts'
+import {
+  formatMessage,
+  resolveMessages,
+  type PickerLocale,
+  type PickerMessages,
+  type PickerMessagesOverrides,
+} from './i18n.ts'
 import type { Asset, AssetKind, PickedAsset } from './types.ts'
 
-/** 面板选中资产时派发的事件名。 */
+/** 单选：面板选中一张时派发。 */
 export const PICK_EVENT = 'pick'
-/** 面板遇到契约错误时派发的事件名。 */
+/** 多选：用户点「确定」后派发（`detail` 是 `PickedAsset[]`）。 */
+export const PICK_MANY_EVENT = 'pick-many'
+/** 面板遇到契约错误时派发。 */
 export const ERROR_EVENT = 'error'
 
 /** 每页条数（openapi：默认 50，上限 200）。 */
@@ -44,37 +53,6 @@ const DEFAULT_LIMIT = 24
 
 /** 搜索输入的防抖（毫秒）。 */
 const SEARCH_DEBOUNCE = 300
-
-/**
- * 错误码 → 面板该做什么（`spec/errors.md` §4）。
- *
- * ⚠️ 这是**面板自己的文案**，不是把服务端的 `message` 原样弹出来 ——
- * 契约要求面板按自己的 i18n 决定显示什么，`message` 只在**不认识的码**上兜底。
- * ⚠️ v1 只出中文（票 08）：所有码→文案的映射**集中在这一点**，将来加 i18n 只改这里。
- */
-const ERROR_COPY: Record<string, string> = {
-  unauthenticated: '登录已失效，请重新登录后重试',
-  forbidden: '没有该目录的权限',
-  unsupported_type: '该文件类型不受支持（支持 JPEG / PNG / GIF / WebP / PDF / Office 文档）',
-  svg_not_allowed: '不接受 SVG 文件',
-  too_large: '文件超过体积上限',
-  corrupt_image: '文件内容不是有效图片',
-  storage_error: '服务端存储出错，可以重试',
-  derivative_failed: '原图已入库，但缩略图生成失败',
-  not_found: '资产不存在或已被删除',
-  invalid_request: '请求参数不合法',
-}
-
-/** 把错误码翻成一句给用户看的话（认识的码用面板文案，不认识的回落服务端 `message`）。 */
-function describeFailure(code: string, fallback: string, detail?: Record<string, unknown>): string {
-  // `too_large` 用契约给的 `detail.max_bytes`（errors.md §4 明确要求用它）。
-  if (code === 'too_large' && typeof detail?.max_bytes === 'number') {
-    const bytes = detail.max_bytes as number
-    const mb = bytes / (1024 * 1024)
-    return `文件超过体积上限（${mb.toFixed(mb >= 1 ? 0 : 1)} MB）`
-  }
-  return ERROR_COPY[code] ?? fallback
-}
 
 /** 取缩略图地址：优先 320 档派生图，没有就用原图。 */
 function thumbnailOf(asset: Asset): string {
@@ -86,6 +64,16 @@ function thumbnailOf(asset: Asset): string {
 function altOf(asset: Asset): string {
   return asset.alt || asset.filename
 }
+
+/** 资产 → 对外回传的形状（与 weave-editor 的 `PickedAsset` 同形）。 */
+function toPicked(asset: Asset): PickedAsset {
+  const picked: PickedAsset = { url: asset.url, id: asset.id }
+  if (typeof asset.width === 'number') picked.width = asset.width
+  if (typeof asset.height === 'number') picked.height = asset.height
+  if (asset.alt) picked.alt = asset.alt
+  return picked
+}
+
 export class WeaveAssetPickerElement extends LitElement {
   static override properties = {
     /** API 基址，例如 `/api/v1`。 */
@@ -98,6 +86,12 @@ export class WeaveAssetPickerElement extends LitElement {
     limit: { type: Number },
     /** 是否显示「上传」入口（宿主给了写权限才开）。 */
     allowUpload: { type: Boolean, attribute: 'allow-upload' },
+    /** 多选模式：点卡片切换选中，点「确定」派 `pick-many`。 */
+    multiple: { type: Boolean },
+    /** 内置语言：`zh`（默认）/ `en`。 */
+    locale: { type: String },
+    /** 文案覆盖（只写要改的那几条）。 */
+    messages: { attribute: false },
     /** 取令牌的回调（⚠️ 面板不存令牌，每次现取）。 */
     getToken: { attribute: false },
     /** 传输实现（测试注入假后端用；默认全局 fetch）。 */
@@ -112,10 +106,12 @@ export class WeaveAssetPickerElement extends LitElement {
     loading: { state: true },
     uploading: { state: true },
     errorText: { state: true },
-    selectedId: { state: true },
+    selectedIds: { state: true },
+    activeIndex: { state: true },
     query: { state: true },
     previewAsset: { state: true },
     modalOpen: { state: true },
+    dragging: { state: true },
   }
 
   declare baseUrl: string
@@ -123,6 +119,9 @@ export class WeaveAssetPickerElement extends LitElement {
   declare prefix: string
   declare limit: number
   declare allowUpload: boolean
+  declare multiple: boolean
+  declare locale: PickerLocale | string
+  declare messages?: PickerMessagesOverrides
   declare getToken?: () => string | Promise<string>
   declare fetchImpl?: FetchLike
 
@@ -132,13 +131,18 @@ export class WeaveAssetPickerElement extends LitElement {
   declare private loading: boolean
   declare private uploading: boolean
   declare private errorText: string
-  declare private selectedId: string
+  /** 已选资产 id（多选用；单选也会记一个，用来画高亮）。 */
+  declare private selectedIds: string[]
+  /** 键盘导航的「当前格」索引（roving tabindex）。 */
+  declare private activeIndex: number
   /** 当前生效的搜索词（输入框防抖后才写进来）。 */
   declare private query: string
   /** 正在预览的大图（null = 没开预览层）。 */
   declare private previewAsset: Asset | null
   /** 模态选择模式是否打开（`pickAsset()` 用）。 */
   declare private modalOpen: boolean
+  /** 是否正有文件被拖到面板上。 */
+  declare private dragging: boolean
 
   /**
    * 首次更新是否已经走完。
@@ -156,7 +160,6 @@ export class WeaveAssetPickerElement extends LitElement {
    *
    * ⚠️ 为什么不在 `updated()` 里**同步**调 `reload()`：那会在更新周期内改
    * reactive state，lit dev 模式会警告「scheduled an update after an update completed」。
-   * 改成微任务延迟一拍 ⇒ 警告消失，且 `ready` 会把它一起等掉（见下）。
    */
   private queued: Promise<void> | null = null
 
@@ -176,16 +179,20 @@ export class WeaveAssetPickerElement extends LitElement {
     this.prefix = ''
     this.limit = DEFAULT_LIMIT
     this.allowUpload = false
+    this.multiple = false
+    this.locale = 'zh'
     this.items = []
     this.total = 0
     this.nextCursor = null
     this.loading = false
     this.uploading = false
     this.errorText = ''
-    this.selectedId = ''
+    this.selectedIds = []
+    this.activeIndex = 0
     this.query = ''
     this.previewAsset = null
     this.modalOpen = false
+    this.dragging = false
   }
 
   /**
@@ -194,8 +201,7 @@ export class WeaveAssetPickerElement extends LitElement {
    *
    * ⚠️ 必须用 `shadowRootOptions` 而不是重写 `createRenderRoot()`：
    * lit 是在 `createRenderRoot()` 里**顺带把 `static styles` 挂上去**的（`adoptStyles`），
-   * 自己重写又不调 `super` ⇒ 子元素渲染是好的、但**样式全丢**（真浏览器验收时踩到过，
-   * 单测只断言 CSS 文本，抓不到这一类）。
+   * 自己重写又不调 `super` ⇒ 子元素渲染是好的、但**样式全丢**（真浏览器验收时踩到过）。
    */
   static override shadowRootOptions: ShadowRootInit = {
     mode: 'open',
@@ -204,25 +210,40 @@ export class WeaveAssetPickerElement extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback()
-    // ⚠️ 这里**不**加载：初始加载放到首次 `updated()` 里。
-    //    理由：`<script>` 场景下元素先连上、宿主后注入 `getToken`/`baseUrl`，
-    //    在 connectedCallback 里发请求会**必然**少带令牌（真浏览器验收踩到过）。
-    //    lit 在 connect 时会调度一次更新，所以首次 updated 一定会来。
+    // ⚠️ 初始加载放到首次 `updated()` 里（理由见那里的注释）。
+    //    拖拽 / 粘贴监听挂在这里（幂等：先移除再加，避免重复挂）。
+    //
+    // ⚠️ 挂在 **shadow root** 上，不是宿主自己 —— 真拖拽的 target 是面板**内部**的格子，
+    //    而这些事件能不能冒出 shadow 边界取决于浏览器的 `composed` 语义（不同事件不一样，
+    //    不必赌）；挂在 shadow root 上则内部事件**必然**经过，与其 `composed` 无关。
+    //    反过来「直接落在宿主元素上」的情形不存在：宿主的盒子被内部 `.wrap` 铺满。
+    const root = this.shadowRoot ?? this
+    root.addEventListener('dragover', this.onDragOver)
+    root.addEventListener('dragleave', this.onDragLeave)
+    root.addEventListener('drop', this.onDrop)
+    root.addEventListener('paste', this.onPaste)
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback()
+    const root = this.shadowRoot ?? this
+    root.removeEventListener('dragover', this.onDragOver)
+    root.removeEventListener('dragleave', this.onDragLeave)
+    root.removeEventListener('drop', this.onDrop)
+    root.removeEventListener('paste', this.onPaste)
     if (this.searchTimer) clearTimeout(this.searchTimer)
   }
 
   protected override updated(changed: PropertyValues): void {
     // 首次更新：宿主注入的属性（baseUrl / getToken / fetchImpl …）这时都已就位 ⇒ 该加载了。
+    //
+    // ⚠️ 不能在 `connectedCallback` 里加载：`<script>` 场景下元素**先**连上、
+    //    宿主**后**注入令牌 ⇒ 首次请求必然 401（真浏览器验收踩到过）。
     if (!this.initialUpdateDone) {
       this.initialUpdateDone = true
       this.queueReload()
       return
     }
-    // 基址 / 筛选 / 前缀 / 条数 / 依赖变了 ⇒ 重新拉第一页。
     if (
       changed.has('baseUrl') ||
       changed.has('kind') ||
@@ -233,14 +254,13 @@ export class WeaveAssetPickerElement extends LitElement {
     ) {
       this.queueReload()
     }
+    // 列数在方向键按下时**按需**计算（见 `gridColumns` 的注释）。
   }
 
   /**
    * 排队一次「重新拉第一页」。
    *
-   * ⚠️ 为什么不在 `updated()` 里**同步**调 `reload()`：那会在更新周期内改
-   * reactive state，lit dev 模式会警告「scheduled an update after an update completed」。
-   * 延后一拍 ⇒ 警告消失，且 `ready` 会把它一起等掉。
+   * ⚠️ 延后一拍再做，避免在更新周期内改 reactive state（见 `queued` 的注释）。
    */
   private queueReload(): void {
     this.queued = Promise.resolve()
@@ -258,6 +278,9 @@ export class WeaveAssetPickerElement extends LitElement {
    * ⚠️ 与 weave-editor 的 `AssetPickerHandler` 同一约定：
    * - 选中 ⇒ resolve `PickedAsset`；
    * - **取消 / Esc ⇒ resolve `null`**（取消不是错误，不 reject）。
+   *
+   * ⚠️ 模态模式**永远按单选**走（哪怕开了 `multiple`）—— 这个方法的返回类型是单张。
+   *    要多选请用内联模式 ＋ 监听 `pick-many`。
    */
   async pickAsset(): Promise<PickedAsset | null> {
     // 重复调用 ⇒ 先结算上一次（避免悬挂的 Promise）。
@@ -265,6 +288,7 @@ export class WeaveAssetPickerElement extends LitElement {
     this.lastFocused = this.shadowRoot?.activeElement ?? document.activeElement
     this.modalOpen = true
     this.errorText = ''
+    this.selectedIds = []
     await this.reload()
     await this.updateComplete
     this.modalRoot?.focus()
@@ -273,12 +297,18 @@ export class WeaveAssetPickerElement extends LitElement {
     })
   }
 
+  /** 当前选中的资产（多选模式下是多个；顺序按列表顺序）。 */
+  get selection(): Asset[] {
+    return this.items.filter((asset) => this.selectedIds.includes(asset.id))
+  }
+
   /** 重新拉第一页。 */
   async reload(): Promise<void> {
     this.items = []
     this.nextCursor = null
     this.total = 0
     this.errorText = ''
+    this.activeIndex = 0
     await this.fetchPage()
   }
 
@@ -291,11 +321,15 @@ export class WeaveAssetPickerElement extends LitElement {
   get ready(): Promise<void> {
     const waiting = [this.pending, this.queued].filter((p): p is Promise<void> => p !== null)
     if (!waiting.length) return Promise.resolve()
-    // 期间可能又起了新一轮（排队的 reload 触发 pending）⇒ 等干净为止。
     return Promise.all(waiting).then(() => this.ready)
   }
 
   // ───────────────────────────── 数据 ─────────────────────────────
+
+  /** 当前语言包（内置语言包 ⊕ 宿主覆盖）。 */
+  private get t(): PickerMessages {
+    return resolveMessages(this.locale, this.messages)
+  }
 
   /** API 客户端（每次按当前属性现造 —— 属性都可以在运行期变）。 */
   private client(): AssetApi {
@@ -341,9 +375,11 @@ export class WeaveAssetPickerElement extends LitElement {
     const shaped = caught as { code?: unknown; detail?: unknown }
     const code = typeof shaped?.code === 'string' ? shaped.code : 'storage_error'
     const detail =
-      typeof shaped?.detail === 'object' && shaped.detail !== null ? (shaped.detail as Record<string, unknown>) : undefined
-    const fallback = caught instanceof Error ? caught.message : '加载失败'
-    this.errorText = describeFailure(code, fallback, detail)
+      typeof shaped?.detail === 'object' && shaped.detail !== null
+        ? (shaped.detail as Record<string, unknown>)
+        : undefined
+    const fallback = caught instanceof Error ? caught.message : this.t.errors.storage_error
+    this.errorText = this.describeFailure(code, fallback, detail)
     this.dispatchEvent(
       new CustomEvent(ERROR_EVENT, {
         detail: { code, message: this.errorText },
@@ -353,23 +389,54 @@ export class WeaveAssetPickerElement extends LitElement {
     )
   }
 
+  /** 错误码 → 文案（认识的码用面板文案，不认识的回落服务端 `message`）。 */
+  private describeFailure(code: string, fallback: string, detail?: Record<string, unknown>): string {
+    const messages = this.t
+    // `too_large` 用契约给的 `detail.max_bytes`（errors.md §4 明确要求用它）。
+    if (code === 'too_large' && typeof detail?.max_bytes === 'number') {
+      const bytes = detail.max_bytes as number
+      const mb = bytes / (1024 * 1024)
+      const max = `${mb.toFixed(mb >= 1 ? 0 : 1)} MB`
+      return formatMessage(messages.tooLargeLimit, { max })
+    }
+    return messages.errors[code] ?? fallback
+  }
+
   // ───────────────────────────── 交互 ─────────────────────────────
 
-  /** 选中一张 ⇒ 派 `pick` 事件（这是面板对外的「结果」出口）。 */
+  /** 多选只在**内联模式**生效（模态 `pickAsset()` 永远是单选，见其注释）。 */
+  private get multiActive(): boolean {
+    return this.multiple && !this.modalOpen
+  }
+
+  /** 点卡片：多选切换，单选直接选中。 */
+  private onCellClick(asset: Asset, index: number): void {
+    this.activeIndex = index
+    if (!this.multiActive) {
+      this.pick(asset)
+      return
+    }
+    this.selectedIds = this.selectedIds.includes(asset.id)
+      ? this.selectedIds.filter((id) => id !== asset.id)
+      : [...this.selectedIds, asset.id]
+  }
+
+  /** 单选：派 `pick`（模态下顺便结算并关掉）。 */
   private pick(asset: Asset): void {
-    this.selectedId = asset.id
-    const detail: PickedAsset = { url: asset.url, id: asset.id }
-    if (typeof asset.width === 'number') detail.width = asset.width
-    if (typeof asset.height === 'number') detail.height = asset.height
-    if (asset.alt) detail.alt = asset.alt
-
+    this.selectedIds = [asset.id]
+    const detail = toPicked(asset)
     this.dispatchEvent(new CustomEvent(PICK_EVENT, { detail, bubbles: true, composed: true }))
-
-    // 模态模式下顺便结算并关掉（宿主要的是「一次性拿到结果」）。
     if (this.modalOpen) {
       this.closeModal()
       this.settlePicker(detail)
     }
+  }
+
+  /** 多选：点「确定」派 `pick-many`。 */
+  private confirmMulti(): void {
+    const picked = this.selection.map(toPicked)
+    if (!picked.length) return
+    this.dispatchEvent(new CustomEvent(PICK_MANY_EVENT, { detail: picked, bubbles: true, composed: true }))
   }
 
   /** 结算 `pickAsset()` 的 Promise（幂等）。 */
@@ -410,25 +477,143 @@ export class WeaveAssetPickerElement extends LitElement {
     }, SEARCH_DEBOUNCE)
   }
 
-  /** 上传：把文件交给服务端判定（面板不自己校验类型/体积 —— 那是 R4/R6 的事）。 */
-  private async onUploadPicked(event: Event): Promise<void> {
-    const input = event.target as HTMLInputElement
-    const file = input.files?.[0]
-    input.value = '' // 清掉，否则再选同一个文件不触发 change
-    if (!file) return
-
+  /** 上传一个或多个文件（服务端判定类型/体积 —— 面板不重复实现 R4/R6）。 */
+  private async uploadFiles(files: File[]): Promise<void> {
+    if (!files.length) return
     this.uploading = true
     this.errorText = ''
     try {
-      const asset = await this.client().upload(file, { filename: file.name })
-      // 上传成功 ⇒ 回到第一页并把刚传的那张标出来（async 模式下派生图还在后台生成）。
+      for (const file of files) {
+        // 串行：低配后端 + 异步派生图，并发上传只会互相拖慢。
+        await this.client().upload(file, { filename: file.name })
+      }
       await this.reload()
-      this.selectedId = asset.id
     } catch (caught) {
       this.fail(caught)
     } finally {
       this.uploading = false
     }
+  }
+
+  private onUploadPicked(event: Event): void {
+    const input = event.target as HTMLInputElement
+    const files = Array.from(input.files ?? [])
+    input.value = '' // 清掉，否则再选同一个文件不触发 change
+    void this.uploadFiles(files)
+  }
+
+  // ── 拖拽 / 粘贴上传 ────────────────────────────────────────
+  //
+  // ⚠️ 四个监听器写成**箭头函数字段**，不是原型方法：它们挂在 shadow root 上，
+  //    `addEventListener` 会用**监听目标**当 `this` —— 原型方法写法下 `this` 变成
+  //    `ShadowRoot`，`this.allowUpload` 是 `undefined`，整套拖拽上传会静默失效
+  //    （踩过一次：事件明明到了，handler 里读属性全是 undefined）。
+  //    箭头字段同时保证 `removeEventListener` 拿到的是同一个引用。
+  //
+  // ⚠️ 参数类型写 `Event` 再就地收窄：`ShadowRootEventMap` 不含 `paste` 等条目，
+  //    直接写 `ClipboardEvent` 会退化成字符串重载（要求 `EventListener`）而类型不过。
+
+  private onDragOver = (event: Event): void => {
+    const drag = event as DragEvent
+    if (!this.allowUpload || !drag.dataTransfer?.types?.includes('Files')) return
+    drag.preventDefault()
+    drag.dataTransfer.dropEffect = 'copy'
+    this.dragging = true
+  }
+
+  private onDragLeave = (event: Event): void => {
+    // ⚠️ 只在**真正离开面板**时收起提示：在面板内部从一格拖到另一格也会派 `dragleave`，
+    //    按它收起提示就会一路闪。判据必须覆盖两种可见形态：
+    //    ① 监听在 shadow root 上 ⇒ 看到的是**真实**的 `relatedTarget`（内部某个格子，
+    //       而 `Element.contains()` 不跨 shadow 边界，直接判会误认为「离开了」）；
+    //    ② 事件跨过边界被重定向时，`relatedTarget` 会落成宿主自身。
+    const to = (event as DragEvent).relatedTarget as Node | null
+    const inside =
+      to != null && (to === this || to.getRootNode?.() === this.shadowRoot || this.contains(to))
+    if (inside) return
+    this.dragging = false
+  }
+
+  private onDrop = (event: Event): void => {
+    if (!this.allowUpload) return
+    const files = Array.from((event as DragEvent).dataTransfer?.files ?? [])
+    if (!files.length) return
+    event.preventDefault()
+    this.dragging = false
+    void this.uploadFiles(files)
+  }
+
+  private onPaste = (event: Event): void => {
+    if (!this.allowUpload) return
+    const files = Array.from((event as ClipboardEvent).clipboardData?.files ?? [])
+    if (!files.length) return
+    // 只有**真带文件**时才接管（纯文本粘贴照样交给宿主的输入框）；
+    // 接管了就拦掉默认动作，否则浏览器还会把同一张图往别处塞一份。
+    event.preventDefault()
+    void this.uploadFiles(files)
+  }
+
+  // ── 键盘导航 ──────────────────────────────────────────────
+
+  /**
+   * 网格当前有几列（方向键上下移动要用）。
+   *
+   * ⚠️ **按需计算，不存进 state** —— 存了就要在 `updated()` 里写它，
+   * 那会在更新周期内改 reactive state，lit 会警告「scheduled an update after
+   * an update completed」。这里现算一次很便宜。
+   *
+   * 解析的是 `grid-template-columns` 的计算值（Chrome 会展开成 `112px 112px …`）；
+   * 量不到（happy-dom / 未布局）就当 1 列。
+   */
+  private get gridColumns(): number {
+    const grid = this.shadowRoot?.querySelector('.grid') as HTMLElement | null
+    if (!grid || typeof getComputedStyle !== 'function') return 1
+    const template = getComputedStyle(grid).gridTemplateColumns
+    if (!template || template === 'none') return 1
+    const count = template.split(/\s+/).filter((part) => /px$/.test(part)).length
+    return Math.max(1, count)
+  }
+
+  /** 方向键 / Home / End 在网格里移动「当前格」。 */
+  private onGridKeydown(event: KeyboardEvent): void {
+    const last = this.items.length - 1
+    if (last < 0) return
+    // ⚠️ 起点取**实际焦点所在的格子**，而不是只看 `activeIndex`：
+    //    `@focus` 未必在所有环境都会触发（真浏览器里见过焦点在格子上、
+    //    但 activeIndex 还停在旧值的情形）⇒ 那样按一次右键会跳到隔一格。
+    const cells = Array.from(this.shadowRoot?.querySelectorAll('.cell') ?? [])
+    const focused = cells.indexOf(this.shadowRoot?.activeElement as Element)
+    const from = focused >= 0 ? focused : this.activeIndex
+    let next = from
+    switch (event.key) {
+      case 'ArrowRight':
+        next = Math.min(last, from + 1)
+        break
+      case 'ArrowLeft':
+        next = Math.max(0, from - 1)
+        break
+      case 'ArrowDown':
+        next = Math.min(last, from + this.gridColumns)
+        break
+      case 'ArrowUp':
+        next = Math.max(0, from - this.gridColumns)
+        break
+      case 'Home':
+        next = 0
+        break
+      case 'End':
+        next = last
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    this.activeIndex = next
+    // 等 roving tabindex 刷完再 focus，否则目标格的 tabindex 还是 -1。
+    void this.updateComplete.then(() => {
+      const refreshed = this.shadowRoot?.querySelectorAll('.cell')
+      ;(refreshed?.[next] as HTMLElement | undefined)?.focus()
+    })
   }
 
   /** 打开大图预览。 */
@@ -457,8 +642,7 @@ export class WeaveAssetPickerElement extends LitElement {
    * 直接塞进 `<img src>` 会让浏览器按**页面**的源去取 —— 而服务常常在不同源上
    * （拓扑 A：前端直连另一个域名）。真浏览器验收时缩略图全裂，就是这一步漏了。
    *
-   * ⚠️ 但 `pick` 事件里回传的仍然是**相对路径**：拼成什么域名由宿主决定
-   * （部署方换域名/CDN 时，面板不该替它记着）。
+   * ⚠️ 但 `pick` 事件里回传的仍然是**相对路径**：拼成什么域名由宿主决定。
    */
   private mediaUrl(path: string): string {
     if (!path || !path.startsWith('/')) return path
@@ -466,7 +650,6 @@ export class WeaveAssetPickerElement extends LitElement {
       const base = new URL(this.baseUrl || '/', globalThis.location?.href)
       return new URL(path, base).toString()
     } catch {
-      // baseUrl 不是合法 URL（例如相对路径且没有 location）⇒ 原样返回，别炸。
       return path
     }
   }
@@ -484,6 +667,7 @@ export class WeaveAssetPickerElement extends LitElement {
       --wa-accent: #2563eb;
       --wa-accent-weak: #eff6ff;
       --wa-danger: #b91c1c;
+      position: relative;
       display: block;
       color: var(--wa-fg);
       font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -574,9 +758,14 @@ export class WeaveAssetPickerElement extends LitElement {
       overflow: hidden;
       cursor: pointer;
     }
-    .cell[aria-current='true'] {
+    .cell[aria-current='true'],
+    .cell[aria-selected='true'] {
       border-color: var(--wa-accent);
       box-shadow: 0 0 0 2px var(--wa-accent-weak);
+    }
+    .cell:focus-visible {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: 2px;
     }
     .thumb {
       position: relative;
@@ -646,6 +835,40 @@ export class WeaveAssetPickerElement extends LitElement {
       cursor: default;
     }
 
+    /* 多选操作条 */
+    .selection-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--wa-accent);
+      border-radius: 6px;
+      background: var(--wa-accent-weak);
+    }
+    .selection-bar .count {
+      margin-left: 0;
+      color: inherit;
+    }
+    .selection-bar .spacer {
+      margin-left: auto;
+    }
+
+    /* 拖拽悬停层 */
+    .dropzone {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      display: grid;
+      place-items: center;
+      border: 2px dashed var(--wa-accent);
+      border-radius: 8px;
+      background: var(--wa-accent-weak);
+      color: var(--wa-accent);
+      font-size: 14px;
+      pointer-events: none;
+    }
+
     /* 遮罩层（预览 / 模态选择共用） */
     .overlay {
       position: fixed;
@@ -713,12 +936,13 @@ export class WeaveAssetPickerElement extends LitElement {
   `
 
   private renderToolbar(): TemplateResult {
+    const t = this.t
     const tabs: Array<{ value: AssetKind | ''; label: string }> = [
-      { value: '', label: '全部' },
-      { value: 'image', label: '图片' },
-      { value: 'document', label: '文档' },
+      { value: '', label: t.tabs.all },
+      { value: 'image', label: t.tabs.image },
+      { value: 'document', label: t.tabs.document },
     ]
-    return html`<div class="toolbar" role="toolbar" aria-label="筛选">
+    return html`<div class="toolbar" role="toolbar" aria-label="${t.searchLabel}">
       ${tabs.map(
         (tab) => html`<button
           class="tab"
@@ -732,16 +956,17 @@ export class WeaveAssetPickerElement extends LitElement {
       <input
         class="search"
         type="search"
-        placeholder="搜索素材名或替代文本"
-        aria-label="搜索素材"
+        placeholder=${t.searchPlaceholder}
+        aria-label=${t.searchLabel}
         @input=${this.onSearchInput}
       />
       ${
         this.allowUpload
           ? html`<label class="tab upload">
-              ${this.uploading ? '上传中…' : '上传'}
+              ${this.uploading ? t.uploading : t.upload}
               <input
                 type="file"
+                multiple
                 accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
                 @change=${this.onUploadPicked}
                 ?disabled=${this.uploading}
@@ -750,22 +975,37 @@ export class WeaveAssetPickerElement extends LitElement {
           : nothing
       }
       <span class="count" role="status" aria-live="polite"
-        >${this.loading ? '加载中…' : `共 ${this.total} 项`}</span
+        >${this.loading ? t.loading : formatMessage(t.count, { total: this.total })}</span
       >
     </div>`
   }
 
   private renderGrid(): TemplateResult {
-    return html`<ul class="grid" role="list" aria-label="资产列表">
-      ${this.items.map((asset) => {
-        const selected = asset.id === this.selectedId
+    const t = this.t
+    const multi = this.multiActive
+    return html`<ul
+      class="grid"
+      role="list"
+      aria-label=${t.searchLabel}
+      aria-multiselectable=${multi ? 'true' : nothing}
+      @keydown=${this.onGridKeydown}
+    >
+      ${this.items.map((asset, index) => {
+        const selected = this.selectedIds.includes(asset.id)
+        // 单选看 aria-current（「当前项」），多选看 aria-selected（「已选」）——
+        // 两者语义不同，别混用。
+        const currentAttr = multi ? nothing : selected ? 'true' : 'false'
+        const selectedAttr = multi ? (selected ? 'true' : 'false') : nothing
         return html`<li>
           <button
             class="cell"
             type="button"
-            aria-current=${selected ? 'true' : 'false'}
+            tabindex=${index === this.activeIndex ? 0 : -1}
+            aria-current=${currentAttr}
+            aria-selected=${selectedAttr}
             title=${asset.filename}
-            @click=${() => this.pick(asset)}
+            @focus=${() => (this.activeIndex = index)}
+            @click=${() => this.onCellClick(asset, index)}
           >
             <span class="thumb">
               ${
@@ -776,9 +1016,9 @@ export class WeaveAssetPickerElement extends LitElement {
               <span
                 class="zoom"
                 role="button"
-                tabindex="0"
-                aria-label="预览 ${asset.filename}"
-                title="预览"
+                tabindex="-1"
+                aria-label=${formatMessage(t.preview, { name: asset.filename })}
+                title=${formatMessage(t.preview, { name: asset.filename })}
                 @click=${(event: Event) => this.openPreview(asset, event)}
                 @keydown=${(event: KeyboardEvent) => {
                   if (event.key === 'Enter' || event.key === ' ') {
@@ -798,22 +1038,39 @@ export class WeaveAssetPickerElement extends LitElement {
   }
 
   private renderList(): TemplateResult {
+    const t = this.t
     return html`
       ${this.errorText ? html`<p class="error" role="alert">${this.errorText}</p>` : nothing}
-      ${this.items.length ? this.renderGrid() : this.loading ? nothing : html`<p class="empty">还没有素材</p>`}
+      ${this.items.length ? this.renderGrid() : this.loading ? nothing : html`<p class="empty">${t.empty}</p>`}
       ${
         this.nextCursor
           ? html`<button class="more" type="button" ?disabled=${this.loading} @click=${() => void this.fetchPage()}>
-              ${this.loading ? '加载中…' : '加载更多'}
+              ${this.loading ? t.loading : t.loadMore}
             </button>`
           : nothing
       }
-      ${this.loading && !this.items.length ? html`<p class="status">加载中…</p>` : nothing}
+      ${this.loading && !this.items.length ? html`<p class="status">${t.loading}</p>` : nothing}
+      ${this.renderSelectionBar()}
     `
+  }
+
+  /** 多选操作条（只在多选模式且选了东西时出现）。 */
+  private renderSelectionBar(): TemplateResult | typeof nothing {
+    if (!this.multiActive || !this.selectedIds.length) return nothing
+    const t = this.t
+    return html`<div class="selection-bar" role="group">
+      <span class="count" role="status" aria-live="polite"
+        >${formatMessage(t.selectedCount, { count: this.selectedIds.length })}</span
+      >
+      <span class="spacer"></span>
+      <button class="btn" type="button" @click=${() => (this.selectedIds = [])}>${t.clear}</button>
+      <button class="btn btn--primary" type="button" @click=${() => this.confirmMulti()}>${t.use}</button>
+    </div>`
   }
 
   /** 大图预览层。 */
   private renderPreview(asset: Asset): TemplateResult {
+    const t = this.t
     return html`<div
       class="overlay"
       @click=${(event: Event) => {
@@ -826,21 +1083,21 @@ export class WeaveAssetPickerElement extends LitElement {
         }
       }}
     >
-      <div class="modal" role="dialog" aria-modal="true" aria-label="预览 ${asset.filename}" tabindex="-1">
+      <div class="modal" role="dialog" aria-modal="true" aria-label=${formatMessage(t.preview, { name: asset.filename })} tabindex="-1">
         <div class="modal__head">
           <span class="modal__title">${asset.filename}</span>
-          <button class="modal__close" type="button" @click=${() => this.closePreview()}>关闭</button>
+          <button class="modal__close" type="button" @click=${() => this.closePreview()}>${t.close}</button>
         </div>
         <div class="preview">
           <img src=${this.mediaUrl(asset.url)} alt=${altOf(asset)} />
           <p class="preview__meta">
             ${asset.mime ?? asset.kind}${asset.width ? ` · ${asset.width}×${asset.height ?? '?'}` : ''}${asset.alt
-              ? ` · 替代文本：${asset.alt}`
+              ? ` · alt: ${asset.alt}`
               : ''}
           </p>
         </div>
         <div class="modal__foot">
-          <button class="btn" type="button" @click=${() => this.closePreview()}>取消</button>
+          <button class="btn" type="button" @click=${() => this.closePreview()}>${t.cancel}</button>
           <button
             class="btn btn--primary"
             type="button"
@@ -849,7 +1106,7 @@ export class WeaveAssetPickerElement extends LitElement {
               this.pick(asset)
             }}
           >
-            选用
+            ${t.use}
           </button>
         </div>
       </div>
@@ -858,6 +1115,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 模态选择层（`pickAsset()` 用）。 */
   private renderModalPicker(): TemplateResult {
+    const t = this.t
     return html`<div
       class="overlay"
       @click=${(event: Event) => {
@@ -870,10 +1128,10 @@ export class WeaveAssetPickerElement extends LitElement {
         }
       }}
     >
-      <div class="modal" role="dialog" aria-modal="true" aria-label="从素材库选一张" tabindex="-1">
+      <div class="modal" role="dialog" aria-modal="true" aria-label=${t.searchLabel} tabindex="-1">
         <div class="modal__head">
-          <span class="modal__title">从素材库选一张</span>
-          <button class="modal__close" type="button" @click=${() => this.cancelModal()}>取消</button>
+          <span class="modal__title">${t.searchLabel}</span>
+          <button class="modal__close" type="button" @click=${() => this.cancelModal()}>${t.cancel}</button>
         </div>
         ${this.renderToolbar()} ${this.renderList()}
       </div>
@@ -883,6 +1141,7 @@ export class WeaveAssetPickerElement extends LitElement {
   protected override render(): TemplateResult {
     return html`
       ${this.modalOpen ? nothing : this.renderToolbar()} ${this.modalOpen ? nothing : this.renderList()}
+      ${this.dragging && this.allowUpload ? html`<div class="dropzone">${this.t.dropHint}</div>` : nothing}
       ${this.previewAsset ? this.renderPreview(this.previewAsset) : nothing}
       ${this.modalOpen ? this.renderModalPicker() : nothing}
     `

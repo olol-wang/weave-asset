@@ -54,7 +54,10 @@ const picker = useTemplateRef<{
 | `kind` | `'' \| 'image' \| 'document' \| 'other'` | `''` | 按类型筛选；空 = 不限 |
 | `prefix` | `string` | `''` | 目录前缀过滤（如 `2026/11`） |
 | `limit` | `number` | `24` | 每页条数（契约上限 200） |
-| `allow-upload` | `boolean` | `false` | 是否显示「上传」入口（**宿主给了写权限才开**） |
+| `allow-upload` | `boolean` | `false` | 是否显示「上传」入口，并接管**拖拽 / 粘贴**上传（**宿主给了写权限才开**） |
+| `multiple` | `boolean` | `false` | 多选：点卡片**切换**选中，点「选用」派 `pick-many`。⚠️ 模态 `pickAsset()` 仍是单选 |
+| `locale` | `'zh' \| 'en'` | `'zh'` | 内置语言包 |
+| `messages` | `PickerMessagesOverrides` | — | 文案**部分覆盖**（`tabs` / `errors` 是按键深合并，不用写全） |
 | `getToken` | `() => string \| Promise<string>` | — | 取令牌的回调。**面板不存令牌**，每次请求前现取 |
 | `fetchImpl` | `typeof fetch` | 全局 `fetch` | 传输实现。测试注入假后端走这里（这也是 A4 的证明手段） |
 
@@ -78,7 +81,8 @@ const picker = useTemplateRef<{
 
 | 事件 | `detail` | 说明 |
 | --- | --- | --- |
-| `pick` | `PickedAsset`（`url` / `width?` / `height?` / `alt?` / `id?`） | 选中一张 |
+| `pick` | `PickedAsset`（`url` / `width?` / `height?` / `alt?` / `id?`） | 单选：选中一张 |
+| `pick-many` | `PickedAsset[]`（按列表顺序） | 多选：点「选用」后派发（`multiple` 开时） |
 | `error` | `{ code, message }` | 契约错误（`code` 见 `spec/errors.md` §2） |
 
 两个事件都**冒泡且能穿过 shadow 边界**（`composed: true`）⇒ 宿主在 `document` 上也能接。
@@ -87,8 +91,15 @@ const picker = useTemplateRef<{
 
 - 列表（缩略图优先用 **320 档派生图**）、类型筛选、**关键词搜索**（防抖 300ms）、**目录前缀**、游标分页（加载更多）
 - **大图预览**：卡片右下角 `⤢` 打开；预览里「选用」才真正选中（避免误插一张图）
-- **上传**（`allow-upload` 时）：`POST /assets` multipart；失败按 `code` 给提示（`too_large` 用 `detail.max_bytes` 说清上限）
-- **键盘**：`Tab` 在面板内移动（单元格是真 `<button>`）、`Enter`/`Space` 选中、`Esc` 关弹层并把焦点**归还**
+- **上传**（`allow-upload` 时）：`POST /assets` multipart（可多选文件，**串行**上传）；
+  **拖拽文件到面板** 或 **粘贴带文件的剪贴板** 也会上传；失败按 `code` 给提示
+  （`too_large` 用 `detail.max_bytes` 说清上限）
+- **多选**（`multiple` 时）：点卡片切换选中，底部出现「已选 N 张 / 清除 / 选用」，
+  点选用派 `pick-many`；扫码窗格用 `aria-selected`，单选用 `aria-current`（语义不混用）
+- **键盘**：`Tab` 进出面板；**方向键**在网格里移动（上下按实际列数）、`Home`/`End` 到首末；
+  `Enter`/`Space` 选中；`Esc` 关弹层并把焦点**归还**（roving tabindex：只有当前格是 0，其余 -1）
+- **i18n**：`locale` 切内置包（zh / en），`messages` 做部分覆盖；**错误文案也走同一张表**
+  （`too_large` 的上限提示同样是模板）
 - **暗色**：跟随 `prefers-color-scheme` 给默认值，宿主可用 CSS 变量覆盖
 
 ## 主题

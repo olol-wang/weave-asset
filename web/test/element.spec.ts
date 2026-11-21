@@ -5,7 +5,7 @@
  * 「面板只依赖 HTTP API ⇒ 换一个假后端也能工作」。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ERROR_EVENT, PICK_EVENT, WeaveAssetPickerElement, defineAssetPicker } from '../src/index.ts'
+import { ERROR_EVENT, PICK_EVENT, PICK_MANY_EVENT, WeaveAssetPickerElement, defineAssetPicker } from '../src/index.ts'
 import type { PickedAsset } from '../src/index.ts'
 import { createFakeBackend, makeAsset } from './fake-api.ts'
 
@@ -500,5 +500,242 @@ describe('面板 · 媒体地址解析（R12 的落点）', () => {
     ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
 
     await expect(picked).resolves.toMatchObject({ url: '/media/2026/11/rel.png' })
+  })
+})
+
+describe('面板 · 多选（pick-many）', () => {
+  const twoAssets = () => [
+    makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2M001', url: '/media/2026/11/m1.png', filename: 'm1.png' }),
+    makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2M002', url: '/media/2026/11/m2.png', filename: 'm2.png' }),
+  ]
+
+  it('点卡片是**切换**选中，不直接派 `pick`', async () => {
+    const backend = createFakeBackend({ assets: twoAssets() })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, multiple: true })
+
+    let single = 0
+    el.addEventListener(PICK_EVENT, () => (single += 1))
+
+    const cells = el.shadowRoot?.querySelectorAll('.cell') ?? []
+    ;(cells[0] as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(cells[1] as HTMLButtonElement).click()
+    await el.updateComplete
+
+    expect(single).toBe(0)
+    expect(el.shadowRoot?.querySelectorAll('[aria-selected="true"]').length).toBe(2)
+    expect(el.shadowRoot?.textContent).toContain('已选 2 张')
+  })
+
+  it('点「确定」派 `pick-many`，detail 是 PickedAsset 数组（按列表顺序）', async () => {
+    const backend = createFakeBackend({ assets: twoAssets() })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, multiple: true })
+
+    const picked = new Promise<PickedAsset[]>((resolve) => {
+      el.addEventListener(PICK_MANY_EVENT, (event) => resolve((event as CustomEvent<PickedAsset[]>).detail))
+    })
+    const cells = el.shadowRoot?.querySelectorAll('.cell') ?? []
+    ;(cells[1] as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(cells[0] as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('.selection-bar .btn--primary') as HTMLButtonElement).click()
+
+    // ⚠️ 用 objectContaining：detail 还会带 width/height（资产量到尺寸就带上）。
+    await expect(picked).resolves.toEqual([
+      expect.objectContaining({ url: '/media/2026/11/m1.png', id: '01J8ZQ3K7YB2M4N6P8R0T2M001' }),
+      expect.objectContaining({ url: '/media/2026/11/m2.png', id: '01J8ZQ3K7YB2M4N6P8R0T2M002' }),
+    ])
+  })
+
+  it('再点一次取消选中；「清除」清空', async () => {
+    const backend = createFakeBackend({ assets: twoAssets() })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, multiple: true })
+    const cells = el.shadowRoot?.querySelectorAll('.cell') ?? []
+
+    ;(cells[0] as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(cells[0] as HTMLButtonElement).click()
+    await el.updateComplete
+    expect(el.shadowRoot?.textContent).not.toContain('已选')
+
+    ;(cells[0] as HTMLButtonElement).click()
+    await el.updateComplete
+    ;(el.shadowRoot?.querySelector('.selection-bar .btn') as HTMLButtonElement).click()
+    await el.updateComplete
+    expect(el.shadowRoot?.textContent).not.toContain('已选')
+  })
+
+  it('模态 `pickAsset()` 永远单选（哪怕 multiple 开着）', async () => {
+    const backend = createFakeBackend({ assets: twoAssets() })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, multiple: true })
+
+    const pending = el.pickAsset()
+    await settle(el)
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+
+    await expect(pending).resolves.toMatchObject({ url: '/media/2026/11/m1.png' })
+  })
+})
+
+describe('面板 · 键盘导航（roving tabindex）', () => {
+  const four = () => [
+    makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2K001', filename: 'k1.png' }),
+    makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2K002', filename: 'k2.png' }),
+    makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2K003', filename: 'k3.png' }),
+  ]
+
+  it('只有「当前格」可 Tab 到（tabindex=0），其余是 -1', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend({ assets: four() }).fetch })
+    const cells = Array.from(el.shadowRoot?.querySelectorAll('.cell') ?? [])
+    expect(cells.map((c) => c.getAttribute('tabindex'))).toEqual(['0', '-1', '-1'])
+  })
+
+  it('方向键移动当前格（左右按 1，上下按列数）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend({ assets: four() }).fetch })
+    const grid = el.shadowRoot?.querySelector('.grid') as HTMLElement
+
+    grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await el.updateComplete
+    let cells = Array.from(el.shadowRoot?.querySelectorAll('.cell') ?? [])
+    expect(cells.map((c) => c.getAttribute('tabindex'))).toEqual(['-1', '0', '-1'])
+
+    // happy-dom 量不到列数 ⇒ 按 1 列算，ArrowDown 等于 +1
+    grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await el.updateComplete
+    cells = Array.from(el.shadowRoot?.querySelectorAll('.cell') ?? [])
+    expect(cells.map((c) => c.getAttribute('tabindex'))).toEqual(['-1', '-1', '0'])
+
+    // End / Home 到边界
+    grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+    await el.updateComplete
+    cells = Array.from(el.shadowRoot?.querySelectorAll('.cell') ?? [])
+    expect(cells[0]?.getAttribute('tabindex')).toBe('0')
+  })
+
+  it('方向键在边界上不越界', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend({ assets: four() }).fetch })
+    const grid = el.shadowRoot?.querySelector('.grid') as HTMLElement
+    grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    await el.updateComplete
+    const cells = Array.from(el.shadowRoot?.querySelectorAll('.cell') ?? [])
+    expect(cells[0]?.getAttribute('tabindex')).toBe('0')
+  })
+})
+
+describe('面板 · 拖拽与粘贴上传', () => {
+  const withFile = (event: Event, key: 'dataTransfer' | 'clipboardData', files: File[]): Event => {
+    Object.defineProperty(event, key, { value: { files, types: ['Files'], dropEffect: 'none' }, configurable: true })
+    return event
+  }
+
+  // ⚠️ 一律从**面板内部**派发（真拖拽的 target 是内部节点，不是宿主）：
+  //    这样顺带证明监听挂在 shadow root 上、不依赖事件的 `composed` 语义。
+  const inner = (el: HTMLElement): Element => {
+    const node = el.shadowRoot?.querySelector('.toolbar')
+    if (!node) throw new Error('面板内部节点还没渲染出来')
+    return node
+  }
+
+  it('把文件拖到面板上 ⇒ 上传（不是等用户去点按钮）', async () => {
+    const backend = createFakeBackend({ uploaded: makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2U001', filename: 'drop.png' }) })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowUpload: true })
+
+    const file = new File([new Uint8Array([0x89, 0x50])], 'drop.png', { type: 'image/png' })
+    const drop = withFile(new Event('drop', { bubbles: true }), 'dataTransfer', [file])
+    inner(el).dispatchEvent(drop)
+
+    await vi.waitFor(() => expect(backend.calls.some((c) => c.method === 'POST')).toBe(true), { timeout: 3000 })
+  })
+
+  it('粘贴带文件的剪贴板 ⇒ 上传', async () => {
+    const backend = createFakeBackend({ uploaded: makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2U002', filename: 'paste.png' }) })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, allowUpload: true })
+
+    const file = new File([new Uint8Array([0x89, 0x50])], 'paste.png', { type: 'image/png' })
+    const paste = withFile(new Event('paste', { bubbles: true }), 'clipboardData', [file])
+    inner(el).dispatchEvent(paste)
+
+    await vi.waitFor(() => expect(backend.calls.some((c) => c.method === 'POST')).toBe(true), { timeout: 3000 })
+  })
+
+  it('拖拽悬停铺一层提示，**只有真离开面板**才收起（内部换格不收起）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch, allowUpload: true })
+    expect(el.shadowRoot?.querySelector('.dropzone')).toBeNull()
+
+    inner(el).dispatchEvent(withFile(new Event('dragover', { bubbles: true }), 'dataTransfer', []))
+    await settle(el)
+    expect(el.shadowRoot?.querySelector('.dropzone')).not.toBeNull()
+
+    // 面板内部从一格拖到另一格 ⇒ 不算离开（`relatedTarget` 还落在面板里）
+    // ⚠️ 这条只能证明「有内部判定」，不能证明跨 shadow 边界的那个分支：
+    //    happy-dom 的 `contains()` 是 shadow 包含式的（合规实现不是），
+    //    真正的边界行为靠 `.scratch` 里的真浏览器脚本验。
+    const cells = el.shadowRoot?.querySelectorAll('.cell') ?? []
+    const internal = new Event('dragleave', { bubbles: true })
+    Object.defineProperty(internal, 'relatedTarget', { value: cells[1] ?? el, configurable: true })
+    inner(el).dispatchEvent(internal)
+    await settle(el)
+    expect(el.shadowRoot?.querySelector('.dropzone')).not.toBeNull()
+
+    // 真的离开（relatedTarget 为空 / 面板之外）⇒ 收起
+    inner(el).dispatchEvent(new Event('dragleave', { bubbles: true }))
+    await settle(el)
+    expect(el.shadowRoot?.querySelector('.dropzone')).toBeNull()
+  })
+
+  it('没开 allowUpload 时，拖拽与粘贴都不接管（宿主想自己处理）', async () => {
+    const backend = createFakeBackend()
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const file = new File([new Uint8Array([1])], 'x.png', { type: 'image/png' })
+    const drop = withFile(new Event('drop', { bubbles: true }), 'dataTransfer', [file])
+    inner(el).dispatchEvent(drop)
+    await settle(el)
+
+    expect(backend.calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+})
+
+describe('面板 · i18n 插槽', () => {
+  it('`locale="en"` 用内置英文包', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch, locale: 'en' })
+    const text = el.shadowRoot?.textContent ?? ''
+    expect(text).toContain('Images')
+    expect(text).toContain('in total')
+    expect(text).not.toContain('共')
+  })
+
+  it('`messages` 做**部分覆盖**（只写要改的那几条）', async () => {
+    const el = await mount({
+      baseUrl: '/api/v1',
+      fetchImpl: createFakeBackend().fetch,
+      // ⚠️ 上传入口的文案只在 allowUpload 时才渲染。
+      allowUpload: true,
+      messages: { upload: '传图', empty: '空空如也', tabs: { image: '照片' } },
+    })
+    const text = el.shadowRoot?.textContent ?? ''
+    expect(text).toContain('传图')
+    expect(text).toContain('照片')
+    // 没覆盖的仍走内置中文包
+    expect(text).toContain('全部')
+  })
+
+  it('错误文案也走同一张表（覆盖 `errors` 只影响那一个码）', async () => {
+    const backend = createFakeBackend({ failWith: { status: 401, code: 'unauthenticated' } })
+    const el = await mount({
+      baseUrl: '/api/v1',
+      fetchImpl: backend.fetch,
+      messages: { errors: { unauthenticated: '请重新登录（自定义）' } },
+    })
+    expect(el.shadowRoot?.querySelector('.error')?.textContent).toContain('请重新登录（自定义）')
+  })
+
+  it('英文包下的错误文案也是英文（不是把中文塞给英文宿主）', async () => {
+    const backend = createFakeBackend({ failWith: { status: 403, code: 'forbidden' } })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, locale: 'en' })
+    const text = el.shadowRoot?.querySelector('.error')?.textContent ?? ''
+    expect(text).toContain('access')
+    expect(text).not.toContain('权限')
   })
 })
