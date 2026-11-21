@@ -143,8 +143,10 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
     const el = await mount({ baseUrl: '/api/v1', limit: 2, fetchImpl: backend.fetch })
 
     expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(2)
-    // 第 1 / 2 页 · 共 3 项
+    // 第 1 / 2 页（整组居中；页码是**预填当前页**的输入框，不是最右边一个空框）
     expect(el.shadowRoot?.querySelector('.pager')?.textContent).toContain('第 1 / 2 页')
+    expect((el.shadowRoot?.querySelector('.pager__page') as HTMLInputElement).value).toBe('1')
+    expect(el.shadowRoot?.querySelector('.pager__total')?.textContent?.trim()).toBe('/ 2')
 
     const pagerButtons = Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.pager .btn') ?? [])
     // [首页, 上一页, 下一页, 末页]
@@ -154,6 +156,46 @@ describe('面板 · 只依赖 HTTP 契约（A4）', () => {
     expect(paramOf(lastAssetCall(backend.calls), 'offset')).toBe('2')
     expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
     expect(el.shadowRoot?.querySelector('.pager')?.textContent).toContain('第 2 / 2 页')
+    expect((el.shadowRoot?.querySelector('.pager__page') as HTMLInputElement).value).toBe('2')
+  })
+
+  it('页码框里回车跳页；超出范围夹到末页；不按回车就离开会回到当前页', async () => {
+    const assets = Array.from({ length: 5 }, (_, i) =>
+      makeAsset({ id: `01J8ZQ3K7YB2M4N6P8R0T2V5${i}`, filename: `q${i}.png` }),
+    )
+    const backend = createFakeBackend({ assets })
+    const el = await mount({ baseUrl: '/api/v1', limit: 2, fetchImpl: backend.fetch })
+    expect(el.shadowRoot?.querySelector('.pager__total')?.textContent?.trim()).toBe('/ 3')
+
+    const input = el.shadowRoot?.querySelector('.pager__page') as HTMLInputElement
+    input.value = '3'
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await settle(el)
+    expect(paramOf(lastAssetCall(backend.calls), 'offset')).toBe('4')
+    expect((el.shadowRoot?.querySelector('.pager__page') as HTMLInputElement).value).toBe('3')
+
+    // 输入一个不存在的页 ⇒ 夹到最后一页（不是空白、也不是 0）
+    const input2 = el.shadowRoot?.querySelector('.pager__page') as HTMLInputElement
+    input2.value = '99'
+    input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await settle(el)
+    expect(paramOf(lastAssetCall(backend.calls), 'offset')).toBe('4')
+
+    // 没按回车就 blur ⇒ 回到当前页（别留下一个看起来生效的假页码）
+    const input3 = el.shadowRoot?.querySelector('.pager__page') as HTMLInputElement
+    input3.value = '7'
+    input3.dispatchEvent(new Event('blur'))
+    expect((el.shadowRoot?.querySelector('.pager__page') as HTMLInputElement).value).toBe('3')
+  })
+
+  it('只有一页时**整条分页不渲染**（一排禁用按钮 + 空跳页框只会像坏了）', async () => {
+    const backend = createFakeBackend({ assets: [makeAsset(), makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2V4X9' })] })
+    const el = await mount({ baseUrl: '/api/v1', limit: 24, fetchImpl: backend.fetch })
+
+    expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(2)
+    expect(el.shadowRoot?.querySelector('.pager')).toBeNull()
+    // 总条数仍在顶栏（不在页脚重复一遍）
+    expect(el.shadowRoot?.querySelector('.count')?.textContent).toContain('共 2 项')
   })
 
   it('目录前缀走 `prefix` 查询参数', async () => {

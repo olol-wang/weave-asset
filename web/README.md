@@ -100,7 +100,7 @@ const picker = useTemplateRef<{
 - **分类**：全部 / 图片 / 视频 / 音频 / 文档；宿主 `kind` 锁定时只列允许项，只剩一项就整栏隐藏
 - **素材文件夹**（逻辑路径，不进存储路径）：网格里的文件夹块先于资产；面包屑可逐级返回；
   `allow-manage` 时可**新建**（路径拼在当前目录下）与**删除**（只能删空文件夹 —— 非空由服务端 409 `folder_not_empty` 拒掉）
-- **分页**：`offset` ＋ `total` ⇒ 页脚 `第 x / 共 y 页 · 共 N 项` ＋ 首/上/下/末 ＋ 跳页输入；搜索时**全局搜**（不传 `folder`）并隐藏文件夹块
+- **分页**：`offset` ＋ `total`。页脚是**居中的一小组** `« ‹ [页码] / N › »`，页码框预填当前页（回车跳页、离开还原）；**只有一页时整条不渲染**（不留一排禁用按钮）；搜索时**全局搜**（不传 `folder`）并隐藏文件夹块
 - **列表**：缩略图优先用 **320 档派生图**；卡片角标显示扩展名；选中给对勾（不只靠颜色）
 - **大图预览**：卡片右下角打开；预览里「选用」才真正选中（避免误插一张图）
 - **上传**（`allow-upload` 时）：菜单二选一
@@ -137,7 +137,7 @@ weave-asset-picker {
 
 ```bash
 pnpm install
-pnpm test        # 83 条：契约（假后端 79）＋ 产物（真 IIFE 1）＋ Vue 宿主（真 createApp 2）＋ 联调（1，默认跳过）
+pnpm test        # 85 条：契约（假后端 81）＋ 产物（真 IIFE 1）＋ Vue 宿主（真 createApp 2）＋ 联调（1，默认跳过）
                  # 另有 1 条打真 Go 服务的联调，未设环境变量时**跳过**（不假装通过）
 pnpm typecheck   # 0 错误
 pnpm build       # ESM + IIFE + d.ts
@@ -150,8 +150,8 @@ pnpm build       # ESM + IIFE + d.ts
 
 | 产物 | 大小 | gzip |
 | --- | --- | --- |
-| `dist/index.js`（ESM，含 lit） | 115.0 kB | **32.9 kB** |
-| `dist/index.iife.js`（`<script>` 直接用） | 86.9 kB | **24.7 kB** |
+| `dist/index.js`（ESM，含 lit） | 116.5 kB | **33.5 kB** |
+| `dist/index.iife.js`（`<script>` 直接用） | 87.7 kB | **24.9 kB** |
 
 （两个 `.map` 也会一起发布 ≈ 220 kB —— 出问题能定位到源码；不想发就加 `"sourcemap": false`。）
 
@@ -169,14 +169,14 @@ pnpm build       # ESM + IIFE + d.ts
 - **图标全部换内联 SVG**（去 emoji）、色值改**编辑器那套已过对比度门禁的令牌**、`light-dark()` 主题；
 - ⚠️ **行为变更**：单击 = 选中，双击 = 直接选用（0.4.x 是单击即选用）。
 
-产物随之变大（ESM 55.2→115.0 kB / gzip 18.2→32.9 kB）：新增的两栏布局、图标集与两类上传占了大部分。
+产物随之变大（ESM 55.2→116.5 kB / gzip 18.2→33.5 kB）：新增的两栏布局、图标集与两类上传占了大部分。
 
 **0.4.2（未发布，作废）**：曾 stage 修 0.4.1 的「点一下筛选 tab 整排消失」缺陷；0.5.0 用侧栏替掉了那排 tab，
 该缺陷自然消失 ⇒ 按计划**不再批准 0.4.2**。⚠️ 0.4.1 也在 registry 上被 stage 过、内容带缺陷，**不要批准它**。
 
 发布前检查：
 
-1. `pnpm typecheck`（0 错误）＋ `pnpm test`（82 passed ｜ 1 skipped；带上联调环境变量则 83）＋ `pnpm build`
+1. `pnpm typecheck`（0 错误）＋ `pnpm test`（84 passed ｜ 1 skipped；带上联调环境变量则 85）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
 3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.5.0**（与 spec 同步；0.5.0 起面板版本跟 spec 走）

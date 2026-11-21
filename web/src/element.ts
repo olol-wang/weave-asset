@@ -1986,25 +1986,48 @@ export class WeaveAssetPickerElement extends LitElement {
     .pager {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 8px 10px;
+      justify-content: center;
+      gap: 8px;
+      min-height: 42px;
+      padding: 6px 10px;
       border-top: 1px solid var(--wa-separator);
       background: var(--wa-surface);
-      color: var(--wa-muted);
-      font-size: 12px;
     }
-    .pager__info {
-      margin-right: auto;
+    .pager__group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
     }
-    .pager__jump {
-      width: 56px;
+    .pager__page {
+      width: 46px;
       min-height: 26px;
-      padding: 0 6px;
+      padding: 0 4px;
       border: 1px solid var(--wa-border);
       border-radius: 4px;
       background: var(--wa-bg);
       color: var(--wa-fg);
       font: inherit;
+      text-align: center;
+    }
+    .pager__page:focus-visible {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: 1px;
+    }
+    .pager__total {
+      color: var(--wa-muted);
+      font-size: 12px;
+    }
+    /* 只给读屏用的文本（页码变化的播报）。 */
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+      border: 0;
     }
 
     /* ── 多选操作条 ───────────────────────────────────────── */
@@ -2610,73 +2633,90 @@ export class WeaveAssetPickerElement extends LitElement {
     </div>`
   }
 
-  /** 页脚分页（Q5：页码 ＋ 跳页，`offset` 分页）。 */
-  private renderPager(): TemplateResult {
+  /**
+   * 页脚分页。
+   *
+   * 设计取舍（2026-11-21 用户反馈「分页效果不太好」后重做）：
+   * - **只有一页时整条不渲染** —— 一排禁用按钮 ＋ 最右边一个空的跳页框，看着像坏了；
+   * - 页码从「最右边孤零零的空输入框」挪到**中间**，与上一页/下一页同一组（CKBox 的做法），
+   *   并且**预填当前页**而不是留空当占位符；
+   * - 页脚不再重复「共 N 项」：顶栏已经有同一个数，两遍只是噪音；
+   * - 整组**居中**，不再「左信息右按钮」地拉成一条空荡荡的横线。
+   */
+  private renderPager(): TemplateResult | typeof nothing {
     const t = this.t
-    const page = this.pageIndex
     const pages = this.pages
+    // 单页没有可翻的东西 ⇒ 整条收掉，把高度还给网格。
+    if (pages <= 1) return nothing
+    const page = this.pageIndex
     return html`<footer class="pager">
-      <span class="pager__info"
-        >${formatMessage(t.count, { total: this.total })} ·
-        ${formatMessage(t.pagerInfo, { page: page + 1, pages })}</span
+      <span class="visually-hidden" role="status" aria-live="polite"
+        >${formatMessage(t.pagerInfo, { page: page + 1, pages })}</span
       >
-      <button
-        class="btn btn--icon"
-        type="button"
-        aria-label=${t.firstPage}
-        title=${t.firstPage}
-        ?disabled=${page <= 0}
-        @click=${() => this.goPage(0)}
-      >
-        ${icon('chevronsLeft', 14)}
-      </button>
-      <button
-        class="btn btn--icon"
-        type="button"
-        aria-label=${t.prevPage}
-        title=${t.prevPage}
-        ?disabled=${page <= 0}
-        @click=${() => this.goPage(page - 1)}
-      >
-        ${icon('chevronLeft', 14)}
-      </button>
-      <button
-        class="btn btn--icon"
-        type="button"
-        aria-label=${t.nextPage}
-        title=${t.nextPage}
-        ?disabled=${page >= pages - 1}
-        @click=${() => this.goPage(page + 1)}
-      >
-        ${icon('chevronRight', 14)}
-      </button>
-      <button
-        class="btn btn--icon"
-        type="button"
-        aria-label=${t.lastPage}
-        title=${t.lastPage}
-        ?disabled=${page >= pages - 1}
-        @click=${() => this.goPage(pages - 1)}
-      >
-        ${icon('chevronsRight', 14)}
-      </button>
-      <input
-        class="pager__jump"
-        type="number"
-        min="1"
-        max=${pages}
-        inputmode="numeric"
-        aria-label=${t.jumpTo}
-        placeholder=${t.jumpPlaceholder}
-        @keydown=${(event: KeyboardEvent) => {
-          if (event.key !== 'Enter') return
-          const input = event.currentTarget as HTMLInputElement
-          const wanted = Number.parseInt(input.value, 10)
-          input.value = ''
-          if (!Number.isFinite(wanted)) return
-          this.goPage(wanted - 1)
-        }}
-      />
+      <div class="pager__group">
+        <button
+          class="btn btn--icon"
+          type="button"
+          aria-label=${t.firstPage}
+          title=${t.firstPage}
+          ?disabled=${page <= 0}
+          @click=${() => this.goPage(0)}
+        >
+          ${icon('chevronsLeft', 14)}
+        </button>
+        <button
+          class="btn btn--icon"
+          type="button"
+          aria-label=${t.prevPage}
+          title=${t.prevPage}
+          ?disabled=${page <= 0}
+          @click=${() => this.goPage(page - 1)}
+        >
+          ${icon('chevronLeft', 14)}
+        </button>
+        <input
+          class="pager__page"
+          type="text"
+          inputmode="numeric"
+          aria-label=${t.jumpTo}
+          .value=${String(page + 1)}
+          @keydown=${(event: KeyboardEvent) => {
+            if (event.key !== 'Enter') return
+            const input = event.currentTarget as HTMLInputElement
+            const wanted = Number.parseInt(input.value, 10)
+            if (!Number.isFinite(wanted)) {
+              input.value = String(this.pageIndex + 1)
+              return
+            }
+            this.goPage(wanted - 1)
+          }}
+          @blur=${(event: Event) => {
+            // 没按回车就离开 ⇒ 回到当前页（别留下一个「看起来生效了」的假页码）
+            ;(event.currentTarget as HTMLInputElement).value = String(this.pageIndex + 1)
+          }}
+        />
+        <span class="pager__total">/ ${pages}</span>
+        <button
+          class="btn btn--icon"
+          type="button"
+          aria-label=${t.nextPage}
+          title=${t.nextPage}
+          ?disabled=${page >= pages - 1}
+          @click=${() => this.goPage(page + 1)}
+        >
+          ${icon('chevronRight', 14)}
+        </button>
+        <button
+          class="btn btn--icon"
+          type="button"
+          aria-label=${t.lastPage}
+          title=${t.lastPage}
+          ?disabled=${page >= pages - 1}
+          @click=${() => this.goPage(pages - 1)}
+        >
+          ${icon('chevronsRight', 14)}
+        </button>
+      </div>
     </footer>`
   }
 
