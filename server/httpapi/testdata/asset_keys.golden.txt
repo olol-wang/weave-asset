@@ -1,0 +1,23 @@
+# 资产响应的键集合（比较时排序，与字段顺序无关）。
+#
+# ⚠️ 改这张表 = 改契约形状。请同时同步四处：
+#      spec/openapi.yaml      ← 真相源
+#      server/model/model.go  ← json tag
+#      server/httpapi/httpapi.go（assetResponse 的包装）
+#      web/src/types.ts       ← 面板的类型
+# 可选项（alt / width / height / sha256 / derivatives）只有真的给过才出现，
+# 所以这条测试的样本刻意把 alt 与 sync 派生图都给上。
+alt
+byte_size
+created_at
+derivatives
+filename
+folder
+height
+id
+kind
+mime
+sha256
+state
+url
+width

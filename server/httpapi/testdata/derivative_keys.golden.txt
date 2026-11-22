@@ -1,0 +1,6 @@
+# 派生图对象的键集合（derivatives[] 里的一项）。
+# 对应 spec/derivatives.md 与 openapi 的 Derivative schema。
+byte_size
+mime
+url
+width

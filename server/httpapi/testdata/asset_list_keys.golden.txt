@@ -1,0 +1,4 @@
+# 列表响应的外层键集合。
+# next_cursor 是 omitempty ⇒ 只有真的还有下一页才出现（单页时不在形状里）。
+items
+total
