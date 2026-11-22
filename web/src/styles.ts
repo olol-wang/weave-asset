@@ -143,7 +143,18 @@ export const pickerStyles = css`
       grid-template-columns: 176px minmax(0, 1fr);
       /* 把宿主多给的高度吃掉；内容更多时由 .content 自己滚。 */
       flex: 1 1 auto;
-      min-height: 360px;
+      /*
+       * 360 是「内容太少时别塌成一条」的兜底，但它**不能硬过宿主给的盒子**。
+       *
+       * ⚠️ 之前是死值 360：视口 900、宿主只给 280 时，.layout 仍然是 360
+       *    ⇒ 溢出 80px，压住下面的内容（或被父级 overflow 裁掉、滚不回来）。
+       *    当时只有 @media (max-height: 480px) 兜底，而那条看的是**视口**高度 ——
+       *    「高窗口里的矮侧栏」正好漏掉。
+       *
+       * 现在 min(360px, 100%)：宿主给了高度就按它夹（280 ⇒ 280），
+       * 没给高度时百分比无解 ⇒ 退回按内容（不会反向把面板拉高）。
+       */
+      min-height: min(360px, 100%);
       /* 上限交给宿主：它给 1000 就 1000，没给就按内容（百分比对 auto 父级 = none）。 */
       max-height: 100%;
       border: 1px solid var(--wa-border);
