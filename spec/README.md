@@ -1,8 +1,20 @@
 # weave-asset 契约包（spec）
 
-> **状态：v0.6.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
+> **状态：v0.6.1** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
 > npm 包名与仓库地址待定（只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
+
+> **v0.6.1 变更（patch）**：把 `auth.md` §6「目录 ACL」的判定口径**写明**（新增 §6.1），
+> 修正参考实现的读写不一致。
+> - 规则本身没变：`auth.md` §1 一直说「按 scope 与**目录前缀**放行或拒绝」。
+> - 变的是参考实现：此前只有读路径执行前缀，**写路径（上传 / 改名 / 删除）把声明丢掉了** ——
+>   一个只授权 `2026/11` 的令牌能删改 `2026/12` 的资产。这属实现缺口，不属契约取舍。
+> - 顺带收口三份重复实现（`auth.AllowsFolder` 死代码、`httpapi.combinePrefix`、`httpapi.visible` 裸前缀 fail-open）
+>   ⇒ 一处判定（`server/pathscope` ＋ `auth.Scope`）。
+> - 判级依据：**没有新增参数、没有改字段含义、没有改任何成功响应的形状**。
+>   受影响的是「越界请求」：从「被放行」变成 `404` / `403`。安全修复按 patch 处理（§5 的判例表里
+>   「收紧判定属 major」说的是**契约语义**变化；这里语义一直是这个，只是实现没做到）。
+> - ⚠️ 验证方式：这条**不进** `cases.json`（runner 白盒、无令牌），由实现测试覆盖，见 `rules.md` 对照表。
 
 > **v0.6.0 变更（minor）**：`GET /assets` 新增**可选排序** ——
 > `sort`（`created_at` / `filename` / `byte_size`）＋ `order`（`asc` / `desc`），

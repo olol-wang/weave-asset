@@ -50,8 +50,8 @@ const (
 	// uploadURLTTL 是直传地址（可覆盖上传）的有效期。
 	uploadURLTTL = 15 * time.Minute
 
-	scopeRead  = "asset:read"
-	scopeWrite = "asset:write"
+	// ⚠️ scope 的字面量只有 auth 包一处（auth.ScopeRead / auth.ScopeWrite）。
+	//    这里曾经各自抄了一份，改了 auth 那份不会有任何测试变红。
 )
 
 // Options 是 HTTP 层配置。
@@ -187,7 +187,7 @@ func (h *handler) wrap(next http.Handler) http.Handler {
 // ---------------------------------------------------------------------------
 
 func (h *handler) listAssets(w http.ResponseWriter, r *http.Request) {
-	claims, err := h.authenticate(r, scopeRead)
+	claims, err := h.authenticate(r, auth.ScopeRead)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -236,9 +236,9 @@ func (h *handler) listAssets(w http.ResponseWriter, r *http.Request) {
 	filter.Sort = q.Get("sort")
 	filter.Order = q.Get("order")
 
-	// 令牌里的 folder 是目录前缀限制；与请求里的 prefix 取交集。
-	folder := normalizeFolder(claims.Folder)
-	prefix, ok := combinePrefix(folder, filter.Prefix)
+	// 令牌里的 folder 是**存储目录**前缀限制；与请求里的 prefix 取交集。
+	scope := auth.NewScope(claims)
+	prefix, ok := scope.Combine(filter.Prefix)
 	if !ok {
 		// 请求的目录与授权目录无交集 ⇒ 空结果（不是错误）。
 		h.writeJSON(w, http.StatusOK, assetListResponse{Items: []assetResponse{}, Total: 0})
@@ -254,7 +254,7 @@ func (h *handler) listAssets(w http.ResponseWriter, r *http.Request) {
 	items := make([]assetResponse, 0, len(list.Items))
 	for _, item := range list.Items {
 		// 防御性过滤：不在授权目录内的资产不可见。
-		if !h.visible(folder, item) {
+		if !scope.Allows(h.relPath(item)) {
 			continue
 		}
 		items = append(items, h.assetResponse(item))
@@ -297,7 +297,8 @@ func parseKinds(raw string) ([]string, error) {
 	return out, nil
 }
 
-func (h *handler) uploadAsset(w http.ResponseWriter, r *http.Request) {	claims, err := h.authenticate(r, scopeWrite)
+func (h *handler) uploadAsset(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.authenticate(r, auth.ScopeWrite)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -361,6 +362,10 @@ func (h *handler) uploadAsset(w http.ResponseWriter, r *http.Request) {	claims, 
 		Folder:      folder,
 		MaxBytes:    0, // <=0 ⇒ 用领域层的默认上限（由领域层判 too_large）
 		Derivatives: derivatives,
+		// 授权的存储目录前缀（空 = 不受限）。落盘位置由领域层生成（R1：YYYY/MM），
+		// 所以「这次上传会落到哪」只有在领域层才知道 ⇒ 把前缀作为**数据**传下去，
+		// 由领域层在写盘之前判定。⚠️ 不要在这里自己算 YYYY/MM：那是 R1 的第二份实现。
+		ScopePrefix: auth.NewScope(claims).Prefix(),
 	})
 	if err != nil {
 		h.audit(claims.Subject, "", "asset.upload", errCode(err))
@@ -376,7 +381,7 @@ func (h *handler) uploadAsset(w http.ResponseWriter, r *http.Request) {	claims, 
 // ---------------------------------------------------------------------------
 
 func (h *handler) getAsset(w http.ResponseWriter, r *http.Request) {
-	claims, err := h.authenticate(r, scopeRead)
+	claims, err := h.authenticate(r, auth.ScopeRead)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -386,7 +391,7 @@ func (h *handler) getAsset(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
-	if !h.visible(normalizeFolder(claims.Folder), asset) {
+	if !auth.NewScope(claims).Allows(h.relPath(asset)) {
 		// 不在授权目录内 ⇒ 视为不存在（不泄露存在性）。
 		h.writeError(w, errs.New(errs.CodeNotFound, nil))
 		return
@@ -395,7 +400,7 @@ func (h *handler) getAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) patchAsset(w http.ResponseWriter, r *http.Request) {
-	claims, err := h.authenticate(r, scopeWrite)
+	claims, err := h.authenticate(r, auth.ScopeWrite)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -415,6 +420,15 @@ func (h *handler) patchAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// ⚠️ 授权判定**在读之前**就做不了（要先知道 storage_path），但必须**在写之前**做完。
+	//    顺序：解码/参数（400）→ 授权（404）→ 动库。这样「参数坏」与「越界」的错误码不互串。
+	scope := auth.NewScope(claims)
+	if _, err := h.authorizeAsset(r, scope, id); err != nil {
+		h.audit(claims.Subject, id, "asset.update", errCode(err))
+		h.writeError(w, err)
+		return
+	}
+
 	asset, err := h.svc.Patch(r.Context(), id, body.Filename, body.Alt, body.Folder)
 	if err != nil {
 		h.audit(claims.Subject, id, "asset.update", errCode(err))
@@ -426,7 +440,7 @@ func (h *handler) patchAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) deleteAsset(w http.ResponseWriter, r *http.Request) {
-	claims, err := h.authenticate(r, scopeWrite)
+	claims, err := h.authenticate(r, auth.ScopeWrite)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -437,6 +451,12 @@ func (h *handler) deleteAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	// 与改名同一条口径：越界 ⇒ 404（不泄露存在性），且**在删除之前**判。
+	if _, err := h.authorizeAsset(r, auth.NewScope(claims), id); err != nil {
+		h.audit(claims.Subject, id, "asset.delete", errCode(err))
+		h.writeError(w, err)
+		return
+	}
 	if err := h.svc.Delete(r.Context(), id); err != nil {
 		h.audit(claims.Subject, id, "asset.delete", errCode(err))
 		h.writeError(w, err)
@@ -447,19 +467,15 @@ func (h *handler) deleteAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) uploadURL(w http.ResponseWriter, r *http.Request) {
-	claims, err := h.authenticate(r, scopeRead) // 直传 URL 属读操作（auth.md §3）
+	claims, err := h.authenticate(r, auth.ScopeRead) // 直传 URL 属读操作（auth.md §3）
 	if err != nil {
 		h.writeError(w, err)
 		return
 	}
 	id := r.PathValue("id")
-	asset, err := h.svc.Get(r.Context(), id)
+	asset, err := h.authorizeAsset(r, auth.NewScope(claims), id)
 	if err != nil {
 		h.writeError(w, err)
-		return
-	}
-	if !h.visible(normalizeFolder(claims.Folder), asset) {
-		h.writeError(w, errs.New(errs.CodeNotFound, nil))
 		return
 	}
 	target := uploadTarget{
@@ -479,7 +495,7 @@ func (h *handler) uploadURL(w http.ResponseWriter, r *http.Request) {
 
 // listFolders 列 parent 的**直接**子文件夹（R16）。parent 缺省 = 根。
 func (h *handler) listFolders(w http.ResponseWriter, r *http.Request) {
-	if _, err := h.authenticate(r, scopeRead); err != nil {
+	if _, err := h.authenticate(r, auth.ScopeRead); err != nil {
 		h.writeError(w, err)
 		return
 	}
@@ -510,7 +526,7 @@ func (h *handler) listFolders(w http.ResponseWriter, r *http.Request) {
 
 // createFolder 创建文件夹（幂等 ＋ mkdir -p，R14）。已存在 ⇒ created:false，不是 409。
 func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
-	claims, err := h.authenticate(r, scopeWrite)
+	claims, err := h.authenticate(r, auth.ScopeWrite)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -540,7 +556,7 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 
 // deleteFolder 删除空文件夹（R14）：非空 ⇒ 409 folder_not_empty。
 func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
-	claims, err := h.authenticate(r, scopeWrite)
+	claims, err := h.authenticate(r, auth.ScopeWrite)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -570,35 +586,30 @@ func (h *handler) serveMedia(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, errs.New(errs.CodeNotFound, nil))
 		return
 	}
-	info, err := h.drv.Stat(r.Context(), rel)
+	// ⚠️ 这里**不再**把整份文件读进内存（旧实现是 drv.Get + Write）：
+	//    Driver.Open 给一个可寻址的流，交给 http.ServeContent ⇒
+	//    Range / 206 / If-Modified-Since / 304 / Content-Length 全部由标准库实现。
+	//    对 2C2G 的目标机，这一步把「并发请求的内存占用」从 O(文件大小) 降到 O(1)。
+	rc, info, err := h.drv.Open(r.Context(), rel)
 	if err != nil {
-		if isNotFound(err) {
+		switch {
+		case isNotFound(err), errors.Is(err, storage.ErrInvalidPath), errors.Is(err, storage.ErrNotRegular):
+			// 目录 / 越界路径 / 不存在：一律 404（R10：不列举目录，不泄露存在性）。
 			h.writeError(w, errs.New(errs.CodeNotFound, nil))
-			return
+		default:
+			h.writeError(w, errs.New(errs.CodeStorageError, nil))
 		}
-		h.writeError(w, errs.New(errs.CodeStorageError, nil))
 		return
 	}
-	// 目录一律 404（不返回任何列表）；非普通文件同理。
-	if info.IsDir() || !info.Mode().IsRegular() {
-		h.writeError(w, errs.New(errs.CodeNotFound, nil))
-		return
-	}
-	data, err := h.drv.Get(r.Context(), rel)
-	if err != nil {
-		if isNotFound(err) {
-			h.writeError(w, errs.New(errs.CodeNotFound, nil))
-			return
-		}
-		h.writeError(w, errs.New(errs.CodeStorageError, nil))
-		return
-	}
+	defer func() { _ = rc.Close() }()
+
 	// 只按 Content-Type 头原样返回字节：不解析、不执行。
 	w.Header().Set("Content-Type", contentTypeFor(rel))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	// ⚠️ 可以长期缓存：落盘名是 ULID（R1）⇒ 内容不可变，换内容必然换文件名。
+	//    没有它，翻页时整屏缩略图每次都要重下（面板一页 24 张）。
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	http.ServeContent(w, r, path.Base(rel), info.ModTime(), rc)
 }
 
 // ---------------------------------------------------------------------------
@@ -863,12 +874,20 @@ func (h *handler) relPath(a model.Asset) string {
 	return strings.TrimPrefix(url, "/")
 }
 
-// visible 判断资产是否落在授权目录（令牌 folder）内；folder 为空表示不限制。
-func (h *handler) visible(folder string, a model.Asset) bool {
-	if folder == "" {
-		return true
+// authorizeAsset 取出资产并做**目录前缀**判定；越界按「不存在」处理（不泄露存在性）。
+//
+// ⚠️ 这是读写共用的那一道闸：删除 / 改名 / 直传 URL / 详情都走它。
+//    `Scope` 之前只在读路径生效，写路径拿到 claims 后只塞审计日志 ——
+//    一个只授权 `2026/11` 的令牌能删掉 `2026/12` 的资产（auth.md §6.1）。
+func (h *handler) authorizeAsset(r *http.Request, scope auth.Scope, id string) (model.Asset, error) {
+	asset, err := h.svc.Get(r.Context(), id)
+	if err != nil {
+		return model.Asset{}, err
 	}
-	return strings.HasPrefix(h.relPath(a), folder)
+	if !scope.Allows(h.relPath(asset)) {
+		return model.Asset{}, errs.New(errs.CodeNotFound, nil)
+	}
+	return asset, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -918,29 +937,6 @@ func normalizePrefix(prefix string) string {
 		prefix += "/"
 	}
 	return prefix
-}
-
-// normalizeFolder 规整目录前缀（去掉首尾空白与斜杠）。
-func normalizeFolder(folder string) string {
-	return strings.Trim(strings.TrimSpace(folder), "/")
-}
-
-// combinePrefix 把授权目录与请求的目录前缀合成一个；无交集时返回 false。
-func combinePrefix(folder, user string) (string, bool) {
-	folder = normalizeFolder(folder)
-	user = normalizeFolder(user)
-	switch {
-	case folder == "":
-		return user, true
-	case user == "":
-		return folder, true
-	case strings.HasPrefix(user, folder):
-		return user, true // 请求目录更细，且在授权目录内
-	case strings.HasPrefix(folder, user):
-		return folder, true // 授权目录更细
-	default:
-		return "", false
-	}
 }
 
 // hasDotDot 判断路径里有没有 ".." 段。

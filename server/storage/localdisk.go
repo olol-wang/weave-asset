@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -103,17 +104,29 @@ func (d *LocalDisk) Put(ctx context.Context, relPath string, data []byte) error 
 	return nil
 }
 
-// Get 读取文件。
-func (d *LocalDisk) Get(ctx context.Context, relPath string) ([]byte, error) {
+// Open 打开文件并给出可寻址的流。
+//
+// ⚠️ 目录 / 非普通文件一律 ErrNotRegular：R10 要求「目录不列举」，
+//    HTTP 层据此给 404，而不是把目录内容当流写出去。
+func (d *LocalDisk) Open(ctx context.Context, relPath string) (io.ReadSeekCloser, fs.FileInfo, error) {
 	abs, err := d.resolve(relPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	data, err := os.ReadFile(abs)
+	f, err := os.Open(abs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return data, nil
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, ErrNotRegular
+	}
+	return f, info, nil
 }
 
 // Delete 删除文件；不存在不算错。

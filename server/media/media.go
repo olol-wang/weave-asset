@@ -21,6 +21,7 @@ import (
 	"gitee.com/juzee_admin/weave-asset/server/derive"
 	"gitee.com/juzee_admin/weave-asset/server/errs"
 	"gitee.com/juzee_admin/weave-asset/server/model"
+	"gitee.com/juzee_admin/weave-asset/server/pathscope"
 	"gitee.com/juzee_admin/weave-asset/server/storage"
 	"gitee.com/juzee_admin/weave-asset/server/store"
 )
@@ -194,8 +195,9 @@ type Service struct {
 	opts  Options
 	rules Rules
 
-	tasks chan asyncTask
-	wg    sync.WaitGroup
+	q        *taskQueue
+	wg       sync.WaitGroup
+	stopOnce sync.Once
 }
 
 // asyncTask 是一次异步派生图任务。
@@ -205,6 +207,75 @@ type asyncTask struct {
 	mime  string
 	width int
 }
+
+// 异步派生图的三个时间常数。
+//
+// ⚠️ 入队**不等同于**生成完：这里是「多久还没塞进队列就算这次塞不进去」。
+//    用有界阻塞换掉「满就丢」——丢的时候调用方什么也看不到，资产会永久停在 pending。
+const (
+	enqueueTimeout = 2 * time.Second
+	// taskTimeout 是单张图的生成上限。
+	//
+	// 它同时是「停机能不能等得住」的界：Stop 会等队列排空，没有这个上限，
+	// 一张卡住的图就会拖住整个进程。30 秒对「解码 + 三档缩放 + 落盘」很宽松，
+	// 而容器停止的宽限期通常只有 10 秒 ⇒ 来不及的资产留在 pending，
+	// 下次启动的 RecoverPending 会补（state 机就是为此存在的）。
+	taskTimeout = 30 * time.Second
+	// sweepInterval 是「补扫 pending」的间隔。
+	//
+	// ⚠️ 这不是给队列擦屁股的补丁，而是**状态机的要求**：`pending` 表示
+	//    「还没生成好」，那它就应当在没有外部触发的情况下自己往前走。
+	//    只有启动时扫一次 ⇒ 运行期间任何一次入队失败都会永久停在 pending。
+	sweepInterval = 10 * time.Minute
+)
+
+// taskQueue 是异步派生图的入队口。
+//
+// ⚠️ 三条不变量（旧的 `chan` + `close` 实现三条都破了）：
+//  1. **停机不丢**：`done` 关闭后 worker 先把队里剩下的跑完再退。
+//  2. **不 panic**：channel 从不 close ⇒ 并发 Upload 不可能打到已关闭的 channel。
+//  3. **不重复**：同一个资产在队列里 / 正在跑时，第二次入队直接返回。
+type taskQueue struct {
+	tasks    chan asyncTask
+	done     chan struct{}
+	inflight sync.Map // assetID → struct{}
+}
+
+func newTaskQueue(capacity int) *taskQueue {
+	if capacity < 1 {
+		capacity = 1
+	}
+	return &taskQueue{tasks: make(chan asyncTask, capacity), done: make(chan struct{})}
+}
+
+// push 入队；返回 error 时**没有**入队（调用方要据此决定怎么记）。
+func (q *taskQueue) push(task asyncTask, timeout time.Duration) error {
+	if _, loaded := q.inflight.LoadOrStore(task.asset.ID, struct{}{}); loaded {
+		return nil // 已经在队列里或在跑：幂等，不重复生成
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case q.tasks <- task:
+		return nil
+	case <-q.done:
+		q.inflight.Delete(task.asset.ID)
+		return errQueueStopped
+	case <-timer.C:
+		q.inflight.Delete(task.asset.ID)
+		return errQueueFull
+	}
+}
+
+// finish 表示这个资产的任务已经结束（成功或失败都算）。
+func (q *taskQueue) finish(assetID string) { q.inflight.Delete(assetID) }
+
+var (
+	// errQueueFull 表示队列在 timeout 内一直没腾出位置。
+	errQueueFull = errors.New("media: 派生图队列已满")
+	// errQueueStopped 表示服务正在停机。
+	errQueueStopped = errors.New("media: 服务已停止，不再接新任务")
+)
 
 // New 造一个服务。
 func New(st store.Store, drv storage.Driver, opts Options) *Service {
@@ -241,7 +312,9 @@ func New(st store.Store, drv storage.Driver, opts Options) *Service {
 		drv:   drv,
 		opts:  opts,
 		rules: rules,
-		tasks: make(chan asyncTask, 64),
+		// 容量按 worker 数放大：2 个 worker ⇒ 8 个缓冲位。
+		// 目标机只有 2 核，队列再长也只是把内存堆起来（任务里带着原始字节）。
+		q: newTaskQueue(opts.Workers * 4),
 	}
 	if s.opts.Derive == nil {
 		// 默认派生图生成器：把「只缩小不放大」（D2）这条规则传下去 ——
@@ -278,7 +351,10 @@ func (s *Service) limitFor(kind model.Kind) int64 {
 	return DefaultMaxBytes
 }
 
-// Start 启动异步派生图 worker。
+// Start 启动异步派生图 worker（并把 context 的取消接到 Stop 上）。
+//
+// ⚠️ worker **不**自己盯 `ctx.Done()`：那样停机时它们会先退，队里剩下的任务就丢了。
+//    它们只盯 `q.done`，收到之后先把队列排空再退。
 func (s *Service) Start(ctx context.Context) {
 	for i := 0; i < s.opts.Workers; i++ {
 		s.wg.Add(1)
@@ -286,22 +362,64 @@ func (s *Service) Start(ctx context.Context) {
 			defer s.wg.Done()
 			for {
 				select {
-				case <-ctx.Done():
+				case task := <-s.q.tasks:
+					s.runAsyncTask(task)
+				case <-s.q.done:
+					s.drain()
 					return
-				case task, ok := <-s.tasks:
-					if !ok {
-						return
-					}
-					s.runAsyncTask(ctx, task)
 				}
 			}
 		}()
 	}
+	// 停机由 context 触发：调用方只需要 cancel，不必记得再调 Stop。
+	go func() {
+		<-ctx.Done()
+		s.Stop()
+	}()
+	// 补扫：让 pending 在没有外部触发时也能自己往前走（见 sweepInterval 的注释）。
+	go s.sweep(ctx)
 }
 
-// Stop 停止 worker（等待在途任务结束）。
+// drain 把队列里已经排上的任务跑完（停机路径）。
+func (s *Service) drain() {
+	for {
+		select {
+		case task := <-s.q.tasks:
+			s.runAsyncTask(task)
+		default:
+			return
+		}
+	}
+}
+
+// sweep 定时补扫卡在 pending 的资产。
+func (s *Service) sweep(ctx context.Context) {
+	ticker := time.NewTicker(sweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			n, err := s.RecoverPending(ctx)
+			if err != nil {
+				s.opts.Logger.Warn("补扫待生成的派生图失败", "err", err)
+				continue
+			}
+			if n > 0 {
+				s.opts.Logger.Info("补扫：已重新排队待生成的派生图", "count", n)
+			}
+		}
+	}
+}
+
+// Stop 停止 worker：关掉入队口，等在途与排队的任务跑完（幂等）。
+//
+// ⚠️ 旧实现是 `close(tasks)` 之后立刻 `wg.Wait()`，而 worker 的 select 里
+//    `ctx.Done()` 通常先命中（调用方正是在 ctx 已取消时才调 Stop）⇒ 排队任务被丢掉，
+//    回写还用着已取消的 ctx ⇒ 写库必失败。现在两个毛病都没有了。
 func (s *Service) Stop() {
-	close(s.tasks)
+	s.stopOnce.Do(func() { close(s.q.done) })
 	s.wg.Wait()
 }
 
@@ -322,7 +440,9 @@ func (s *Service) RecoverPending(ctx context.Context) (int, error) {
 	count := 0
 	for _, asset := range items {
 		// 原图还在存储里 ⇒ 重新读出来重跑派生图。
-		data, gerr := s.drv.Get(ctx, asset.StoragePath)
+		// ⚠️ 这里需要**整份字节**（要解码），所以用 storage.ReadAll 而不是 Open 流：
+		//    「要全部字节」是调用方的需求，不是 Driver 的能力（见 storage 包注释）。
+		data, gerr := storage.ReadAll(ctx, s.drv, asset.StoragePath)
 		if gerr != nil {
 			s.opts.Logger.Error("恢复派生图失败：读不出原图", "asset_id", asset.ID, "err", gerr)
 			continue
@@ -331,12 +451,12 @@ func (s *Service) RecoverPending(ctx context.Context) (int, error) {
 		if asset.Width != nil {
 			width = *asset.Width
 		}
-		select {
-		case s.tasks <- asyncTask{asset: asset, data: data, mime: asset.Mime, width: width}:
-			count++
-		default:
-			s.opts.Logger.Warn("恢复派生图时队列已满", "asset_id", asset.ID)
+		// ⚠️ 入队失败**不算恢复成功**：资产继续留在 pending，下一轮补扫还会再来。
+		if perr := s.q.push(asyncTask{asset: asset, data: data, mime: asset.Mime, width: width}, enqueueTimeout); perr != nil {
+			s.opts.Logger.Warn("恢复派生图时入队失败（下次补扫重试）", "asset_id", asset.ID, "err", perr)
+			continue
 		}
+		count++
 	}
 	if count > 0 {
 		s.opts.Logger.Info("已重新排队待生成的派生图", "count", count)
@@ -422,6 +542,18 @@ func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset
 	}
 	relPath := path.Join(dir, name)
 
+	// ⑦.5 令牌的存储目录授权（auth.md §6.1）。
+	//
+	// ⚠️ 判定必须在这里：落盘位置是 R1 生成的（`YYYY/MM`），调用方在写请求里
+	//    根本给不出这个路径 —— 所以它只能把**授权范围**作为数据传进来。
+	// ⚠️ 越界用 forbidden 而不是 not_found：这次还没有资产，不存在「泄露存在性」；
+	//    调用方拿到 403 才知道是令牌范围问题，而不是文件坏了。
+	if !withinScope(in.ScopePrefix, relPath) {
+		return model.Asset{}, errs.New(errs.CodeForbidden, map[string]any{
+			"reason": "outside_scope",
+		})
+	}
+
 	// ⑧ 展示名（R9）：只影响展示，不参与寻址。
 	filename := sanitizeFilename(in.Filename, strings.TrimSuffix(name, path.Ext(name)))
 	if !s.rules.FilenameClean {
@@ -499,11 +631,12 @@ func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset
 	}
 
 	if needsDerivatives && mode != "sync" {
-		select {
-		case s.tasks <- asyncTask{asset: asset, data: data, mime: det.Mime, width: det.Width}:
-		default:
-			// 队列满：派生图就绪不了，但原图照常入库。
-			s.opts.Logger.Warn("派生图队列已满", "asset_id", asset.ID)
+		// ⚠️ 入队失败（队列满 / 正在停机）**不是错误**：原图已经入库，资产停在
+		//    `pending` 是诚实的 —— 它就是还没生成好。补扫（sweepInterval）会再来一次，
+		//    所以这里不再需要「丢弃 + 永久 pending」这种沉默的失败方式。
+		if perr := s.q.push(asyncTask{asset: asset, data: data, mime: det.Mime, width: det.Width}, enqueueTimeout); perr != nil {
+			s.opts.Logger.Warn("派生图入队失败，资产保持 pending（补扫会重试）",
+				"asset_id", asset.ID, "err", perr)
 		}
 	}
 	return asset, nil
@@ -580,7 +713,15 @@ func (s *Service) publicURL(relPath string) string {
 }
 
 // runAsyncTask 处理一次异步派生图任务。
-func (s *Service) runAsyncTask(ctx context.Context, task asyncTask) {
+//
+// ⚠️ 上下文由**这里**造，不用调用方的：worker 往往是在停机路径上跑完队列的，
+//    那时调用方的 ctx 早已取消 ⇒ 用它会连「把状态写回库」都失败，
+//    资产就永远停在 pending（这正是旧实现的毛病）。
+func (s *Service) runAsyncTask(task asyncTask) {
+	defer s.q.finish(task.asset.ID)
+	ctx, cancel := context.WithTimeout(context.Background(), taskTimeout)
+	defer cancel()
+
 	derivs, derr := s.generateDerivatives(ctx, task.asset, task.data, task.mime, task.width)
 	updated := task.asset
 	updated.State = model.StateReady
@@ -807,6 +948,12 @@ func (s *Service) normalizeFolder(raw string) (string, error) {
 	}
 	return NormalizeFolder(raw)
 }
+
+// withinScope 判断生成的存储路径是否落在令牌授权的目录前缀内。
+//
+// ⚠️ 判定本身在 pathscope 里（唯一实现）。这里只是把 UploadInput 的字段喂进去：
+//    前缀为空 = 不受限；边界按路径段算（`2026/1` 不放行 `2026/11/...`）。
+func withinScope(prefix, relPath string) bool { return pathscope.Within(prefix, relPath) }
 
 // CreateFolder 创建素材文件夹（R14）：幂等 ＋ 隐式建祖先。
 //

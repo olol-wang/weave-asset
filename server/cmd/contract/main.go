@@ -401,7 +401,7 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 		}
 
 		// —— 存储层断言 ——
-		stored, gerr := drv.Get(ctx, asset.StoragePath)
+		stored, gerr := storage.ReadAll(ctx, drv, asset.StoragePath)
 		if gerr != nil {
 			fail("上传 %d：读回落盘文件失败: %v", i, gerr)
 			continue

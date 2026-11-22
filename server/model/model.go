@@ -105,6 +105,12 @@ type UploadInput struct {
 	Folder string
 	// MaxBytes 是体积上限，<=0 时用服务默认（R6）。
 	MaxBytes int64
+	// ScopePrefix 是令牌授权的**存储目录前缀**（形如 "2026/11"，空串 = 不受限）。
+	//
+	// ⚠️ 落盘位置由服务生成（R1 的 YYYY/MM）⇒ 调用方只能把授权范围作为**数据**传进来，
+	// 由领域层在写盘之前判定。httpapi **不要**自己算 YYYY/MM 再比对 —— 那会让 R1 有第二份实现。
+	// ⚠️ 这是存储目录（storage_path），与本结构里的 Folder（素材文件夹，R13 的逻辑路径）无关。
+	ScopePrefix string
 	// Derivatives 是派生图生成时机："sync" / "async"，空串用服务默认。
 	Derivatives string
 }

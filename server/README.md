@@ -13,11 +13,12 @@ go get gitee.com/juzee_admin/weave-asset/server
 | --- | --- |
 | `model/` | 数据形状（同时是 HTTP 响应结构） |
 | `errs/` | 稳定错误码（对应 `spec/errors.md` 的码表） |
-| `storage/` | 存储驱动接口 ＋ localdisk 实现（0640 文件 / 0750 目录） |
+| `storage/` | 存储驱动接口 ＋ localdisk 实现（0640 文件 / 0750 目录）。读取是**流式**的（`Open` ⇒ `io.ReadSeekCloser`），`ReadAll` 只是需要整份字节时的便利函数 |
 | `store/` | 元数据持久化接口 ＋ SQLite 实现 |
 | `media/` | 核心规则：校验链 / EXIF 剥离 / 命名 / 派生图编排 |
 | `derive/` | 派生图生成（320 / 768 / 1600） |
-| `auth/` | HS256 令牌验签 |
+| `auth/` | HS256 令牌验签 ＋ `Scope`（目录前缀的**唯一**判定点，读写共用） |
+| `pathscope/` | 「这个存储路径在不在某前缀内」这一条规则（按路径段判，防 `2026/1` 放行 `2026/11`） |
 | `httpapi/` | HTTP 层（REST ＋ 静态托管 ＋ 错误码映射 ＋ CORS） |
 | `cmd/weave-asset/` | 服务入口 ＋ `doctor` 部署期自检 |
 | `cmd/contract/` | 契约测试 runner（A1 ＋ A2） |
@@ -80,9 +81,10 @@ PASS dc-no-script-exec      按原始字节返回，未被执行
 ## 边界（别在这里找）
 
 - **不管理用户与角色** —— 只验签 + 按 `scope` 与目录前缀放行（`spec/auth.md` §1）。
+  ⚠️ 目录前缀**读与写都生效**（§6.1）：越界的详情/改名/删除 ⇒ `404`（不泄露存在性），越界上传 ⇒ `403 outside_scope`。
 - **不做引用检查** —— 删除前查引用由宿主负责；本服务不提供 `/references`，也不接受 `force`（§6）。
 - **不绑数据库 / 对象存储** —— 只认 `Store` 与 `storage.Driver` 两个接口。
-- **媒体读取默认公开** —— 正文里的 `<img src>` 不带令牌（§5）。
+- **媒体读取默认公开** —— 正文里的 `<img src>` 不带令牌（§5）；响应带 `Cache-Control: immutable`（落盘名是 ULID，内容不可变），支持 `Range` 与 `If-Modified-Since`。
 
 ## 部署
 

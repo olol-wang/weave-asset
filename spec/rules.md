@@ -262,8 +262,9 @@
     ⚠️ 与上传的「隐式创建」刻意不同：上传是一次新写入，移动是改既有记录，
     移动到一个拼错的目录应当报错而不是悄悄造一个空目录。
 - **改名 / 移动文件夹本身**：v1 **不做**（要批量改所有后代路径），属后续版本。
-- **授权**：目录前缀授权（令牌 claim `folder`）**仍按 `storage_path` 判**，与资产的 `folder` 无关 ⇒
-  受限令牌不能靠「移动」把资产挪到自己无权的位置（存储位置根本没变）。
+- **授权**：目录前缀授权（令牌 claim `folder`）**按 `storage_path` 判**，与资产的 `folder` 无关。
+  - 移动本身**不改** `storage_path` ⇒ 移动不能把资产挪出（或挪进）授权范围，判定结果不变。
+  - ⚠️ 但「移动 / 改名 / 删除」这些**写操作本身**同样要求资产在授权目录内 —— 判定口径见 `auth.md` §6.1（v0.6.1：此前写路径完全没有判）。
 
 ## R15 分页与排序
 
@@ -336,6 +337,7 @@
 | **R15 排序**（v0.6.0） | `list-sort-default-created-desc` ＋ `list-sort-filename-bytes` ＋ `list-sort-byte-size` ＋ `list-sort-invalid` ＋ `list-order-invalid` ＋ `list-sort-cursor-conflict` | 缺省序不变；`filename` 按**字节序**（`A` < `a`、中文非拼音）；`byte_size` 序；白名单外 ⇒ `invalid_request{field}`；自定义排序配 `cursor` ⇒ `sort_cursor_conflict` |
 | **R16 文件夹列表** | `folders-list-kind-aware` | 只返直接子级；`kind` 感知的**子树**计数；`folder_count` |
 | **R10 落盘权限 / 目录 404** | ⚠️ **部署期检查**（`cases.json` 的 `deployment_checks`） | API 看不到文件权限 ⇒ 不在 API 用例内；由实现提供的自检命令覆盖 |
+| **auth.md §6.1 目录前缀（读写）**（v0.6.1） | ⚠️ **实现测试**（不是向量）：`server/pathscope`、`server/auth` 的边界用例 ＋ `server/httpapi/authz_test.go` | 越界读 / 改名 / 删除 ⇒ 404 且资产未变；越界上传 ⇒ 403 `outside_scope`；`2026/1` 不放行 `2026/11/…`。⚠️ 向量 runner 是白盒的（ADR-0001），没有令牌概念 ⇒ 这条无法表达成向量 |
 | **D1 派生图档位与命名** | `derivative-naming-and-tiers` | 同目录同词干 `<词干>_<宽度>.<扩展名>` |
 | **D2 只缩小不放大** | `derivative-not-upscaled` | 源图比最小档位还小 ⇒ 一档都不生成 |
 | **D3 转码例外（WebP⇒PNG）** | `webp-derivatives-are-png` | WebP 原图的派生图输出 PNG（纯 Go 编不出 WebP） |

@@ -60,6 +60,10 @@ var schemaDDL = []string{
 )`,
 	`CREATE INDEX IF NOT EXISTS idx_assets_created ON assets (created_at DESC, id DESC)`,
 	`CREATE INDEX IF NOT EXISTS idx_assets_mime    ON assets (mime)`,
+	// state 的索引是给「补扫 pending」用的（media.sweepInterval）：
+	// 那个查询每 10 分钟跑一次，没有索引就是全表扫 —— 2 核机器上不该这么花。
+	// ⚠️ `IF NOT EXISTS` 在每次开库时都执行 ⇒ 老库下次启动自动补上，不必升 schemaVersion。
+	`CREATE INDEX IF NOT EXISTS idx_assets_state   ON assets (state)`,
 }
 
 // foldersDDL 是 v1 新增的素材文件夹表（逻辑路径，不进存储路径 —— R13）。

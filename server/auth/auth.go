@@ -88,13 +88,6 @@ func (v *Verifier) HasScope(c Claims, scope string) bool {
 	return false
 }
 
-// AllowsFolder 判断某个存储目录是否落在令牌允许的前缀内。
-//
-// 缺省（folder 为空）＝ 全部目录。
-func AllowsFolder(c Claims, storagePath string) bool {
-	if c.Folder == "" {
-		return true
-	}
-	prefix := c.Folder + "/"
-	return storagePath == c.Folder || strings.HasPrefix(storagePath, prefix)
-}
+// 目录前缀的判定在 scope.go 的 Scope 里（唯一判定点，读写共用）。
+// 这里**不要**再加一份「判断某个路径在不在前缀内」的工具函数 ——
+// 每多一份就多一个能与其它几份不一致的地方。

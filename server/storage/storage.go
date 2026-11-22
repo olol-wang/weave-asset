@@ -5,15 +5,28 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"io"
 	"io/fs"
 )
+
+// ErrNotRegular 表示目标存在但不是普通文件（目录、设备、命名管道…）。
+//
+// 单独一个哨兵的理由：HTTP 层要把「目录」映射成 404（R10：不列举目录），
+// 而「读失败 / 权限」必须是 500。混成一个错误就没法区分。
+var ErrNotRegular = errors.New("storage: not a regular file")
 
 // Driver 是存储驱动接口。
 type Driver interface {
 	// Put 写入相对路径下的文件（父目录自动创建；文件 0640、目录 0750）。
 	Put(ctx context.Context, relPath string, data []byte) error
-	// Get 读取相对路径下的文件。
-	Get(ctx context.Context, relPath string) ([]byte, error)
+	// Open 打开相对路径下的文件，给出**可寻址的流**与其元信息。
+	//
+	// ⚠️ 这是「媒体按字节托管」唯一需要的形状：有了 io.ReadSeekCloser，
+	//    HTTP 层就能交给 http.ServeContent —— Range / 206 / If-Modified-Since / 304
+	//    全部由标准库实现，不必手写，也不必把整个文件读进内存。
+	// ⚠️ 目标不是普通文件 ⇒ ErrNotRegular；不存在 ⇒ fs.ErrNotExist。
+	Open(ctx context.Context, relPath string) (io.ReadSeekCloser, fs.FileInfo, error)
 	// Delete 删除相对路径下的文件（不存在不算错）。
 	Delete(ctx context.Context, relPath string) error
 	// Stat 返回文件信息；不存在返回 fs.ErrNotExist。
@@ -22,4 +35,20 @@ type Driver interface {
 	Exists(ctx context.Context, relPath string) (bool, error)
 	// List 列出某前缀下的所有文件（返回相对路径）。
 	List(ctx context.Context, prefix string) ([]string, error)
+}
+
+// ReadAll 把整份内容读成字节。
+//
+// 这是**调用方的便利函数，不是接口能力**：需要「全部字节」的场合（算 sha256、
+// 断言 EXIF、重跑派生图）才用它；HTTP 托管不要用它 —— 那会把内存占满。
+//
+// ⚠️ 之所以不把 `Get []byte` 留在 Driver 上：那个形状会逼每个 adapter
+//    （包括以后的对象存储）为「全量读」付出代价，而绝大多数调用只需要一个流。
+func ReadAll(ctx context.Context, drv Driver, relPath string) ([]byte, error) {
+	rc, _, err := drv.Open(ctx, relPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	return io.ReadAll(rc)
 }

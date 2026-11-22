@@ -332,6 +332,78 @@ func TestStaticMediaRules(t *testing.T) {
 	}
 }
 
+// TestMediaStreaming 守的是 C2：媒体字节走流式托管，不是「整份读进内存再写」。
+//
+// 三条断言各自对应一个能力，且只有换成 http.ServeContent + Driver.Open 才会同时成立：
+//   · Cache-Control：ULID 不可变 ⇒ 可以永久缓存（否则翻页整屏重下）
+//   · Range ⇒ 206 + Content-Range：视频可以拖着看，断点续传成立
+//   · If-Modified-Since ⇒ 304：条件请求不重传字节
+func TestMediaStreaming(t *testing.T) {
+	ts, token := setup(t)
+	resp, body := upload(t, ts, token, "photo.png", pngSample())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("上传失败: %d %s", resp.StatusCode, body)
+	}
+	var asset struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(body, &asset); err != nil {
+		t.Fatalf("解析上传响应失败: %v", err)
+	}
+
+	// ① 缓存头
+	r, err := http.Get(ts.URL + asset.URL)
+	if err != nil {
+		t.Fatalf("取媒体失败: %v", err)
+	}
+	raw, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("取媒体期望 200，实际 %d", r.StatusCode)
+	}
+	if cc := r.Header.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("Cache-Control 期望含 immutable（ULID 不可变），实际 %q", cc)
+	}
+	if got := len(raw); got != len(pngSample()) {
+		t.Fatalf("字节数不符：%d vs %d", got, len(pngSample()))
+	}
+
+	// ② Range ⇒ 206（只看前 8 字节）
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+asset.URL, nil)
+	req.Header.Set("Range", "bytes=0-7")
+	rr, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Range 请求失败: %v", err)
+	}
+	part, _ := io.ReadAll(rr.Body)
+	rr.Body.Close()
+	if rr.StatusCode != http.StatusPartialContent {
+		t.Fatalf("Range 期望 206，实际 %d", rr.StatusCode)
+	}
+	if len(part) != 8 {
+		t.Fatalf("Range 期望 8 字节，实际 %d", len(part))
+	}
+	if cr := rr.Header.Get("Content-Range"); !strings.HasPrefix(cr, "bytes 0-7/") {
+		t.Fatalf("Content-Range 不对：%q", cr)
+	}
+
+	// ③ 条件请求 ⇒ 304（不重传字节）
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+asset.URL, nil)
+	req2.Header.Set("If-Modified-Since", r.Header.Get("Last-Modified"))
+	r3, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("条件请求失败: %v", err)
+	}
+	cond, _ := io.ReadAll(r3.Body)
+	r3.Body.Close()
+	if r3.StatusCode != http.StatusNotModified {
+		t.Fatalf("条件请求期望 304，实际 %d", r3.StatusCode)
+	}
+	if len(cond) != 0 {
+		t.Fatalf("304 不该带响应体，实际 %d 字节", len(cond))
+	}
+}
+
 // TestForceRejected 验证契约：服务不接受 force 参数。
 func TestForceRejected(t *testing.T) {
 	ts, token := setup(t)
@@ -456,7 +528,7 @@ func TestExifStrippedBytesUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("上传失败: %v", err)
 	}
-	stored, err := drv.Get(ctx, asset.StoragePath)
+	stored, err := storage.ReadAll(ctx, drv, asset.StoragePath)
 	if err != nil {
 		t.Fatalf("读回落盘文件失败: %v", err)
 	}
