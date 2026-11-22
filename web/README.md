@@ -171,8 +171,10 @@ pnpm build       # ESM + IIFE + d.ts
 
 | 产物 | 大小 | gzip |
 | --- | --- | --- |
-| `dist/index.js`（ESM，含 lit） | 123.0 kB | **35.7 kB** |
-| `dist/index.iife.js`（`<script>` 直接用） | 92.3 kB | **26.3 kB** |
+| `dist/index.js`（ESM，含 lit） | 166.9 kB | **52.1 kB** |
+| `dist/index.iife.js`（`<script>` 直接用） | 126.6 kB | **38.9 kB** |
+
+（0.6.1 实测，`pnpm build` 的输出。⚠️ 0.6.0 时这张表还停在 123.0 / 92.3 kB —— 三栏布局、图标集与两类上传把产物撑大了，数字没跟着回填。）
 
 （两个 `.map` 也会一起发布 ≈ 220 kB —— 出问题能定位到源码；不想发就加 `"sourcemap": false`。）
 
@@ -182,6 +184,13 @@ pnpm build       # ESM + IIFE + d.ts
 
 **已发布**：`@juzee/weave-asset-picker@0.5.0`（2026-11-21，`latest`，MIT；选择器 ＋ 素材管理器，详见下节）。
 更早的 `0.4.0` 仍是可用的历史版本（**不含** 0.4.1 / 0.4.2 的缺陷修复 —— 那两个版本从未上线）。
+⚠️ `0.6.0` / `0.6.1` **都还没发**：registry 上的 `latest` 仍是 0.5.0。
+
+**0.6.1（代码就绪，未发布）**：契约同步到 **spec 0.6.1**，面板与实现各收口一处：
+
+- **弹层层序显式化**：三处遮罩带 `data-layer`（`modal` / `preview` / `dialog`），最上面那一层由 `src/focus.ts` 的 `LAYER_ORDER` 排名决定，**不再靠 DOM 顺序**。新增弹层必须在那里登记，且有一条测试断言「渲染出来的每一层都带登记过的层名」。
+- **焦点环绕变成纯函数**：`trapTarget(items, active, shiftKey)` 无 DOM 依赖 ⇒ 首尾环绕、焦点已跑出圈外这些情形由 `test/focus.spec.ts` 直接打中，不用先渲染整个面板。
+- ⚠️ **公开 API 没变**：属性 / 事件 / 方法 / 默认值一个字都没动 ⇒ 属 patch。
 
 **0.6.0（代码就绪，**未发布**）**：契约同步到 **spec 0.6.0**，面板侧三件事：
 - **排序**：顶栏下拉（`sort` × `order`，六个组合），只发请求不本地重排；
@@ -214,10 +223,10 @@ registry 上的版本表没有变化 ⇒ 拒绝动作只清了队列，没有发
 
 发布前检查：
 
-1. `pnpm typecheck`（0 错误）＋ `pnpm test`（118 passed ｜ 1 skipped；带上联调环境变量则 119）＋ `pnpm build`
+1. `pnpm typecheck`（0 错误）＋ `pnpm test`（131 passed ｜ 1 skipped；带上联调环境变量则 132）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
-3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.6.0**（与 spec 同步；0.5.0 起面板版本跟 spec 走）
+3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.6.1**（与 spec 同步；0.5.0 起面板版本跟 spec 走）
 4. ⚠️ `<script>` 分发要**自托管**产物（走 unpkg/jsdelivr 会违反 N9）
 
 ⚠️ **直发是不行的**（实测），本包走的是「暂存 → 浏览器批准」两步：

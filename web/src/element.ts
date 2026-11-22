@@ -41,6 +41,7 @@ import { LitElement, css, html, nothing } from 'lit'
 import { unsafeSVG } from 'lit/directives/unsafe-svg.js'
 import type { PropertyValues, TemplateResult } from 'lit'
 import { AssetApi, type FetchLike } from './api.ts'
+import { focusables as focusablesIn, topLayer, trapTarget } from './focus.ts'
 import {
   formatMessage,
   resolveMessages,
@@ -90,27 +91,11 @@ const PREVIEW_ZOOM_STEP = 0.25
 const PREVIEW_UPSCALE_MAX_PX = 240
 
 /**
- * 弹层里「可 Tab 到」的元素。
+ * 弹层里「可 Tab 到」的元素、层序与环绕判定都在 `./focus.ts`。
  *
- * ⚠️ 每一类都要显式排掉 `[tabindex="-1"]`。只给最后的裸 `[tabindex]` 加这个条件是不够的：
- *    **`button` 即使带 `tabindex="-1"` 也仍匹配 `button:not([disabled])`** —— 而网格用的是
- *    roving tabindex，一屏里除「当前格」外的卡片全是 `-1`。照那样算，`last` 会落到一张
- *    根本 Tab 不到的卡片上 ⇒ 首尾循环永远不触发，Tab 直接溜出弹层。
- *    （这个缺陷是**真浏览器验收**抓到的：happy-dom 里 `focus()` 对 `-1` 元素照样生效，
- *    单测因此全绿。）
- *
- * ⚠️ 只用选择器判定，**不**按 `offsetWidth` / `getClientRects()` 过滤可见性：
- *    面板从来不用 `display:none` 藏可聚焦控件（那会把按钮移出 Tab 序列），
- *    需要藏的控件一律 `disabled`。换成几何判定反而会在 happy-dom（不布局）里判成空表。
+ * ⚠️ 那里是**纯决策**（不碰 document、不读 activeElement）⇒ 可以直接单测；
+ *    这里的 `onDocumentKeydown` 只负责「什么时候把事件交给它」。
  */
-const FOCUSABLE_SELECTOR = [
-  'a[href]:not([tabindex="-1"])',
-  'button:not([disabled]):not([tabindex="-1"])',
-  'input:not([disabled]):not([tabindex="-1"])',
-  'select:not([disabled]):not([tabindex="-1"])',
-  'textarea:not([disabled]):not([tabindex="-1"])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(',')
 
 /**
  * 内联图标（Lucide 风格，`stroke=currentColor`）。
@@ -1594,9 +1579,9 @@ export class WeaveAssetPickerElement extends LitElement {
     return overlay.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]') ?? overlay
   }
 
-  /** 容器里所有可 Tab 到的元素（DOM 顺序）。 */
+  /** 容器里所有可 Tab 到的元素（DOM 顺序）。选择器只在 `./focus.ts` 里有一份。 */
   private focusables(container: HTMLElement): HTMLElement[] {
-    return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+    return focusablesIn(container)
   }
 
   /**
@@ -1605,40 +1590,32 @@ export class WeaveAssetPickerElement extends LitElement {
    * ⚠️ 为什么必须自己写：`aria-modal="true"` 只是**语义**，浏览器不会因此挡住
    *    Tab —— 焦点照样能从最后一个按钮走到宿主页面上；更要命的是走出去之后
    *    弹层里的 `Esc` 也收不到了（keydown 不再经过这一层）⇒「关不掉的墙」。
+   *
+   * ⚠️ 「该落到谁」是 `trapTarget` 的纯决策（`./focus.ts`，有单测）；
+   *    这里只负责把它的结论落到 DOM 上。
    */
   private trapTabIn(overlay: HTMLElement, event: KeyboardEvent): void {
     const container = this.layerDialog(overlay)
     if (!container) return
     const items = this.focusables(container)
-    const active = this.shadowRoot?.activeElement as HTMLElement | null
     if (!items.length) {
       // 圈里没有可聚焦项 ⇒ 焦点钉在容器上，别漏到背后的页面。
       event.preventDefault()
       container.focus()
       return
     }
-    const first = items[0] as HTMLElement
-    const last = items[items.length - 1] as HTMLElement
-    const inside = active != null && container.contains(active)
-    if (event.shiftKey) {
-      if (!inside || active === first) {
-        event.preventDefault()
-        last.focus()
-      }
-      return
-    }
-    if (!inside || active === last) {
-      event.preventDefault()
-      first.focus()
-    }
+    const active = this.shadowRoot?.activeElement as HTMLElement | null
+    const next = trapTarget(items, active, event.shiftKey)
+    if (!next) return
+    event.preventDefault()
+    next.focus()
   }
 
-  /** 最上面那一层（渲染顺序：选择器模态 → 预览 → 对话框）。 */
+  /** 最上面那一层。层序在 `./focus.ts` 的 `LAYER_ORDER` 里显式登记（不靠 DOM 顺序）。 */
   private get topLayerOverlay(): HTMLElement | null {
     const root = this.shadowRoot
     if (!root) return null
-    const overlays = root.querySelectorAll<HTMLElement>('.overlay')
-    return overlays[overlays.length - 1] ?? null
+    return topLayer(Array.from(root.querySelectorAll<HTMLElement>('.overlay')))
   }
 
   /**
@@ -4158,6 +4135,7 @@ export class WeaveAssetPickerElement extends LitElement {
     const navable = asset.kind === 'image' && (this.previewImages.length > 1 || this.pages > 1)
     return html`<div
       class="overlay overlay--front"
+      data-layer="preview"
       @keydown=${(event: KeyboardEvent) => {
           if (event.key === 'Escape') {
           event.stopPropagation()
@@ -4259,7 +4237,12 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'rename') {
-      return html`<div class="overlay overlay--front" @keydown=${layerKeydown} @mousedown=${this.onOverlayMouseDown}>
+      return html`<div
+      class="overlay overlay--front"
+      data-layer="dialog"
+      @keydown=${layerKeydown}
+      @mousedown=${this.onOverlayMouseDown}
+    >
         <div class="dialog dialog--rename" role="dialog" aria-modal="true" aria-label=${t.renameTitle}>
           <h2 class="dialog__title">${t.renameTitle}</h2>
           <div class="dialog__body">
@@ -4280,7 +4263,12 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'delete') {
-      return html`<div class="overlay overlay--front" @keydown=${layerKeydown} @mousedown=${this.onOverlayMouseDown}>
+      return html`<div
+      class="overlay overlay--front"
+      data-layer="dialog"
+      @keydown=${layerKeydown}
+      @mousedown=${this.onOverlayMouseDown}
+    >
         <div class="dialog dialog--delete" role="alertdialog" aria-modal="true" aria-label=${t.removeTitle}>
           <h2 class="dialog__title">${t.removeTitle}</h2>
           <div class="dialog__body">
@@ -4297,7 +4285,12 @@ export class WeaveAssetPickerElement extends LitElement {
 
     if (dialog.kind === 'removeFolder') {
       const name = dialog.folder.name ?? dialog.folder.path
-      return html`<div class="overlay overlay--front" @keydown=${layerKeydown} @mousedown=${this.onOverlayMouseDown}>
+      return html`<div
+      class="overlay overlay--front"
+      data-layer="dialog"
+      @keydown=${layerKeydown}
+      @mousedown=${this.onOverlayMouseDown}
+    >
         <div class="dialog dialog--remove-folder" role="alertdialog" aria-modal="true" aria-label=${t.removeFolderTitle}>
           <h2 class="dialog__title">${t.removeFolderTitle}</h2>
           <div class="dialog__body">
@@ -4315,7 +4308,12 @@ export class WeaveAssetPickerElement extends LitElement {
     }
 
     if (dialog.kind === 'createFolder') {
-      return html`<div class="overlay overlay--front" @keydown=${layerKeydown} @mousedown=${this.onOverlayMouseDown}>
+      return html`<div
+      class="overlay overlay--front"
+      data-layer="dialog"
+      @keydown=${layerKeydown}
+      @mousedown=${this.onOverlayMouseDown}
+    >
         <div class="dialog dialog--create" role="dialog" aria-modal="true" aria-label=${t.newFolderTitle}>
           <h2 class="dialog__title">${t.newFolderTitle}</h2>
           <div class="dialog__body">
@@ -4339,7 +4337,12 @@ export class WeaveAssetPickerElement extends LitElement {
 
     // 移动
     const current = this.movePath || t.moveRoot
-    return html`<div class="overlay overlay--front" @keydown=${layerKeydown} @mousedown=${this.onOverlayMouseDown}>
+    return html`<div
+      class="overlay overlay--front"
+      data-layer="dialog"
+      @keydown=${layerKeydown}
+      @mousedown=${this.onOverlayMouseDown}
+    >
       <div class="dialog dialog--move" role="dialog" aria-modal="true" aria-label=${formatMessage(t.moveTitle, { name: dialog.asset.filename })}>
         <h2 class="dialog__title">${formatMessage(t.moveTitle, { name: dialog.asset.filename })}</h2>
         <div class="dialog__body">
@@ -4413,6 +4416,7 @@ export class WeaveAssetPickerElement extends LitElement {
     const t = this.t
     return html`<div
       class=${this.modalFull ? 'overlay overlay--full' : 'overlay'}
+      data-layer="modal"
       @keydown=${(event: KeyboardEvent) => {
           if (event.key === 'Escape' && !this.dialog) {
           event.stopPropagation()

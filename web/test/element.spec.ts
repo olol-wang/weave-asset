@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ERROR_EVENT, PICK_EVENT, PICK_MANY_EVENT, WeaveAssetPickerElement, defineAssetPicker } from '../src/index.ts'
 import type { PickedAsset } from '../src/index.ts'
+import { LAYER_ORDER } from '../src/focus.ts'
 import { createFakeBackend, makeAsset, type RecordedCall } from './fake-api.ts'
 
 /**
@@ -791,6 +792,39 @@ function focusables(root: Element): HTMLElement[] {
 }
 
 describe('面板 · 焦点陷阱（Tab 不许溜到弹层背后）', () => {
+  /**
+   * 层序靠 `data-layer` 显式登记（`src/focus.ts` 的 `LAYER_ORDER`）。
+   *
+   * ⚠️ 这条断言守的是「模板忘了标」：纯函数 `topLayer` 自己测得再对，
+   *    只要渲染出来的遮罩没有 `data-layer`，它就会退回到「最后一个 overlay」——
+   *    也就是这个 module 想消灭的那条隐式协议。
+   */
+  it('每一层遮罩都带登记过的 data-layer', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    const pending = el.pickAsset()
+    await settle(el)
+
+    const pick = (sel: string) => Array.from(el.shadowRoot?.querySelectorAll<HTMLElement>(sel) ?? [])
+    const layers = pick('.overlay').map((node) => node.dataset.layer)
+    expect(layers.length).toBeGreaterThan(0)
+    for (const layer of layers) {
+      expect(LAYER_ORDER).toContain(layer as (typeof LAYER_ORDER)[number])
+    }
+
+    // 预览层盖在模态之上 ⇒ 带 data-layer="preview" 的那层必须存在且登记过。
+    // 用与其它预览用例相同的入口（`.zoom`），不另造一条私有调用路径。
+    const zoom = pick('.zoom')[0] as HTMLButtonElement | undefined
+    expect(zoom, '假后端的第一条是图片 ⇒ 卡片上应当有预览入口').toBeTruthy()
+    zoom?.click()
+    await settle(el)
+    const all = pick('.overlay').map((node) => node.dataset.layer)
+    expect(all).toContain('preview')
+    expect(all.every((layer) => LAYER_ORDER.includes(layer as (typeof LAYER_ORDER)[number]))).toBe(true)
+
+    ;(el.shadowRoot?.querySelector('.modal__close') as HTMLButtonElement).click()
+    await expect(pending).resolves.toBeNull()
+  })
+
   it('模态里：最后一个控件按 Tab 回到第一个', async () => {
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
     const pending = el.pickAsset()
