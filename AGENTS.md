@@ -38,10 +38,11 @@
 | `go -C server build ./...` / `vet ./...` / `test ./...` | Go 实现自检 |
 | `go -C server run ./cmd/contract` | 跑契约向量（53 用例；`-mutations` 跑 36 变异反向控制） |
 | `go -C server run ./cmd/weave-asset doctor` | 部署期自检（R10 三条；Windows 上 `dc-file-mode` 显式 SKIP） |
-| `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 135 passed ｜ 1 skipped） |
+| `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 149 passed ｜ 1 skipped） |
 | `WA_INTEGRATION_BASE=… WA_INTEGRATION_SECRET=… pnpm -C web test -- test/integration.spec.ts` | 面板 ↔ 真 Go 服务的联调（不设变量则**跳过**，不假装通过） |
 | `git config core.hooksPath .githooks` | **启用推送门禁**（每个 clone 做一次；`core.hooksPath` 是本地配置、不入库） |
-| `node scripts/pre-push.mjs` | 手动跑同一条门禁（面板 typecheck / test / build）；推送时 `git push --no-verify` 可绕过 |
+| `node scripts/pre-push.mjs` | 手动跑**推送门禁**：面板三条 ＋ Go 三条（build / vet / test，约 8–10 秒）；`git push --no-verify` 可绕过 |
+| `node scripts/check-release.mjs` | 手动跑**全量门禁**：再加契约向量 53 ＋ 反向控制 36（分钟级）。**改 spec / 动规则开关 / 发版前**必跑 |
 
 ⚠️ 改样本 ⇒ 必须重跑 `gen` ＋ `verify`；改了 `cases.json` ⇒ 要同步 `spec/rules.md` 的对照表（**文档与向量不许脱节**）。
 
