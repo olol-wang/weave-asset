@@ -20,9 +20,18 @@ deploy/contract
 .env.*
 !.env.example
 
+# codegraph CLI（全局 npm 包，不是 MCP）建的**本地索引库**：约 5 MB 的 sqlite，
+# 每台机器各自生成。它自带 `.codegraph/.gitignore`（`*` + `!.gitignore`），
+# 但那个「保留自身」的语义会让目录仍出现在 `git status` 里 ⇒ 整个目录忽略。
+.codegraph/
+
 # ⚠️ 本机 npm 发版凭据（.npmrc.local 里是 `NPM_TOKEN=`，**绝不能入库**）
-#    `.npmrc` 本身是 pnpm 的 node-linker 配置、不含密钥，按需决定是否入库。
 .npmrc.local
+
+# `web/.npmrc` 是**本机 pnpm 的 workaround**（`node-linker=hoisted`，
+# 因为这台机器的 pnpm 建不出 node_modules/.pnpm 里的符号链接，稳定 EPERM）。
+# 入库会改变所有人的依赖布局（扁平 node_modules）⇒ 只留本机。
+web/.npmrc
 
 # 编辑器
 .idea/
