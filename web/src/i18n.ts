@@ -67,6 +67,12 @@ export interface PickerMessages {
   empty: string
   /** 空文件夹。 */
   emptyFolder: string
+  /** 空态里的主行动作（直接选文件上传）。
+   *
+   * ⚠️ 别复用 `upload`：那是顶栏菜单按钮的短标签（「上传」），
+   *    单独摆在空态中央时缺宾语，读起来像半句话。
+   */
+  emptyAction: string
   /** 结果数，格式 `共 {total} 项`。 */
   count: string
   /** （已弃用，0.5.0 起用页码分页；保留键名避免宿主覆盖报类型错。） */
@@ -246,6 +252,7 @@ export const ZH_MESSAGES: PickerMessages = {
   loading: '加载中…',
   empty: '还没有文件',
   emptyFolder: '这个文件夹是空的',
+  emptyAction: '上传文件',
   count: '共 {total} 项',
   loadMore: '加载更多',
   sortLabel: '排序',
@@ -358,6 +365,7 @@ export const EN_MESSAGES: PickerMessages = {
   loading: 'Loading…',
   empty: 'No files yet',
   emptyFolder: 'This folder is empty',
+  emptyAction: 'Upload files',
   count: '{total} in total',
   loadMore: 'Load more',
   sortLabel: 'Sort',

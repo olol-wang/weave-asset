@@ -2473,11 +2473,16 @@ export class WeaveAssetPickerElement extends LitElement {
       background: transparent;
       color: var(--wa-muted);
       cursor: pointer;
-      /* ⚠️ 不能用 display:none —— 那会把按钮移出 Tab 序列（键盘用户点不到）。 */
-      opacity: 0.65;
+      /*
+       * ⚠️ 不能用 display:none —— 那会把按钮移出 Tab 序列（键盘用户点不到）。
+       *     0.72 是「安静」与「看得见」的分界：再淡就跌破非文字对比 3:1
+       *     （--wa-muted #616a78 在 0.72 时约 3.0:1），这里是**下限**，别往下调。
+       */
+      opacity: 0.72;
     }
     .folder__del:hover,
-    .folder__del:focus-visible {
+    .folder__del:focus-visible,
+    .folder__del:active {
       opacity: 1;
       color: var(--wa-danger);
       background: var(--wa-danger-weak);
@@ -2599,7 +2604,32 @@ export class WeaveAssetPickerElement extends LitElement {
       color: var(--wa-muted);
       text-align: center;
     }
-    .empty svg {
+    /*
+     * 空态里的上传按钮：label 包着一个透明 file input（与顶栏菜单同一套写法）。
+     * ⚠️ 焦点可见性要挂在 :focus-within 上 —— 真正拿到焦点的是那个透明 input，
+     *    只在 label 上画 focus 会什么都看不到。
+     */
+    .empty__action {
+      position: relative;
+      margin-top: 4px;
+      overflow: hidden;
+    }
+    .empty__action input {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      cursor: pointer;
+    }
+    .empty__action:focus-within {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: 2px;
+    }
+    /*
+     * 空态图标是「这里什么都没有」，不是可交互图形 ⇒ 用弱色。
+     * ⚠️ 必须限定**直接子级**：写成 .empty svg 会连上传按钮里的图标一起染成灰的
+     *    （按钮是主色底 + 白字，灰图标等于看不见）。
+     */
+    .empty > svg {
       color: var(--wa-border);
     }
     .error,
@@ -2917,11 +2947,18 @@ export class WeaveAssetPickerElement extends LitElement {
       max-height: 100%;
       object-fit: contain;
     }
+    /*
+     * 预览工具条：图片下方一行（导航 ＋ 缩放），居中 ——
+     * 它两边挨着的就是居中的图和居中的提示文字。
+     */
     .preview__tools {
       display: flex;
       align-items: center;
-      gap: 6px;
-      margin-left: auto;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      row-gap: 6px;
+      margin-top: 8px;
     }
     .preview__zoom {
       display: inline-flex;
@@ -3340,23 +3377,15 @@ export class WeaveAssetPickerElement extends LitElement {
       }
     }
 
-    /* ── 视口 ≤ 640px：预览标题独占一行，工具栏不挤成一团 ─── */
+    /* ── 视口 ≤ 640px：标题栏保持一行，舞台收一档 ─────────── */
+    /*
+     * 导航与缩放已经挪到图片下方（见 .preview__tools），标题栏只剩
+     * 「标题 ＋ 关闭」——标题自己会省略，不用再强制独占一行。
+     */
     @media (max-width: 640px) {
-      .modal--preview .modal__head {
-        flex-wrap: wrap;
-        row-gap: 6px;
-      }
-      .modal--preview .modal__title {
-        flex: 1 1 100%;
-      }
-      .preview__tools {
-        flex-wrap: wrap;
-        row-gap: 6px;
-        justify-content: flex-end;
-      }
       /*
-       * 标题与工具栏各占一行后，舞台若仍是 60dvh，页脚按钮会被顶到弹层外
-       * （实测 320×568 下超 75px，要滚才看得到「取消 / 使用」）⇒ 手机上收到 44dvh。
+       * 舞台若仍是 60dvh，页脚按钮会被顶到弹层外
+       * （实测 320×568 下要滚才看得到「取消 / 使用」）⇒ 手机上收到 44dvh。
        */
       .preview__stage {
         height: min(44vh, 420px);
@@ -3438,13 +3467,17 @@ export class WeaveAssetPickerElement extends LitElement {
       .crumb {
         padding: 6px 8px;
       }
-      /* 触屏没有 hover：删除不能等悬停才显形，命中区也要够大。 */
+      /*
+       * 触屏没有 hover：删除不能等悬停才显形，命中区也要够大。
+       * 但不给满不透明度 —— 满值是「这格最抢眼的东西」，而它只是次要动作；
+       * 0.85 仍在 3:1 之上（约 3.9:1），按下（:active）才升到满值。
+       */
       .folder__del {
         top: 2px;
         right: 2px;
         width: 32px;
         height: 32px;
-        opacity: 1;
+        opacity: 0.85;
       }
       .zoom {
         width: 30px;
@@ -3800,6 +3833,17 @@ export class WeaveAssetPickerElement extends LitElement {
         ? html`<p class="empty">
             ${icon(this.folder ? 'folder' : 'image', 28)}
             <span>${this.folder ? t.emptyFolder : t.empty}</span>
+            ${/*
+             * 空态直接给一个上传入口：否则用户得把视线挪回顶栏、再展开菜单，
+             * 而这里正是「什么都没有、下一步只能上传」的时刻。
+             * 搜索无结果时不出现 —— 那不是「空文件夹」，传进去也不解决。
+             */ ''}
+            ${this.allowUpload && !this.query
+              ? html`<label class="btn btn--primary empty__action">
+                  ${icon('upload', 14)}<span>${t.emptyAction}</span>
+                  <input type="file" multiple accept=${this.uploadAccept()} @change=${this.onUploadPicked} />
+                </label>`
+              : nothing}
           </p>`
         : html`${this.renderGrid()} ${this.renderSelectionBar()}`}
       ${this.loading && empty ? html`<p class="status">${t.loading}</p>` : nothing}
@@ -4027,13 +4071,9 @@ export class WeaveAssetPickerElement extends LitElement {
         <div class="modal__head">
           <!-- 标题会按宽度省略，title 兜住完整文件名（触屏上没有悬停，但桌面有）。 -->
           <span class="modal__title" title=${asset.filename}>${asset.filename}</span>
-          <div class="preview__tools">
-            ${navable ? this.renderPreviewNav() : nothing}
-            ${asset.kind === 'image' ? this.renderZoomControls() : nothing}
-            <button class="modal__btn modal__close" type="button" aria-label=${t.close} title=${t.close} @click=${() => this.closePreview()}>
-              ${icon('close', 16)}
-            </button>
-          </div>
+          <button class="modal__btn modal__close" type="button" aria-label=${t.close} title=${t.close} @click=${() => this.closePreview()}>
+            ${icon('close', 16)}
+          </button>
         </div>
         <div class="preview">
           ${renderPreviewBody(asset, this.mediaUrl(asset.url), {
@@ -4043,6 +4083,19 @@ export class WeaveAssetPickerElement extends LitElement {
             onWheel: this.onPreviewWheel,
             onDoubleClick: () => this.togglePreviewZoom(),
           })}
+          ${/*
+           * ⚠️ 导航与缩放放在**图片下方**，不放标题栏。
+           *    手机上标题栏里塞「标题 ＋ 上一张/计数/下一张 ＋ 缩放三个 ＋ 关闭」，
+           *    一行根本放不下 ⇒ 标题独占一行、控件再折一行，顶部 96px 全是 chrome
+           *    （真机实测）。挪到图下后标题栏只剩一行，而且这些控件就挨着它们
+           *    操作的那张图。
+           */ ''}
+          ${asset.kind === 'image' || navable
+            ? html`<div class="preview__tools">
+                ${navable ? this.renderPreviewNav() : nothing}
+                ${asset.kind === 'image' ? this.renderZoomControls() : nothing}
+              </div>`
+            : nothing}
           ${asset.kind === 'image'
             ? html`<p class="preview__hint">${t.zoomHint}${navable ? t.previewNavHint : ''}</p>`
             : nothing}
