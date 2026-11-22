@@ -171,8 +171,8 @@ pnpm build       # ESM + IIFE + d.ts
 
 | 产物 | 大小 | gzip |
 | --- | --- | --- |
-| `dist/index.js`（ESM，含 lit） | 166.9 kB | **52.1 kB** |
-| `dist/index.iife.js`（`<script>` 直接用） | 126.6 kB | **38.9 kB** |
+| `dist/index.js`（ESM，含 lit） | 166.9 kB | **52.5 kB** |
+| `dist/index.iife.js`（`<script>` 直接用） | 126.6 kB | **38.8 kB** |
 
 （0.6.1 实测，`pnpm build` 的输出。⚠️ 0.6.0 时这张表还停在 123.0 / 92.3 kB —— 三栏布局、图标集与两类上传把产物撑大了，数字没跟着回填。）
 
@@ -190,6 +190,8 @@ pnpm build       # ESM + IIFE + d.ts
 
 - **弹层层序显式化**：三处遮罩带 `data-layer`（`modal` / `preview` / `dialog`），最上面那一层由 `src/focus.ts` 的 `LAYER_ORDER` 排名决定，**不再靠 DOM 顺序**。新增弹层必须在那里登记，且有一条测试断言「渲染出来的每一层都带登记过的层名」。
 - **焦点环绕变成纯函数**：`trapTarget(items, active, shiftKey)` 无 DOM 依赖 ⇒ 首尾环绕、焦点已跑出圈外这些情形由 `test/focus.spec.ts` 直接打中，不用先渲染整个面板。
+- **样式表独立**（`src/styles.ts`，约 1650 行）：`element.ts` 从 4486 行降到 2839 行，只剩行为。CSS 内容搬运前后**逐字节相同**（sha256 一致），真浏览器四面（1280 / 768 / 375 / 320）＋ 模态 ＋ 预览逐像素比对：三面零差异、768 差 8 个像素（0.0012%，卡片描边抗锯齿），全部度量一致。
+- **响应式顺序变成门禁**：D20 那条「`@container` / `@media` 必须留在末尾」以前只是注释，现在 `test/styles.spec.ts` 会解析样式表，末尾之后再出现基础规则就红。
 - ⚠️ **公开 API 没变**：属性 / 事件 / 方法 / 默认值一个字都没动 ⇒ 属 patch。
 
 **0.6.0（代码就绪，**未发布**）**：契约同步到 **spec 0.6.0**，面板侧三件事：
@@ -223,7 +225,7 @@ registry 上的版本表没有变化 ⇒ 拒绝动作只清了队列，没有发
 
 发布前检查：
 
-1. `pnpm typecheck`（0 错误）＋ `pnpm test`（131 passed ｜ 1 skipped；带上联调环境变量则 132）＋ `pnpm build`
+1. `pnpm typecheck`（0 错误）＋ `pnpm test`（134 passed ｜ 1 skipped；带上联调环境变量则 135）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
 3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.6.1**（与 spec 同步；0.5.0 起面板版本跟 spec 走）
