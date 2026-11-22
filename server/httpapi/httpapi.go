@@ -35,6 +35,13 @@ const (
 	// defaultPublicPrefix 是媒体公开路径前缀的默认值。
 	defaultPublicPrefix = "/media/"
 
+	// defaultMediaCacheControl 是媒体响应的默认缓存策略。
+	//
+	// ⚠️ 可以长期缓存：落盘名是 ULID（R1）⇒ 内容不可变，换内容必然换文件名。
+	//    若部署方在 CDN / 网关给 /media/ 加了鉴权，必须换掉它（见
+	//    Options.MediaCacheControl / WEAVE_ASSET_MEDIA_CACHE_CONTROL）。
+	defaultMediaCacheControl = "public, max-age=31536000, immutable"
+
 	// defaultLimit / maxLimit 是列表接口的分页边界。
 	defaultLimit = 50
 	maxLimit     = 200
@@ -65,6 +72,12 @@ type Options struct {
 	CORSOrigins []string
 	// RequestLog 可选：写一行访问日志（不要记录令牌与绝对路径）。
 	RequestLog func(method, path string, status int)
+	// MediaCacheControl 是媒体响应的 Cache-Control 值；空 ⇒ defaultMediaCacheControl。
+	//
+	// ⚠️ 媒体按 URL 公开是**刻意的取舍**（auth.md §5）。若部署方在 CDN / 网关给
+	//    /media/ 加了鉴权，必须把它改成 `private, no-store`（或在网关覆写），
+	//    否则中间共享缓存可能把未鉴权的内容长期缓存下去。
+	MediaCacheControl string
 }
 
 // handler 是本包的路由与编解码实现。
@@ -77,6 +90,8 @@ type handler struct {
 	baseURL      string
 	corsOrigins  []string
 	requestLog   func(method, path string, status int)
+	// mediaCacheControl 是媒体响应的 Cache-Control（Options.MediaCacheControl 或默认值）。
+	mediaCacheControl string
 }
 
 // New 构造 HTTP handler。
@@ -90,6 +105,10 @@ func New(svc *media.Service, drv storage.Driver, verifier *auth.Verifier, opts O
 		requestLog: opts.RequestLog,
 	}
 	h.publicPrefix = normalizePrefix(opts.PublicPrefix)
+	h.mediaCacheControl = opts.MediaCacheControl
+	if h.mediaCacheControl == "" {
+		h.mediaCacheControl = defaultMediaCacheControl
+	}
 
 	mux := http.NewServeMux()
 	// 资产 API
@@ -245,6 +264,14 @@ func (h *handler) listAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter.Prefix = prefix
+
+	// ⚠️ 只有「combined 就是授权根本身」这一档，SQL 的裸前缀（LIKE 'scope%'）才会
+	//    比 scope.Allows 的路径段判定更宽（`2026/1` 命中 `2026/11/…`）⇒ 越界行会被
+	//    计进 total、写进 next_cursor（auth.md §6.1 禁止「items 空、total 非 0」）。
+	//    请求更细时（`2026/11/sub`）LIKE 天然落在授权子树内，不必改。
+	if !scope.Unrestricted() && prefix == scope.Prefix() {
+		filter.PrefixAtSegment = true
+	}
 
 	list, err := h.svc.List(r.Context(), filter)
 	if err != nil {
@@ -598,11 +625,18 @@ func (h *handler) serveMedia(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = rc.Close() }()
 
 	// 只按 Content-Type 头原样返回字节：不解析、不执行。
-	w.Header().Set("Content-Type", contentTypeFor(rel))
+	ct := contentTypeFor(rel)
+	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// ⚠️ 可以长期缓存：落盘名是 ULID（R1）⇒ 内容不可变，换内容必然换文件名。
+	// 文档类强制下载：拓扑 B（宿主把 /media/ 代理到自己域名）下，避免用户上传的
+	// PDF / Office 在宿主同源里被内联渲染。图片 / 视频 / 音频保持内联（面板要预览/播放）。
+	if isDocumentContentType(ct) {
+		w.Header().Set("Content-Disposition", "attachment")
+	}
+	// ⚠️ 默认可以长期缓存：落盘名是 ULID（R1）⇒ 内容不可变，换内容必然换文件名。
 	//    没有它，翻页时整屏缩略图每次都要重下（面板一页 24 张）。
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	//    部署方在网关加鉴权时必须覆盖（Options.MediaCacheControl）。
+	w.Header().Set("Cache-Control", h.mediaCacheControl)
 	http.ServeContent(w, r, path.Base(rel), info.ModTime(), rc)
 }
 
@@ -958,6 +992,22 @@ func contentTypeFor(rel string) string {
 		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 	}
 	return "application/octet-stream"
+}
+
+// isDocumentContentType 判断是否为需要强制下载的文档类型。
+//
+// ⚠️ 只覆盖 contentTypeFor 会返回的文档类型：图片 / 视频 / 音频必须保持内联
+//    （面板要直接 <img>/<video>/<audio> 预览），不能一刀切。
+func isDocumentContentType(ct string) bool {
+	switch ct {
+	case "application/pdf",
+		"application/msword",
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		"application/vnd.ms-excel",
+		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+		return true
+	}
+	return false
 }
 
 // isTooLarge 判断错误是不是请求体超限。

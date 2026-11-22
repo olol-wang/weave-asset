@@ -31,11 +31,12 @@ var errInvalidCursor = errors.New("store: invalid cursor")
 //
 //	0 ⇒ v0.4.0 及之前的库（assets 没有 folder 列、没有 folders 表）
 //	1 ⇒ v0.5.0：assets.folder ＋ folders 表（R13 / R14 / R16）
+//	2 ⇒ v0.6.1：assets.storage_path 索引（列表 prefix 的段边界查询）
 //
 // ⚠️ 只用 `CREATE TABLE IF NOT EXISTS` 是不够的：老库里 assets 已存在，
 // 建表语句是 no-op ⇒ folder 列永远不会出现，读它直接报 "no such column"。
 // 所以必须有显式的版本与 ALTER。
-const schemaVersion = 1
+const schemaVersion = 2
 
 // 建表语句（幂等）。created_at 存 Unix 纳秒整数；kind 不存列，由 mime 推导（R3）。
 //
@@ -64,6 +65,9 @@ var schemaDDL = []string{
 	// 那个查询每 10 分钟跑一次，没有索引就是全表扫 —— 2 核机器上不该这么花。
 	// ⚠️ `IF NOT EXISTS` 在每次开库时都执行 ⇒ 老库下次启动自动补上，不必升 schemaVersion。
 	`CREATE INDEX IF NOT EXISTS idx_assets_state   ON assets (state)`,
+	// storage_path 的索引：列表的 prefix 过滤（含令牌授权根的段边界区间）会走它。
+	// ⚠️ storage_path 从 v0 就有 ⇒ 放在基线 DDL 里对任何版本的库都安全。
+	`CREATE INDEX IF NOT EXISTS idx_assets_storage_path ON assets (storage_path)`,
 }
 
 // folderIndexDDL 是 `assets.folder` 的索引（R16 的子树计数用）。
@@ -744,8 +748,18 @@ func buildWhere(f model.ListFilter) (conds []string, args []any) {
 		args = append(args, pattern, pattern)
 	}
 	if f.Prefix != "" {
-		conds = append(conds, `storage_path LIKE ? || '%'`)
-		args = append(args, f.Prefix)
+		if f.PrefixAtSegment {
+			// 段边界谓词：以 `P/` 开头的路径恰好落在 (P+'/', P+'0') 之间
+			// （'/' = 0x2F 与 '0' = 0x30 相邻，中间没有别的字节）。
+			// ⚠️ 只有「令牌授权的根目录」走这条（model.ListFilter.PrefixAtSegment）：
+			//    裸 LIKE 会把 `2026/1` 当成 `2026/11/…` 的前缀，让 total / 游标
+			//    把授权范围外的行也算进去（auth.md §6.1 禁止「items 空、total 非 0」）。
+			conds = append(conds, `(storage_path = ? OR (storage_path > ? || '/' AND storage_path < ? || '0'))`)
+			args = append(args, f.Prefix, f.Prefix, f.Prefix)
+		} else {
+			conds = append(conds, `storage_path LIKE ? || '%'`)
+			args = append(args, f.Prefix)
+		}
 	}
 	if f.State != "" {
 		conds = append(conds, `state = ?`)

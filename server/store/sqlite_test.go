@@ -126,7 +126,7 @@ func TestMigrateLegacySchemaKeepsData(t *testing.T) {
 		t.Fatalf("关库失败: %v", err)
 	}
 
-	// user_version 必须是 1（再开一次不会重复 ALTER）。
+	// user_version 必须是 2（再开一次不会重复 ALTER）。
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatalf("重开库失败: %v", err)
@@ -136,8 +136,15 @@ func TestMigrateLegacySchemaKeepsData(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatalf("读 user_version 失败: %v", err)
 	}
-	if version != 1 {
-		t.Fatalf("user_version 期望 1，实际 %d", version)
+	if version != 2 {
+		t.Fatalf("user_version 期望 2，实际 %d", version)
+	}
+	// storage_path 索引必须存在（列表 prefix 的段边界区间查询要用）。
+	var idxName string
+	if err := db.QueryRowContext(ctx,
+		`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_assets_storage_path'`).
+		Scan(&idxName); err != nil {
+		t.Fatalf("storage_path 索引不存在: %v", err)
 	}
 
 	// 再开一次应当完全无副作用（幂等）。
@@ -525,5 +532,63 @@ func TestUpdateMetaMovesFolderOnly(t *testing.T) {
 	}
 	if after.Filename != before.Filename {
 		t.Fatalf("nil 字段不该被改动：%q ⇒ %q", before.Filename, after.Filename)
+	}
+}
+
+// TestListPrefixAtSegment 守住「令牌授权根目录」的段边界口径：
+// `2026/1` 不得把 `2026/10…12` 的行计进 total / items（auth.md §6.1）。
+//
+// ⚠️ 裸前缀的既有语义故意保留（普通调用方的 prefix 过滤），
+//    只有 PrefixAtSegment 这一档才收成路径段匹配 —— 撤掉它这条测试就红。
+func TestListPrefixAtSegment(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	now := time.Now().UTC()
+
+	paths := []string{
+		"2026/11/a.png", // 授权根内的行（对齐的 2026/11 才看得见）
+		"2026/10/b.png", // 与 `2026/1` 同前缀、不同段的兄弟
+		"2026/12/c.png",
+	}
+	for i, p := range paths {
+		a := model.Asset{
+			ID:          fmt.Sprintf("01SEG%020d", i),
+			StoragePath: p,
+			Filename:    filepath.Base(p),
+			Mime:        "image/png",
+			ByteSize:    1,
+			State:       model.StateReady,
+			CreatedAt:   now.Add(time.Duration(i)),
+		}
+		if err := st.Insert(ctx, a); err != nil {
+			t.Fatalf("插入 %s 失败: %v", p, err)
+		}
+	}
+
+	// ① 裸前缀（公开语义）：`2026/1` 命中 10–12 月 —— 保持现状，不改契约。
+	_, total, _, err := st.List(ctx, model.ListFilter{Prefix: "2026/1"})
+	if err != nil {
+		t.Fatalf("列资产失败: %v", err)
+	}
+	if total != 3 {
+		t.Fatalf("裸前缀 2026/1 期望命中 3 条（既有语义），实际 %d", total)
+	}
+
+	// ② 授权根（PrefixAtSegment）：`2026/1` 不是任何路径的目录段 ⇒ 一条都不命中。
+	items, total, next, err := st.List(ctx, model.ListFilter{Prefix: "2026/1", PrefixAtSegment: true})
+	if err != nil {
+		t.Fatalf("列资产失败: %v", err)
+	}
+	if total != 0 || len(items) != 0 || next != "" {
+		t.Fatalf("段边界前缀 2026/1 期望全空，实际 total=%d items=%d next=%q", total, len(items), next)
+	}
+
+	// ③ 对齐的根：`2026/11` 只命中自己那一条。
+	items, total, _, err = st.List(ctx, model.ListFilter{Prefix: "2026/11", PrefixAtSegment: true})
+	if err != nil {
+		t.Fatalf("列资产失败: %v", err)
+	}
+	if total != 1 || len(items) != 1 || items[0].StoragePath != "2026/11/a.png" {
+		t.Fatalf("段边界前缀 2026/11 期望只命中 a.png，实际 total=%d items=%d", total, len(items))
 	}
 }

@@ -182,6 +182,7 @@
   | WebP | RIFF 容器里的 `EXIF` chunk | **只摘掉该 chunk**，并同步 RIFF 长度字段与 VP8X 的 EXIF 标志位；**VP8/VP8L 图像块不动** |
   | 其它（如 GIF） | 无 | 原样返回 |
 
+- ⚠️ 剥离范围**仅限 EXIF**：JPEG 的 APP1 `Exif\0\0` 段、PNG 的 `eXIf` chunk、WebP 的 `EXIF` chunk。**XMP / IPTC / PNG 的 tEXt / iTXt 等其它元数据不在剥离范围内**；需要连它们一起去掉的部署方应在上传前自行处理。
 - ⚠️ **这不是「重新编码后再比较」**：实现必须做**容器手术**（只搬字节，不解码再编码）。
   标准库的 `Encode` 会重排量化表 / 哈夫曼表 / 色度采样 ⇒ **必然改字节**，不满足本规则。
 - **验收**：契约向量 `exif-gps-jpeg` 断言 `pixel_bytes_identical` ——

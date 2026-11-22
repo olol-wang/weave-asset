@@ -162,6 +162,12 @@ type ListFilter struct {
 	Query string
 	// Prefix 是目录前缀过滤，形如 "2026/11"。
 	Prefix string
+	// PrefixAtSegment 为 true 时 Prefix 必须按**路径段**匹配（`2026/1` 不命中 `2026/11/…`）。
+	//
+	// ⚠️ 只有「令牌授权的根目录」会用它：那一档的 SQL 裸前缀（LIKE 'scope%'）比
+	//    pathscope.Within 的路径段判定更宽，会把越界行计进 total、写进 next_cursor。
+	//    普通调用方的 prefix 过滤保持既有 LIKE 语义 —— 不改公开契约。
+	PrefixAtSegment bool
 	// State 非空时按状态过滤（pending / ready / failed）。
 	// 异步派生图的崩溃恢复用它捞出「卡在 pending」的资产。
 	State string

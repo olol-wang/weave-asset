@@ -74,9 +74,10 @@ PASS dc-no-script-exec      按原始字节返回，未被执行
 | `WEAVE_ASSET_DB` | `./data/assets.db` | SQLite 文件路径 |
 | `WEAVE_ASSET_LISTEN` | `:8080` | 监听地址 |
 | `WEAVE_ASSET_PUBLIC_PREFIX` | `/media/` | 媒体公开路径前缀 |
-| `WEAVE_ASSET_MAX_BYTES` | `20971520` | 上传体积上限（R6） |
+| `WEAVE_ASSET_MAX_BYTES` | — | 上传体积上限（R6）。⚠️ **设了它 = 关掉按 kind 分档**（所有类型共用这个值）；不设则用 spec 默认分档（视频 50 MiB、其余 20 MiB） |
 | `WEAVE_ASSET_DERIVATIVES` | `async` | 派生图默认时机（`async` / `sync`） |
 | `WEAVE_ASSET_CORS_ORIGINS` | — | 允许跨域的前端来源（逗号分隔）。⚠️ **拓扑 A（浏览器直连服务）必须配**，否则同源策略会把请求挡死；拓扑 B（宿主代理）不需要 |
+| `WEAVE_ASSET_MEDIA_CACHE_CONTROL` | `public, max-age=31536000, immutable` | 媒体响应的 `Cache-Control`。⚠️ 若在 CDN / 网关给 `/media/` 加鉴权，必须改成 `private, no-store`（或在网关覆写） |
 
 ## 边界（别在这里找）
 
@@ -84,7 +85,7 @@ PASS dc-no-script-exec      按原始字节返回，未被执行
   ⚠️ 目录前缀**读与写都生效**（§6.1）：越界的详情/改名/删除 ⇒ `404`（不泄露存在性），越界上传 ⇒ `403 outside_scope`。
 - **不做引用检查** —— 删除前查引用由宿主负责；本服务不提供 `/references`，也不接受 `force`（§6）。
 - **不绑数据库 / 对象存储** —— 只认 `Store` 与 `storage.Driver` 两个接口。
-- **媒体读取默认公开** —— 正文里的 `<img src>` 不带令牌（§5）；响应带 `Cache-Control: immutable`（落盘名是 ULID，内容不可变），支持 `Range` 与 `If-Modified-Since`。
+- **媒体读取默认公开** —— 正文里的 `<img src>` 不带令牌（§5）；响应带 `Cache-Control: immutable`（落盘名是 ULID，内容不可变；可用 `WEAVE_ASSET_MEDIA_CACHE_CONTROL` 覆写），支持 `Range` 与 `If-Modified-Since`。文档类（PDF / Office）带 `Content-Disposition: attachment` 强制下载；图片 / 视频 / 音频保持内联（面板要预览/播放）。
 
 ## 部署
 

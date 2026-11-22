@@ -332,6 +332,57 @@ func TestStaticMediaRules(t *testing.T) {
 	}
 }
 
+// TestDocumentMediaForcedDownload 守住文档类的 Content-Disposition。
+//
+// 拓扑 B（宿主把 /media/ 代理到自己域名）下媒体与 CMS 同源 ⇒ 用户上传的 PDF /
+// Office 不应被浏览器内联渲染；图片 / 视频 / 音频必须保持内联（面板要预览/播放）。
+func TestDocumentMediaForcedDownload(t *testing.T) {
+	ts, token := setup(t)
+
+	pdf, err := os.ReadFile(filepath.Join("..", "..", "spec", "testdata", "ok.pdf"))
+	if err != nil {
+		t.Fatalf("读 PDF 样本失败: %v", err)
+	}
+	resp, body := upload(t, ts, token, "doc.pdf", pdf)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("上传 PDF 失败: %d %s", resp.StatusCode, body)
+	}
+	var doc struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("解析上传响应失败: %v", err)
+	}
+	r, err := http.Get(ts.URL + doc.URL)
+	if err != nil {
+		t.Fatalf("取 PDF 失败: %v", err)
+	}
+	r.Body.Close()
+	if got := r.Header.Get("Content-Disposition"); got != "attachment" {
+		t.Fatalf("PDF 期望 Content-Disposition: attachment，实际 %q", got)
+	}
+
+	// 图片保持内联：面板的缩略图 / 预览直接 <img src>。
+	resp, body = upload(t, ts, token, "photo.png", pngSample())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("上传 PNG 失败: %d %s", resp.StatusCode, body)
+	}
+	var img struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(body, &img); err != nil {
+		t.Fatalf("解析上传响应失败: %v", err)
+	}
+	r, err = http.Get(ts.URL + img.URL)
+	if err != nil {
+		t.Fatalf("取 PNG 失败: %v", err)
+	}
+	r.Body.Close()
+	if got := r.Header.Get("Content-Disposition"); got != "" {
+		t.Fatalf("图片不应强制下载，实际 Content-Disposition=%q", got)
+	}
+}
+
 // TestMediaStreaming 守的是 C2：媒体字节走流式托管，不是「整份读进内存再写」。
 //
 // 三条断言各自对应一个能力，且只有换成 http.ServeContent + Driver.Open 才会同时成立：

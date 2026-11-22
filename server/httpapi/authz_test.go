@@ -210,3 +210,42 @@ func TestListScopeIntersectionIsEmpty(t *testing.T) {
 		t.Fatalf("越界列表应当为空，实际 items=%d total=%d：%s", len(list.Items), list.Total, body)
 	}
 }
+
+// TestListShortClaimLeaksNoTotal 守的是 auth.md §6.1 的另一半：
+// 令牌 folder 不是按路径段对齐时（spec 自己举例的 `2026/1`），
+// **total 与 next_cursor 也不得把越界行算进去**（「items 空、total 非 0」禁止）。
+//
+// ⚠️ 旧实现只过滤 items，total / 游标仍来自 `storage_path LIKE '2026/1%'`：
+// `2026/10…12` 的行会被计数，游标还会把越界资产的 ULID 编码出去。
+func TestListShortClaimLeaksNoTotal(t *testing.T) {
+	ts, fullToken := setup(t)
+
+	// 造两条资产（同一个月）⇒ limit=1 时旧实现会发出 next_cursor。
+	for _, name := range []string{"a.png", "b.png"} {
+		resp, body := upload(t, ts, fullToken, name, pngSample())
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("上传 %s 期望 201，实际 %d：%s", name, resp.StatusCode, body)
+		}
+	}
+
+	cur := currentStoragePrefix() // 形如 "2026/11"
+	short := cur[:len(cur)-1]     // "2026/1"：同前缀、不同段
+
+	resp, body := doJSON(t, http.MethodGet, ts.URL+"/api/v1/assets?limit=1",
+		signTokenWithFolder(t, []string{"asset:read"}, short), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("列表期望 200，实际 %d：%s", resp.StatusCode, body)
+	}
+	var list struct {
+		Items      []json.RawMessage `json:"items"`
+		Total      int               `json:"total"`
+		NextCursor string            `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("解析列表失败: %v", err)
+	}
+	if len(list.Items) != 0 || list.Total != 0 || list.NextCursor != "" {
+		t.Fatalf("短 claim %q 泄露越界元数据：items=%d total=%d next_cursor=%q",
+			short, len(list.Items), list.Total, list.NextCursor)
+	}
+}

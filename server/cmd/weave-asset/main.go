@@ -15,6 +15,9 @@
 //	WEAVE_ASSET_MAX_BYTES    上传体积上限（字节）。⚠️ 设了它 = **关掉 R6 的分档**
 //	                          （所有类型共用这一个值）；不设则用 spec 默认分档（视频 50 MiB、其余 20 MiB）
 //	WEAVE_ASSET_DERIVATIVES  派生图默认时机：async（默认）或 sync
+//	WEAVE_ASSET_CORS_ORIGINS 允许跨域的前端来源（逗号分隔；拓扑 A 必需）
+//	WEAVE_ASSET_MEDIA_CACHE_CONTROL 媒体响应的 Cache-Control（默认公开长缓存；
+//	                         若在网关给 /media/ 加鉴权，必须改成 private, no-store）
 package main
 
 import (
@@ -46,6 +49,11 @@ type config struct {
 	// ⚠️ 不配就**不发任何 CORS 头** ⇒ 浏览器直连会被同源策略挡死。
 	// 拓扑 B（宿主代理，服务端到服务端）同源，不需要它。
 	CORSOrigins []string
+	// MediaCacheControl 是媒体响应的 Cache-Control；空 ⇒ 用 httpapi 的默认值。
+	//
+	// ⚠️ 媒体默认公开（auth.md §5）。若在 CDN / 网关给 /media/ 加鉴权，
+	//    必须改成 `private, no-store`（或在网关覆写）。
+	MediaCacheControl string
 }
 
 func main() {
@@ -79,6 +87,8 @@ func loadConfig() (config, error) {
 		Listen:       env("WEAVE_ASSET_LISTEN", ":8080"),
 		PublicPrefix: env("WEAVE_ASSET_PUBLIC_PREFIX", "/media/"),
 		Derivatives:  env("WEAVE_ASSET_DERIVATIVES", "async"),
+		// 空串 ⇒ 用 httpapi 的默认值（默认只写一处）。
+		MediaCacheControl: os.Getenv("WEAVE_ASSET_MEDIA_CACHE_CONTROL"),
 	}
 	if v := os.Getenv("WEAVE_ASSET_MAX_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -123,6 +133,14 @@ func serve() error {
 	if len(cfg.Secret) == 0 {
 		return errors.New("缺少 WEAVE_ASSET_SECRET（共享密钥）")
 	}
+	// HS256 的密钥强度就是整个服务的认证强度：短密钥可被离线爆破。
+	// < 16 字节直接拒绝启动；16–31 字节放行但告警（避免一刀切挡住存量部署）。
+	if len(cfg.Secret) < 16 {
+		return errors.New("WEAVE_ASSET_SECRET 过短（< 16 字节）：HS256 密钥可被离线爆破，请用 `openssl rand -base64 32` 重新生成")
+	}
+	if len(cfg.Secret) < 32 {
+		slog.Warn("WEAVE_ASSET_SECRET 短于 32 字节，建议用 `openssl rand -base64 32` 生成的随机密钥")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -143,6 +161,8 @@ func serve() error {
 		PublicPrefix: cfg.PublicPrefix,
 		// ⚠️ 拓扑 A（浏览器直连）必需：不配来源 ⇒ 不发 CORS 头 ⇒ 前端被同源策略挡死。
 		CORSOrigins: cfg.CORSOrigins,
+		// 空 ⇒ httpapi 默认的公开长缓存；私有化部署改成 private, no-store。
+		MediaCacheControl: cfg.MediaCacheControl,
 	})
 	slog.Info("资产服务已启动", "listen", cfg.Listen, "media_root", cfg.MediaRoot, "derivatives", cfg.Derivatives)
 
