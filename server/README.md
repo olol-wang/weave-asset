@@ -16,7 +16,7 @@ go get gitee.com/juzee_admin/weave-asset/server
 | `storage/` | 存储驱动接口 ＋ localdisk 实现（0640 文件 / 0750 目录）。读取是**流式**的（`Open` ⇒ `io.ReadSeekCloser`），`ReadAll` 只是需要整份字节时的便利函数 |
 | `store/` | 元数据持久化接口 ＋ SQLite 实现 |
 | `media/` | 核心规则：校验链 / EXIF 剥离 / 命名 / 派生图编排 |
-| `derive/` | 派生图生成（320 / 768 / 1600） |
+| `derive/` | 派生图生成（320 / 768 / 1600）。**自带像素闸**（先 `DecodeConfig` 判尺寸再解码）与 ctx 检查 —— 补扫与直接调库都不经过上传校验，闸不能只放在上游 |
 | `auth/` | HS256 令牌验签 ＋ `Scope`（目录前缀的**唯一**判定点，读写共用） |
 | `pathscope/` | 「这个存储路径在不在某前缀内」这一条规则（按路径段判，防 `2026/1` 放行 `2026/11`） |
 | `httpapi/` | HTTP 层（REST ＋ 静态托管 ＋ 错误码映射 ＋ CORS） |

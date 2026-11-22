@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/image/webp"
 
+	"gitee.com/juzee_admin/weave-asset/server/derive"
 	"gitee.com/juzee_admin/weave-asset/server/errs"
 	"gitee.com/juzee_admin/weave-asset/server/model"
 )
@@ -19,7 +20,10 @@ import (
 //
 // 依据：golang.org/x/image v0.43.0 修掉的 CVE-2026-46601（webp 尺寸校验缺失 → 最高 1 GiB 分配）。
 // 目标机只有 2 核 2G（可用约 1.6 GiB），必须自己设闸。
-const maxPixels = 4000 * 4000
+//
+// ⚠️ 值来自 `derive.DefaultMaxPixels`（只此一处）：derive 自己也有一道同样的闸
+// （补扫路径不经过这里），两处若各写一份，调一处就会让两条闸不一致。
+const maxPixels = derive.DefaultMaxPixels
 
 // detected 是类型判定的结果。
 type detected struct {

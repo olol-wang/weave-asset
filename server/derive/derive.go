@@ -6,10 +6,25 @@
 //
 // ⚠️ 缩放算法**不写进契约**（各语言可选自己的实现）⇒ 派生图的像素可能有差异，
 // 但档位、命名、格式、跳过条件必须一致 —— 已发布内容不会裂图。
+//
+// ## 这个包自己守自己的内存
+//
+// ⚠️ 它以前**完全信任调用方**：没有 ctx、没有像素上限，直接把 `source` 丢给
+// `jpeg/png/gif/webp` 解码。问题是 decode 会按**文件头声明的尺寸**分配内存 ——
+// 一张「IHDR 写 20000×20000、内容只有几个字节」的 PNG 就是一次约 1.6 GiB 的分配。
+//
+// 上游 `media` 的 detect 确实有闸，但：
+//   - `media.RecoverPending` 是拿**存储里的字节**重新派生的，不经过 detect；
+//   - 宿主把 `media.Options.Derive` 换成自己的实现、或直接 `go get` 用这个包时，
+//     那道闸根本不在链路上。
+//
+// ⇒ 闸放在这里：先 `DecodeConfig`（只读头）算像素数，超了直接拒，一个像素都不解。
 package derive
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"image"
 	"image/gif"
 	"image/jpeg"
@@ -24,6 +39,21 @@ var Tiers = []int{320, 768, 1600}
 
 // JPEGQuality 是派生图 JPEG 的质量。
 const JPEGQuality = 85
+
+// DefaultMaxPixels 是解码前的像素数上限（4000×4000），与参考实现的 detect 同口径。
+//
+// 依据：目标机只有 2 核 2G（可用约 1.6 GiB），一张 16 MP 的图解码后约占 64 MiB；
+// 再往上就只剩 OOM 一条路。调用方可以按自己的机器放宽/收紧（Options.MaxPixels）。
+const DefaultMaxPixels = 4000 * 4000
+
+// ErrTooManyPixels 表示源图声明的像素数超过上限（**在解码之前**就被拒）。
+//
+// ⚠️ 单独一个哨兵而不是普通错误：调用方要把「图太大」与「图坏了」分开处置
+// （前者是配置问题、后者是数据问题），而且它证明闸确实跑在 decode 前面。
+var ErrTooManyPixels = errors.New("derive: 源图像素数超过上限")
+
+// ErrUnsupported 表示不支持的源类型（契约 D1–D3 只覆盖图片）。
+var ErrUnsupported = errors.New("derive: 不支持的派生图源类型")
 
 // Image 是一张生成好的派生图（尚未落盘）。
 type Image struct {
@@ -44,15 +74,42 @@ type Options struct {
 	// WebPToPNG=true 时 WebP 原图的派生图输出 PNG（契约 D3 的唯一例外）。
 	// ⚠️ 关掉它 = 不做转码例外 = 想保持 WebP ⇒ 纯 Go 编不出 WebP ⇒ 生成失败。
 	WebPToPNG bool
+	// MaxPixels 是解码前的像素数上限；<=0 ⇒ DefaultMaxPixels。
+	MaxPixels int
 }
 
 // Generate 生成派生图。
 //
 // source 是原图字节（已剥离 EXIF），mime 是原图判定出的 mime，srcWidth 是原图宽度。
-func Generate(source []byte, mime string, srcWidth int, opts Options) ([]Image, error) {
+//
+// ⚠️ ctx 会在三处被检查：解码前、每档缩放前、编码后。它不是装饰 ——
+// 队列的 taskTimeout / 请求取消靠它才真的生效（Ctrl+C 或超时后不会继续跑完三档）。
+func Generate(ctx context.Context, source []byte, mime string, srcWidth int, opts Options) ([]Image, error) {
 	if srcWidth <= 0 {
 		return nil, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// ① 先读头、判像素（不解码）。
+	cfg, err := decodeConfig(source, mime)
+	if err != nil {
+		return nil, err
+	}
+	limit := opts.MaxPixels
+	if limit <= 0 {
+		limit = DefaultMaxPixels
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, ErrUnsupported
+	}
+	// 用 int64 相乘：20000×20000 在 32 位 int 上会溢出成负数，闸就白设了。
+	if int64(cfg.Width)*int64(cfg.Height) > int64(limit) {
+		return nil, ErrTooManyPixels
+	}
+
+	// ② 真正解码。
 	img, err := decode(source, mime)
 	if err != nil {
 		return nil, err
@@ -65,11 +122,11 @@ func Generate(source []byte, mime string, srcWidth int, opts Options) ([]Image, 
 
 	var out []Image
 	for _, tier := range Tiers {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// 只缩小不放大：源图宽度不超过目标档位时不生成。
 		if opts.NoUpscale && sw <= tier {
-			continue
-		}
-		if sw < tier && opts.NoUpscale {
 			continue
 		}
 		targetH := sh * tier / sw
@@ -88,27 +145,38 @@ func Generate(source []byte, mime string, srcWidth int, opts Options) ([]Image, 
 	return out, nil
 }
 
-// decode 解出原图。
-func decode(data []byte, mime string) (image.Image, error) {
+// decodeConfig 只读文件头拿尺寸（不分配像素内存）。
+func decodeConfig(data []byte, mime string) (image.Config, error) {
+	r := bytes.NewReader(data)
 	switch mime {
 	case "image/jpeg":
-		return jpeg.Decode(bytes.NewReader(data))
+		return jpeg.DecodeConfig(r)
 	case "image/png":
-		return png.Decode(bytes.NewReader(data))
+		return png.DecodeConfig(r)
 	case "image/gif":
-		// GIF 只取第一帧（契约：派生图只取第一帧）。
-		return gif.Decode(bytes.NewReader(data))
+		return gif.DecodeConfig(r)
 	case "image/webp":
-		return webp.Decode(bytes.NewReader(data))
+		return webp.DecodeConfig(r)
 	}
-	return nil, errUnsupported
+	return image.Config{}, ErrUnsupported
 }
 
-type deriveError string
-
-func (e deriveError) Error() string { return string(e) }
-
-const errUnsupported = deriveError("derive: 不支持的派生图源类型")
+// decode 解出原图（调用前必须已经过 decodeConfig 的像素闸）。
+func decode(data []byte, mime string) (image.Image, error) {
+	r := bytes.NewReader(data)
+	switch mime {
+	case "image/jpeg":
+		return jpeg.Decode(r)
+	case "image/png":
+		return png.Decode(r)
+	case "image/gif":
+		// GIF 只取第一帧（契约：派生图只取第一帧）。
+		return gif.Decode(r)
+	case "image/webp":
+		return webp.Decode(r)
+	}
+	return nil, ErrUnsupported
+}
 
 // encode 按源类型编码派生图（默认不转码；WebP ⇒ PNG 是唯一例外）。
 func encode(img image.Image, srcMime string, opts Options) (ext, mime string, data []byte, err error) {
@@ -133,12 +201,12 @@ func encode(img image.Image, srcMime string, opts Options) (ext, mime string, da
 	case "image/webp":
 		// D3 的唯一例外：纯 Go 编不出 WebP ⇒ 派生图输出 PNG。
 		if !opts.WebPToPNG {
-			return "", "", nil, deriveError("derive: 纯 Go 无法编码 WebP（契约 D3 要求转成 PNG）")
+			return "", "", nil, ErrUnsupported
 		}
 		if err := png.Encode(&buf, img); err != nil {
 			return "", "", nil, err
 		}
 		return ".png", "image/png", buf.Bytes(), nil
 	}
-	return "", "", nil, errUnsupported
+	return "", "", nil, ErrUnsupported
 }

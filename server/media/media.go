@@ -319,10 +319,14 @@ func New(st store.Store, drv storage.Driver, opts Options) *Service {
 	if s.opts.Derive == nil {
 		// 默认派生图生成器：把「只缩小不放大」（D2）这条规则传下去 ——
 		// 不传的话，这条规则就从未被实现，反向控制也证伪不了它。
+		//
+		// ⚠️ MaxPixels 显式传 detect 的同一条闸：两处用同一个值，
+		//    而不是各自写 4000×4000（那样调一处就会让两条闸不一致）。
 		s.opts.Derive = func(ctx context.Context, data []byte, mime string, srcWidth int) ([]derive.Image, error) {
-			return derive.Generate(data, mime, srcWidth, derive.Options{
+			return derive.Generate(ctx, data, mime, srcWidth, derive.Options{
 				NoUpscale: s.rules.NoUpscale,
 				WebPToPNG: s.rules.WebPToPNG,
+				MaxPixels: maxPixels,
 			})
 		}
 	}
