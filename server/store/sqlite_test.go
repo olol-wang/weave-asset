@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -145,6 +146,53 @@ func TestMigrateLegacySchemaKeepsData(t *testing.T) {
 		t.Fatalf("第二次打开失败（迁移不幂等）: %v", err)
 	}
 	defer st2.Close()
+}
+
+// TestMigrateIsAtomic 验证迁移整体在一个事务里：
+// 中途失败时，前面已经跑过的 DDL 必须一起回滚 —— 不能留下「建了一半」的库。
+//
+// 造法：先手工建一张**结构不对**的 folders 表 ⇒ foldersDDL 里的索引建不出来。
+// 旧实现（逐条自动提交）此时 assets 表已经落地、user_version 还是 0;
+// 现在两者都应当回滚干净。
+func TestMigrateIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "half.db")
+
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("打开库失败: %v", err)
+	}
+	// 结构不对：没有 parent 列 ⇒ foldersDDL 的 `CREATE INDEX ... (parent)` 必失败。
+	if _, err := raw.ExecContext(ctx, `CREATE TABLE folders (wrong TEXT)`); err != nil {
+		t.Fatalf("建冲突表失败: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("关库失败: %v", err)
+	}
+
+	if _, err := store.OpenSQLite(ctx, path); err == nil {
+		t.Fatal("迁移应当失败（folders 表结构冲突）")
+	}
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("重开库失败: %v", err)
+	}
+	defer db.Close()
+
+	var name string
+	err = db.QueryRowContext(ctx,
+		`SELECT name FROM sqlite_master WHERE type='table' AND name='assets'`).Scan(&name)
+	if err == nil {
+		t.Fatalf("迁移失败却留下了 assets 表（%q）⇒ DDL 没有回滚", name)
+	}
+	var version int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatalf("读 user_version 失败: %v", err)
+	}
+	if version != 0 {
+		t.Fatalf("迁移失败后 user_version 应当仍是 0，实际 %d", version)
+	}
 }
 
 // TestEnsureFolderIdempotentWithAncestors 验证 R14 的幂等 ＋ mkdir -p。
@@ -319,6 +367,44 @@ func TestListFoldersSubtreeCounts(t *testing.T) {
 	}
 	if len(cut.Items) != 1 || !cut.Truncated {
 		t.Fatalf("limit=1 期望 1 条 + truncated，实际 %d 条 / %v", len(cut.Items), cut.Truncated)
+	}
+}
+
+// TestListFoldersSubtreeBoundary 守住「子树计数用半开区间」的边界（v0.6.1）：
+// 目录 `a` 的子树**不包含** `ab` / `a0` / `a-b` 这类「同前缀但是兄弟」的目录。
+//
+// ⚠️ 区间是 `[a+'/', a+'0')`：分隔符 `/`(0x2F) 与上界 `0`(0x30) 之间没有别的字节，
+//    所以任何以 `a/` 开头的字符串都落在里面，而 `ab` / `a0` 都不落。
+//    这条断言在改成「裸前缀比较」或「去掉上界」时会立刻红。
+func TestListFoldersSubtreeBoundary(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+
+	paths := []string{"a", "a/child", "ab", "a0", "a-b", "a b"}
+	for i, p := range paths {
+		if _, err := st.EnsureFolder(ctx, p); err != nil {
+			t.Fatalf("建 %s 失败: %v", p, err)
+		}
+		id := fmt.Sprintf("01BOUNDARY%016d", i)
+		insertAsset(t, st, id, p, "image/png", time.Now().UTC().Add(time.Duration(i)))
+	}
+
+	list, err := st.ListFolders(ctx, "", nil, 100)
+	if err != nil {
+		t.Fatalf("列文件夹失败: %v", err)
+	}
+	byPath := map[string]model.Folder{}
+	for _, it := range list.Items {
+		byPath[it.Path] = it
+	}
+	// a 的子树 = a 自己 + a/child = 2；兄弟目录不能算进来。
+	if got := byPath["a"].AssetCount; got != 2 {
+		t.Fatalf("a 的子树计数期望 2（a ＋ a/child），实际 %d —— 兄弟目录被算进去了", got)
+	}
+	for _, sibling := range []string{"ab", "a0", "a-b", "a b"} {
+		if got := byPath[sibling].AssetCount; got != 1 {
+			t.Fatalf("%s 的机会只有直属那一条（1），实际 %d", sibling, got)
+		}
 	}
 }
 

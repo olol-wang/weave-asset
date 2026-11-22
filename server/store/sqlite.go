@@ -66,6 +66,15 @@ var schemaDDL = []string{
 	`CREATE INDEX IF NOT EXISTS idx_assets_state   ON assets (state)`,
 }
 
+// folderIndexDDL 是 `assets.folder` 的索引（R16 的子树计数用）。
+//
+// ⚠️ 它**不能**放进 schemaDDL：老库的 assets 表一开始没有 folder 这一列，
+//    `CREATE TABLE IF NOT EXISTS` 又是空操作 ⇒ 立刻建索引会报 no such column。
+//    所以它必须在 ALTER 之后执行（见 migrate）。
+var folderIndexDDL = []string{
+	`CREATE INDEX IF NOT EXISTS idx_assets_folder ON assets (folder)`,
+}
+
 // foldersDDL 是 v1 新增的素材文件夹表（逻辑路径，不进存储路径 —— R13）。
 //
 // parent 是**直接**父路径（根的子级 parent = ''），name 是最后一段；
@@ -138,45 +147,80 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 //
 // ⚠️ 不要省掉「列是否存在」这一步判断：只用版本号的话，一个 user_version 仍是 0
 // 但已经手工 ALTER 过的库会重复 ADD COLUMN ⇒ 启动直接失败。
+// migrate 把库结构推进到 schemaVersion。
+//
+// ⚠️ 整体在一个事务里：中途失败不会留下「建了一半」的库（之前的写法逐条 DDL 自动提交，
+//    第 2 条失败时第 1 条已经生效，下次启动看到的版本号却还是旧的）。
+// ⚠️ 版本号在事务内**重新读一遍**：两个实例同时启动时，后到者可能已经等过了前者的提交，
+//    这时它看到的就是新版本，不该再去 ALTER（否则 duplicate column）。
+//    仍有残余风险：SQLite 的写锁要等到第一条写语句才拿，极小窗口内两者会同时读到旧版本。
+//    ⇒ 约定是「一个库同时只有一个写入进程启动」（SQLite 的常规前提，部署侧单实例）。
 func (s *SQLite) migrate(ctx context.Context) error {
 	version, err := s.readSchemaVersion(ctx)
 	if err != nil {
 		return err
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: migrate: begin: %w", err)
+	}
+	// 提交之后的 Rollback 返回 ErrTxDone，忽略即可。
+	defer func() { _ = tx.Rollback() }()
+
 	// 基线建表（幂等）：新库在这一步就建出带 folder 的 assets ＋ 索引。
-	if err := s.execAll(ctx, schemaDDL); err != nil {
+	if err := execAllOn(ctx, tx, schemaDDL); err != nil {
 		return err
+	}
+	// 事务内重读：别拿 begin 之前那个可能已经过期的版本号做判断。
+	if v, err := readSchemaVersionOn(ctx, tx); err != nil {
+		return err
+	} else {
+		version = v
 	}
 	if version < schemaVersion {
 		// v0 ⇒ v1：老库的 assets 没有 folder 列，补上（默认 ''，存量行落在根）。
-		hasFolder, err := s.hasColumn(ctx, "assets", "folder")
+		hasFolder, err := hasColumnOn(ctx, tx, "assets", "folder")
 		if err != nil {
 			return err
 		}
 		if !hasFolder {
-			if _, err := s.db.ExecContext(ctx,
+			if _, err := tx.ExecContext(ctx,
 				`ALTER TABLE assets ADD COLUMN folder TEXT NOT NULL DEFAULT ''`); err != nil {
 				return fmt.Errorf("store: migrate: alter assets.folder: %w", err)
 			}
 		}
 	}
-	if err := s.execAll(ctx, foldersDDL); err != nil {
+	if err := execAllOn(ctx, tx, foldersDDL); err != nil {
+		return err
+	}
+	// folder 索引必须晚于 ALTER（老库的 assets 表这时才有这一列）。
+	if err := execAllOn(ctx, tx, folderIndexDDL); err != nil {
 		return err
 	}
 	if version < schemaVersion {
 		// PRAGMA 不吃占位符 ⇒ 版本号必须是拼进去的常量（不接受外部输入）。
-		if _, err := s.db.ExecContext(ctx,
+		if _, err := tx.ExecContext(ctx,
 			`PRAGMA user_version = `+strconv.Itoa(schemaVersion)); err != nil {
 			return fmt.Errorf("store: migrate: set user_version: %w", err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: migrate: commit: %w", err)
 	}
 	return nil
 }
 
 // readSchemaVersion 读 `PRAGMA user_version`（新库是 0）。
 func (s *SQLite) readSchemaVersion(ctx context.Context) (int, error) {
+	return readSchemaVersionOn(ctx, s.db)
+}
+
+// readSchemaVersionOn 在给定的执行器上读版本号（事务内用）。
+func readSchemaVersionOn(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (int, error) {
 	var v int
-	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil {
+	if err := q.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil {
 		return 0, fmt.Errorf("store: read user_version: %w", err)
 	}
 	return v, nil
@@ -184,7 +228,14 @@ func (s *SQLite) readSchemaVersion(ctx context.Context) (int, error) {
 
 // hasColumn 判断某张表是否有某一列（PRAGMA table_info）。表不存在 ⇒ false。
 func (s *SQLite) hasColumn(ctx context.Context, table, column string) (bool, error) {
-	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	return hasColumnOn(ctx, s.db, table, column)
+}
+
+// hasColumnOn 在给定的执行器上做 table_info 检查（事务内用）。
+func hasColumnOn(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, table, column string) (bool, error) {
+	rows, err := q.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return false, fmt.Errorf("store: pragma table_info: %w", err)
 	}
@@ -213,9 +264,16 @@ func (s *SQLite) hasColumn(ctx context.Context, table, column string) (bool, err
 
 // execAll 顺序执行一组 DDL。
 func (s *SQLite) execAll(ctx context.Context, groups ...[]string) error {
+	return execAllOn(ctx, s.db, groups...)
+}
+
+// execAllOn 在给定的执行器上顺序执行一组 DDL（事务内用）。
+func execAllOn(ctx context.Context, q interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, groups ...[]string) error {
 	for _, group := range groups {
 		for _, ddl := range group {
-			if _, err := s.db.ExecContext(ctx, ddl); err != nil {
+			if _, err := q.ExecContext(ctx, ddl); err != nil {
 				return fmt.Errorf("store: migrate: %w", err)
 			}
 		}
@@ -369,10 +427,28 @@ func (s *SQLite) List(ctx context.Context, f model.ListFilter) ([]model.Asset, i
 	nextCursor := ""
 	if len(items) > limit {
 		items = items[:limit]
-		last := items[len(items)-1]
-		nextCursor = encodeCursor(last.CreatedAt.UnixNano(), last.ID)
+		// ⚠️ 只在**缺省排序**下发游标：游标编码的是 `created_at DESC` 下的位置
+		// （encodeCursor 只带 created_at ＋ id），自定义排序下客户端把它送回来
+		// 会被 `sort_cursor_conflict` 拒（R15）⇒ 发一个自己会拒的值比不发更难查。
+		if cursorEligible(f.Sort, f.Order) {
+			last := items[len(items)-1]
+			nextCursor = encodeCursor(last.CreatedAt.UnixNano(), last.ID)
+		}
 	}
 	return items, total, nextCursor, nil
+}
+
+// cursorEligible 判断这次查询能不能发游标。
+//
+// 空串算缺省（store 也可以被直接调用，那时 media 那层还没收敛过参数）。
+func cursorEligible(sortKey, orderBy string) bool {
+	if sortKey != "" && sortKey != model.SortCreatedAt {
+		return false
+	}
+	if orderBy != "" && orderBy != model.OrderDesc {
+		return false
+	}
+	return true
 }
 
 // listPage 组装 LIMIT / OFFSET 子句（R15：offset 是另一种翻页方式，与 cursor 二选一）。
@@ -591,8 +667,16 @@ func (s *SQLite) ListFolders(ctx context.Context, parent string, kinds []string,
 	}
 
 	// 子树内资产数（R16）：给了 kind ⇒ 只数匹配 kind 的。
+	//
+	// ⚠️ 子树判定用的是**可索引的半开区间**，不是 `substr(...) = ...`：
+	//    以 `f.path + '/'` 开头的字符串，恰好落在 `[f.path+'/', f.path+'0')` 里
+	//    （逐字节比较时，分隔符 '/' 0x2F 小于 '0' 0x30，且两者之间没有别的字节）。
+	//    旧写法 `substr(a.folder, 1, length(f.path)+1) = f.path || '/'` 语义等价，
+	//    但函数调用让 `idx_assets_folder` 完全用不上 —— 每列一个直接子级都要全表扫。
+	//    仍然**不用 LIKE**：folder 名里允许 `%` / `_`，那会被当通配符（见
+	//    `TestListFoldersSubtreeMatchIsNotLike`）。
 	assetCount := `(SELECT COUNT(*) FROM assets a WHERE (a.folder = f.path` +
-		` OR substr(a.folder, 1, length(f.path) + 1) = f.path || '/')`
+		` OR (a.folder > f.path || '/' AND a.folder < f.path || '0'))`
 	if parts := kindMimeConds(kinds); len(parts) > 0 {
 		assetCount += ` AND (` + strings.Join(parts, " OR ") + `)`
 	}
@@ -699,6 +783,11 @@ func kindMimeConds(kinds []string) []string {
 				` AND mime NOT LIKE 'video/%' AND mime NOT LIKE 'audio/%')`)
 		case string(model.KindOther):
 			parts = append(parts, `mime = ''`)
+		default:
+			// ⚠️ 不认识的 kind ⇒ **匹配不到任何行**，不是「不加条件」。
+			//    后者会让一个拼错的 kind 静默退化成「返回全部」—— 比报错难查得多。
+			//    `TestKindMimeCondsCoversAllKinds` 保证 model.AllKinds 里每个值都有上面一支。
+			parts = append(parts, `0`)
 		}
 	}
 	return parts

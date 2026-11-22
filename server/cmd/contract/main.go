@@ -195,6 +195,12 @@ type expectation struct {
 	// Filenames 断言 list 返回的 **filename 序列**（R15 排序的唯一可移植断言面）。
 	// ⚠️ 只断序列、不断 ULID / created_at：那些是实现细节，写成期望会把用例焊死。
 	Filenames []string `json:"filenames"`
+	// NextCursorAbsent 断言这次列表**没有**发出 `next_cursor`（R15 / v0.6.1）。
+	//
+	// 游标编码的是 `created_at DESC` 下的位置 ⇒ 自定义排序下客户端拿到它也送不回来
+	// （会被 `sort_cursor_conflict` 拒）。发一个自己会拒的值比不发更难查 ⇒
+	// 只有缺省排序才发。指针：`true` 断「为空」、`false` 断「非空」。
+	NextCursorAbsent *bool `json:"next_cursor_absent"`
 	// Field 断言错误体的 `detail.field`（用来区分「哪个参数非法」）。
 	Field string `json:"field"`
 }
@@ -541,6 +547,17 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 			}
 			if op.Expect.ItemCount != nil && len(list.Items) != *op.Expect.ItemCount {
 				fail("then %d：item_count 期望 %d，实际 %d", i, *op.Expect.ItemCount, len(list.Items))
+			}
+			// next_cursor 只在缺省排序下出现（R15）：自定义排序用 offset 翻页。
+			if op.Expect.NextCursorAbsent != nil {
+				absent := list.NextCursor == ""
+				if absent != *op.Expect.NextCursorAbsent {
+					want := "非空"
+					if *op.Expect.NextCursorAbsent {
+						want = "为空"
+					}
+					fail("then %d：next_cursor 期望%s，实际 %q", i, want, list.NextCursor)
+				}
 			}
 			// filenames 是排序的唯一可移植断言面（R15 / v0.6.0）：
 			// 断整个序列，而不是单独断某一条 —— 排序错位往往只表现为「换了位置」。

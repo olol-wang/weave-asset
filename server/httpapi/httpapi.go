@@ -276,20 +276,14 @@ func parseKinds(raw string) ([]string, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	valid := map[string]bool{
-		string(model.KindImage):    true,
-		string(model.KindVideo):    true,
-		string(model.KindAudio):    true,
-		string(model.KindDocument): true,
-		string(model.KindOther):    true,
-	}
 	out := make([]string, 0, 2)
 	for _, part := range strings.Split(raw, ",") {
 		kind := strings.TrimSpace(part)
 		if kind == "" {
 			continue
 		}
-		if !valid[kind] {
+		// ⚠️ 白名单只有 model.AllKinds 一处（这里不再抄一份 map）。
+		if _, ok := model.ParseKind(kind); !ok {
 			return nil, errors.New("httpapi: 未知的 kind " + kind)
 		}
 		out = append(out, kind)
@@ -720,7 +714,7 @@ func classify(err error) (string, string, map[string]any, int) {
 		if message == "" {
 			message = defaultMessage(de.Code)
 		}
-		return string(de.Code), message, sanitizeDetail(de.Detail), statusFor(de.Code)
+		return string(de.Code), message, sanitizeDetail(de.Detail), errs.HTTPStatus(de.Code)
 	}
 	if isNotFound(err) {
 		return string(errs.CodeNotFound), defaultMessage(errs.CodeNotFound), nil, http.StatusNotFound
@@ -729,33 +723,9 @@ func classify(err error) (string, string, map[string]any, int) {
 	return string(errs.CodeStorageError), defaultMessage(errs.CodeStorageError), nil, http.StatusInternalServerError
 }
 
-// statusFor 是错误码 → HTTP 状态码的固定映射（spec/errors.md §2）。
-func statusFor(code errs.Code) int {
-	switch code {
-	case errs.CodeInvalidRequest:
-		return http.StatusBadRequest
-	case errs.CodeUnauthenticated:
-		return http.StatusUnauthorized
-	case errs.CodeForbidden:
-		return http.StatusForbidden
-	case errs.CodeNotFound:
-		return http.StatusNotFound
-	case errs.CodeNameTaken:
-		return http.StatusConflict
-	case errs.CodeFolderNotEmpty:
-		// R14：删非空文件夹 ⇒ 409（不做级联删除）。
-		return http.StatusConflict
-	case errs.CodeUnsupportedType, errs.CodeSVGNotAllowed:
-		return http.StatusUnsupportedMediaType
-	case errs.CodeTooLarge:
-		return http.StatusRequestEntityTooLarge
-	case errs.CodeCorruptImage:
-		return http.StatusUnprocessableEntity
-	case errs.CodeStorageError, errs.CodeDerivativeFailed:
-		return http.StatusInternalServerError
-	}
-	return http.StatusInternalServerError
-}
+// 错误码 → HTTP 状态码的映射只有 errs.HTTPStatus 一处（spec/errors.md §2）。
+// ⚠️ 这里曾经有一份一模一样的 switch：两份都没错时看不出问题，
+//    改一份而漏另一份时，「前端按 code 走、网关按状态码走」就会各说各话。
 
 // defaultMessage 取该错误码的内置中文文案。
 func defaultMessage(code errs.Code) string {

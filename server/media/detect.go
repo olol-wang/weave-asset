@@ -150,17 +150,12 @@ func (s *Service) detectType(data []byte, submittedName string) (detected, error
 	//    这一步同时挡住 polyglot（魔数合法、内容是 HTML）。
 	if isImageMime(mime) {
 		cfg, cfgErr := imageConfig(data, mime)
-		if s.rules.SecondDecode {
-			if cfgErr != nil {
-				return detected{}, errs.New(errs.CodeCorruptImage, map[string]any{"stage": "decode"})
-			}
-			if _, err := decodeImage(data, mime); err != nil {
-				return detected{}, errs.New(errs.CodeCorruptImage, map[string]any{"stage": "decode"})
-			}
-		} else if cfgErr == nil {
-			// 变异：跳过完整解码（尺寸仍取 DecodeConfig）。
-			_ = cfg
-		}
+		// ③.1 **先判尺寸，再解码**（顺序很重要）。
+		//
+		// ⚠️ DecodeConfig 只读文件头、不解码像素；而 decodeImage 会把整张图解进内存。
+		//    顺序反过来（先解码再判像素）时，闸门形同虚设：一张「头部声明 20000×20000、
+		//    内容只给个开头」的图会先分配 ~1.6 GiB 再被拒 —— 在 1.6 GiB 的目标机上
+		//    这就是一次 OOM。这里的判据是「头部已经能算出像素数」。
 		if cfgErr == nil {
 			if cfg.Width <= 0 || cfg.Height <= 0 {
 				return detected{}, errs.New(errs.CodeCorruptImage, map[string]any{"stage": "decode"})
@@ -169,6 +164,14 @@ func (s *Service) detectType(data []byte, submittedName string) (detected, error
 				return detected{}, errs.New(errs.CodeCorruptImage, map[string]any{
 					"stage": "decode", "reason": "像素数超过上限",
 				})
+			}
+		}
+		if s.rules.SecondDecode {
+			if cfgErr != nil {
+				return detected{}, errs.New(errs.CodeCorruptImage, map[string]any{"stage": "decode"})
+			}
+			if _, err := decodeImage(data, mime); err != nil {
+				return detected{}, errs.New(errs.CodeCorruptImage, map[string]any{"stage": "decode"})
 			}
 		}
 	}

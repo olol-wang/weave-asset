@@ -804,9 +804,9 @@
         { "file": "ok.pdf", "submitted_filename": "p3.pdf", "expect": { "accepted": true } }
       ],
       "then": [
-        { "op": "list", "limit": 2, "offset": 0, "expect": { "total": 3, "item_count": 2 } },
-        { "op": "list", "limit": 2, "offset": 2, "expect": { "total": 3, "item_count": 1 } },
-        { "op": "list", "limit": 2, "offset": 9, "expect": { "total": 3, "item_count": 0 } }
+        { "op": "list", "limit": 2, "offset": 0, "expect": { "total": 3, "item_count": 2, "next_cursor_absent": false } },
+        { "op": "list", "limit": 2, "offset": 2, "expect": { "total": 3, "item_count": 1, "next_cursor_absent": true } },
+        { "op": "list", "limit": 2, "offset": 9, "expect": { "total": 3, "item_count": 0, "next_cursor_absent": true } }
       ]
     },
     {
@@ -853,7 +853,8 @@
       ],
       "then": [
         { "op": "list", "sort": "filename", "order": "asc", "expect": { "total": 5, "filenames": ["A.png", "a.png", "b.png", "中.png", "阿.png"] } },
-        { "op": "list", "sort": "filename", "order": "desc", "expect": { "filenames": ["阿.png", "中.png", "b.png", "a.png", "A.png"] } }
+        { "op": "list", "sort": "filename", "order": "desc", "expect": { "filenames": ["阿.png", "中.png", "b.png", "a.png", "A.png"] } },
+        { "op": "list", "sort": "filename", "order": "asc", "limit": 2, "expect": { "item_count": 2, "filenames": ["A.png", "a.png"], "next_cursor_absent": true } }
       ]
     },
     {

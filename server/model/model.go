@@ -22,6 +22,28 @@ const (
 	KindOther    Kind = "other"
 )
 
+// AllKinds 是 kind 白名单的**唯一来源**。
+//
+// ⚠️ 以前这份名单有三处：model 的常量、httpapi.parseKinds 里的 valid map、
+// store.kindMimeConds 的 switch。加第六种类型时漏改任何一处都不会让测试变红
+// （一处静默忽略、一处静默回退）。现在前两处都从这里派生，
+// store 那处由 `TestKindMimeCondsCoversAllKinds` 盯着。
+var AllKinds = []Kind{
+	KindImage, KindVideo, KindAudio, KindDocument, KindOther,
+}
+
+// ParseKind 把查询参数里的字符串收敛成 Kind；不在白名单 ⇒ false。
+//
+// ⚠️ 调用方**不要**静默忽略不认识的取值：那会把「拼错一个字母」变成「返回全部」。
+func ParseKind(raw string) (Kind, bool) {
+	for _, kind := range AllKinds {
+		if string(kind) == raw {
+			return kind, true
+		}
+	}
+	return "", false
+}
+
 // KindOf 按 mime 推导 kind（R3）。
 //
 // ⚠️ **推导规则只有这一处**。media（上传时的类型判定）与 store（读库时的行还原）
