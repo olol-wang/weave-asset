@@ -418,21 +418,35 @@ export const pickerStyles = css`
       display: flex;
       align-items: center;
       gap: 8px;
+      /* menu__item 是 <button>（可聚焦）⇒ 要重置 UA 外观，否则会画出灰底边框。 */
+      width: 100%;
       padding: 7px 8px;
+      border: 0;
       border-radius: var(--wa-radius);
+      background: transparent;
       color: var(--wa-fg);
       font: inherit;
       text-align: left;
       cursor: pointer;
     }
-    .menu__item:hover {
+    .menu__item:hover:not(:disabled) {
       background: var(--wa-hover);
     }
-    .menu__item input {
-      position: absolute;
-      inset: 0;
-      opacity: 0;
-      cursor: pointer;
+    /*
+     * 键盘焦点必须看得见：旧的 menu__item 是 <label>，唯一可聚焦的是里面那个
+     * 透明 input，Tab 进来完全没有反馈（审计 F-24）。
+     */
+    .menu__item:focus-visible {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: -2px;
+    }
+    .menu__item:disabled {
+      cursor: default;
+      opacity: 0.6;
+    }
+    /* 隐藏的 file input：由菜单项按钮 click() 触发（display:none 仍可程序化点击）。 */
+    .menu__file {
+      display: none;
     }
 
     /* ── 面包屑 / 头部动作条 ──────────────────────────────── */
@@ -660,6 +674,30 @@ export const pickerStyles = css`
     }
     .placeholder svg {
       color: var(--wa-accent);
+    }
+    /*
+     * 派生图还在生成（state=pending）：这里刻意**不加载原图**。
+     * 4000px 的原图在 3M 带宽上会把首屏拖死，而用户等的只是缩略图（审计 F-17）。
+     */
+    .placeholder--pending {
+      color: var(--wa-muted);
+      opacity: 0.85;
+    }
+    .placeholder--pending svg {
+      color: var(--wa-muted);
+    }
+    /* 派生图生成失败：左下角的静态角标（对勾占右上、扩展名占左上、预览占右下）。 */
+    .warn {
+      position: absolute;
+      left: 4px;
+      bottom: 4px;
+      display: grid;
+      place-items: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: rgb(180 40 40 / 88%);
+      color: #fff;
     }
     .badge {
       position: absolute;

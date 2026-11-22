@@ -1379,7 +1379,11 @@ describe('面板 · 无障碍与主题（票 10）', () => {
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
     const list = el.shadowRoot?.querySelector('.grid')
     const search = el.shadowRoot?.querySelector('.search')
-    expect(list?.getAttribute('role')).toBe('list')
+    // ⚠️ 用 grid（不是 list）：`aria-selected` / `aria-multiselectable` 只在
+    //    grid / gridcell 这类角色上生效 —— 挂在 `role=list` + `<button>` 上时，
+    //    读屏完全听不到「选中了哪张」（审计 F-16）。
+    expect(list?.getAttribute('role')).toBe('grid')
+    expect(list?.querySelectorAll('[role="gridcell"]').length).toBeGreaterThan(0)
     /*
      * ⚠️ 列表名必须**自己的**：曾经借用 `searchLabel`，读屏听到的是
      *    「搜索文件 列表」—— 把一个输入框的名字当成了整片内容区的名字。
@@ -1388,6 +1392,137 @@ describe('面板 · 无障碍与主题（票 10）', () => {
     expect(search?.getAttribute('aria-label')).toBe('搜索文件')
     expect(list?.getAttribute('aria-label')).not.toBe(search?.getAttribute('aria-label'))
     expect(el.shadowRoot?.querySelector('.count')?.getAttribute('aria-live')).toBe('polite')
+  })
+
+  /*
+   * ── F-16：选中态必须对读屏可见 ────────────────────────────────
+   *
+   * 旧实现把 `aria-selected` / `aria-multiselectable` 挂在 `<button class="cell">`
+   * 与 `<ul role="list">` 上 —— 这两个属性只对 grid/gridcell（或 listbox/option）
+   * 生效，挂在 button 上读屏**完全听不到**选中了哪张。
+   */
+  it('卡片用 grid/gridcell 承载选中态（aria-selected 读屏可见）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch, multiple: true })
+
+    const grid = el.shadowRoot?.querySelector('.grid')
+    expect(grid?.getAttribute('role')).toBe('grid')
+    expect(grid?.getAttribute('aria-multiselectable')).toBe('true')
+
+    const cell = el.shadowRoot?.querySelector('.cell') as HTMLElement
+    expect(cell.getAttribute('role')).toBe('gridcell')
+    expect(cell.getAttribute('aria-selected')).toBe('false')
+
+    cell.click()
+    await el.updateComplete
+    expect(cell.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('gridcell 的 Enter / Space 能选中（不再只有鼠标能用）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch, multiple: true })
+    const cell = el.shadowRoot?.querySelector('.cell') as HTMLElement
+
+    cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await el.updateComplete
+    expect(cell.getAttribute('aria-selected')).toBe('true')
+
+    cell.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
+    await el.updateComplete
+    expect(cell.getAttribute('aria-selected')).toBe('false')
+  })
+
+  it('预览入口是真正的 button，且只有当前格可 Tab 到（roving）', async () => {
+    const backend = createFakeBackend({ assets: [makeAsset({ id: '01A' }), makeAsset({ id: '01B' })] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const zooms = Array.from(el.shadowRoot?.querySelectorAll<HTMLElement>('.zoom') ?? [])
+    expect(zooms.length).toBe(2)
+    for (const zoom of zooms) expect(zoom.tagName).toBe('BUTTON')
+    // roving tabindex：整张网格只有一个预览入口在 Tab 顺序里
+    expect(zooms.filter((zoom) => zoom.getAttribute('tabindex') === '0').length).toBe(1)
+    // grid 的单元格允许内含交互元素（listbox 的 option 不允许 ⇒ 这是选 grid 的原因）
+    expect(zooms[0].closest('[role="gridcell"]')).not.toBeNull()
+  })
+
+  /*
+   * ── F-17：async 窗口不要拿原图当缩略图 ────────────────────────
+   *
+   * `state=pending` ⇒ 派生图还没生成。旧实现 `thumbnailOf` 直接回落 `asset.url`，
+   * 于是刚上传完的每张图都去拉原图（4000px JPEG 在 3M 带宽上会把首屏拖死）。
+   */
+  it('state=pending 时不渲染原图，改成「处理中」占位', async () => {
+    const backend = createFakeBackend({
+      assets: [makeAsset({ state: 'pending', derivatives: [] })],
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    expect(el.shadowRoot?.querySelector('.thumb img')).toBeNull()
+    expect(el.shadowRoot?.querySelector('.placeholder--pending')).not.toBeNull()
+    expect(el.shadowRoot?.textContent).toContain('处理中')
+  })
+
+  it('state=pending 但 320 派生图已在时照常显示缩略图', async () => {
+    const backend = createFakeBackend({
+      assets: [
+        makeAsset({
+          state: 'pending',
+          derivatives: [{ width: 320, url: '/media/2026/11/late_320.png' }],
+        }),
+      ],
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const img = el.shadowRoot?.querySelector('.thumb img')
+    // ⚠️ 不断言严格相等：happy-dom 会把 img 的 src 规范成绝对 URL（实测）。
+    expect(img?.getAttribute('src')).toContain('/media/2026/11/late_320.png')
+  })
+
+  it('derivative_error 显示失败角标（不再静默）', async () => {
+    const backend = createFakeBackend({
+      assets: [
+        makeAsset({ derivative_error: { code: 'derivative_failed', message: '解码失败' } }),
+      ],
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const warn = el.shadowRoot?.querySelector('.warn')
+    expect(warn).not.toBeNull()
+    expect(warn?.getAttribute('aria-label')).toBe('派生图生成失败')
+  })
+
+  /*
+   * ── F-24：上传菜单的键盘出口 ──────────────────────────────────
+   *
+   * 旧实现在 `<label>` 里放透明 input：Tab 进去没有焦点反馈，也没有 Esc 与点外关闭。
+   */
+  it('上传菜单项是 menuitem 按钮，Esc 收起', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch, allowUpload: true })
+    const trigger = el.shadowRoot?.querySelector('.upload > .btn') as HTMLButtonElement
+
+    trigger.click()
+    await el.updateComplete
+
+    const item = el.shadowRoot?.querySelector('.menu__item') as HTMLButtonElement
+    expect(item.tagName).toBe('BUTTON')
+    expect(item.getAttribute('role')).toBe('menuitem')
+    // 原生 button ⇒ 在 Tab 顺序里（旧写法的 label 不在）
+    expect(item.hasAttribute('tabindex')).toBe(false)
+
+    item.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.menu')).toBeNull()
+  })
+
+  it('点面板外收起上传菜单', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch, allowUpload: true })
+    const trigger = el.shadowRoot?.querySelector('.upload > .btn') as HTMLButtonElement
+
+    trigger.click()
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.menu')).not.toBeNull()
+
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await el.updateComplete
+    expect(el.shadowRoot?.querySelector('.menu')).toBeNull()
   })
 
   it('图片 alt 用资产的 alt，没有就退回展示名（不写空 alt）', async () => {

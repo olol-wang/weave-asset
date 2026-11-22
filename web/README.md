@@ -199,8 +199,22 @@ pnpm build       # ESM + IIFE + d.ts
 更早的 `0.4.0` 仍是可用的历史版本（**不含** 0.4.1 / 0.4.2 的缺陷修复 —— 那两个版本从未上线）。
 ⚠️ `0.6.0` / `0.6.1` / `0.7.0` / `0.8.0` **都还没发**：registry 上的 `latest` 仍是 0.5.0。
 
-**0.8.0（代码就绪，未发布）**：契约同步到 **spec 0.8.0**（`upload-url` 语义澄清 ＋ 令牌 TTL 上限）。
-面板**没有行为变化** —— 它从不调用 `upload-url`，也不签令牌；版本号跟 spec 走是 D11「单仓单版本」的要求。
+**0.8.0（代码就绪，未发布）**：契约同步到 **spec 0.8.0**（`upload-url` 语义澄清 ＋ 令牌 TTL 上限），
+外加三处面板自身的无障碍 / 性能修复（审计 F-16 / F-17 / F-24）：
+
+- **选中态对读屏可见**：网格从 `role=list` + `<button>` 改成 **`role=grid` + `gridcell`**
+  （`aria-selected` / `aria-multiselectable` 只对这类角色生效）；`gridcell` 的
+  Enter / Space 也能选中；预览入口变成真正的 `<button>`，且 roving tabindex
+  保证整张网格只有一个预览按钮在 Tab 顺序里。
+- **不再拿原图当缩略图**：`state=pending`（派生图还在生成）且没有 320 缩略图时渲染
+  「处理中」占位，只有 ready / 历史数据才回落到原图；`derivative_error` 显示失败角标。
+  对 3M 带宽 + 4000px JPEG 的组合，这是首屏实打实的差别。
+- **上传菜单可键盘操作**：菜单项从 `<label>` 包透明 input 改成 `menuitem` 按钮
+  （焦点可见），补 `Esc` 收起并把焦点还给触发按钮、点面板外收起。
+
+⚠️ `role=grid` 是**行为契约之外**的 DOM 结构变化：宿主若用 `.cell` / `.grid` 做样式
+钩子不受影响，但不要依赖旧的 `role=list` / `button` 语义。
+
 同一轮的服务端修复（不在面板产物里）：访问日志接线（每个请求一行，带 `request_id`）、
 SQLite 开 WAL（同机并发基准约 40×）、供应链版本下限门禁。
 
@@ -249,7 +263,7 @@ registry 上的版本表没有变化 ⇒ 拒绝动作只清了队列，没有发
 
 发布前检查：
 
-1. `pnpm typecheck`（0 错误）＋ `pnpm test`（152 passed ｜ 1 skipped；带上联调环境变量则 153）＋ `pnpm build`
+1. `pnpm typecheck`（0 错误）＋ `pnpm test`（160 passed ｜ 1 skipped；带上联调环境变量则 161）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
 3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.8.0**（与 spec 同步；0.5.0 起面板版本跟 spec 走）

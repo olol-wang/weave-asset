@@ -132,6 +132,7 @@ const ICONS: Record<string, string> = {
     '<path d="M8 3v3a2 2 0 0 1-2 2H3" /><path d="M21 8h-3a2 2 0 0 1-2-2V3" /><path d="M3 16h3a2 2 0 0 1 2 2v3" /><path d="M16 21v-3a2 2 0 0 1 2-2h3" />',
   eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z" /><circle cx="12" cy="12" r="2.5" />',
   check: '<path d="m5 12 4.5 4.5L19 7" />',
+  alert: '<path d="M12 3 2 20h20z" /><path d="M12 9v5" /><path d="M12 17h.01" />',
   close: '<path d="M6 6l12 12M18 6L6 18" />',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 0 1 2-2h9" />',
   chevronLeft: '<path d="m14 6-6 6 6 6" />',
@@ -174,9 +175,22 @@ function icon(name: keyof typeof ICONS, size = 16): TemplateResult {
 }
 
 /** 取缩略图地址：优先 320 档派生图，没有就用原图。 */
-function thumbnailOf(asset: Asset): string {
+/**
+ * 卡片的缩略图地址；**null = 现在没有可用的图**（渲染「处理中」占位）。
+ *
+ * ⚠️ 契约里 `state=pending` 表示「派生图还没就绪」（openapi：`ready` ≠ 派生图就绪）。
+ * async 模式下刚上传完就是 pending —— 这时**不要**回落到原图：4000px 的原图在
+ * 3M 带宽上会把首屏拖死，而用户等的只是缩略图（审计 F-17）。
+ * 非 pending 时仍保留原图兜底（服务端可能只给了原图，或派生图失败）。
+ */
+function thumbnailOf(asset: Asset): string | null {
+  // 已有 320 缩略图就用它 —— 哪怕 state 还是 pending（这张已经就绪，没有任何理由不用）。
   const small = asset.derivatives?.find((d) => d.width === 320)
-  return small?.url ?? asset.url
+  if (small) return small.url
+  // 没有缩略图、且派生图还在生成 ⇒ 不要回落原图（4000px 原图在 3M 带宽上把首屏拖死）。
+  if (asset.state === 'pending') return null
+  // ready 但服务端没给 320（历史数据 / 生成失败）⇒ 原图兜底。
+  return asset.url
 }
 
 /** 一张资产卡片上的图片描述（alt 优先，其次展示名 —— 不写空 alt）。 */
@@ -621,6 +635,9 @@ export class WeaveAssetPickerElement extends LitElement {
     root.addEventListener('dragleave', this.onDragLeave)
     root.addEventListener('drop', this.onDrop)
     root.addEventListener('paste', this.onPaste)
+    // 上传菜单的「点外收起」：挂 document 一次，是否生效由 `uploadMenuOpen` 自己判断
+    // （不在打开/关闭时动态挂 —— 「上传开始即收起」那条路径会漏掉移除，留下野监听）。
+    document.addEventListener('pointerdown', this.onDocumentPointerDown, true)
   }
 
   override disconnectedCallback(): void {
@@ -632,6 +649,7 @@ export class WeaveAssetPickerElement extends LitElement {
     root.removeEventListener('paste', this.onPaste)
     window.removeEventListener('resize', this.onPreviewResize)
     document.removeEventListener('keydown', this.onDocumentKeydown, true)
+    document.removeEventListener('pointerdown', this.onDocumentPointerDown, true)
     this.trapAttached = false
     if (this.searchTimer) clearTimeout(this.searchTimer)
     if (this.noticeTimer) clearTimeout(this.noticeTimer)
@@ -2103,41 +2121,96 @@ export class WeaveAssetPickerElement extends LitElement {
   /** 上传按钮 + 菜单（文件上传 / 文件夹上传）。 */
   private renderUpload(): TemplateResult {
     const t = this.t
-    return html`<div class="upload">
+    return html`<div class="upload" @keydown=${this.onUploadKeydown}>
       <button
         class="btn btn--primary"
         type="button"
         ?disabled=${this.uploading}
         aria-haspopup="menu"
         aria-expanded=${this.uploadMenuOpen ? 'true' : 'false'}
-        @click=${() => (this.uploadMenuOpen = !this.uploadMenuOpen)}
+        @click=${this.toggleUploadMenu}
       >
         ${icon('upload')}<span>${this.uploading ? t.uploading : t.upload}</span>${icon('chevronDown', 14)}
       </button>
       ${this.uploadMenuOpen
-        ? html`<div class="menu" role="menu">
-            <label class="menu__item" role="menuitem">
+        ? html`<div class="menu" role="menu" aria-label=${t.upload}>
+            <button
+              class="menu__item"
+              type="button"
+              role="menuitem"
+              ?disabled=${this.uploading}
+              @click=${() => this.openFilePicker(0)}
+            >
               ${icon('document')}<span>${t.uploadFile}</span>
-              <input
-                type="file"
-                multiple
-                accept=${this.uploadAccept()}
-                ?disabled=${this.uploading}
-                @change=${this.onUploadPicked}
-              />
-            </label>
-            <label class="menu__item" role="menuitem">
+            </button>
+            <button
+              class="menu__item"
+              type="button"
+              role="menuitem"
+              ?disabled=${this.uploading}
+              @click=${() => this.openFilePicker(1)}
+            >
               ${icon('folder')}<span>${t.uploadFolder}</span>
-              <input
-                type="file"
-                webkitdirectory
-                ?disabled=${this.uploading}
-                @change=${this.onFolderPicked}
-              />
-            </label>
+            </button>
+            <!--
+              ⚠️ 可聚焦的是上面两个菜单项按钮。旧写法用 label 包一个透明 input：
+              键盘用户 Tab 进来只落到一个看不见的 input 上、也没有 Esc（审计 F-24）。
+            -->
+            <input class="menu__file" type="file" multiple accept=${this.uploadAccept()} @change=${this.onUploadPicked} />
+            <input class="menu__file" type="file" webkitdirectory @change=${this.onFolderPicked} />
           </div>`
         : nothing}
     </div>`
+  }
+
+  /** 打开 / 收起上传菜单（触发按钮）。 */
+  private toggleUploadMenu(): void {
+    if (this.uploadMenuOpen) {
+      this.closeUploadMenu(false)
+      return
+    }
+    this.uploadMenuOpen = true
+    // 菜单项是按钮：打开后把焦点送进去，键盘用户不用再猜 Tab 到哪。
+    void this.updateComplete.then(() => {
+      this.shadowRoot?.querySelector<HTMLElement>('.menu__item')?.focus()
+    })
+  }
+
+  /** 收起菜单；`refocus` 为真时把焦点还给触发按钮（Esc 走这条）。 */
+  private closeUploadMenu(refocus: boolean): void {
+    if (!this.uploadMenuOpen) return
+    this.uploadMenuOpen = false
+    if (!refocus) return
+    void this.updateComplete.then(() => {
+      this.shadowRoot?.querySelector<HTMLElement>('.upload > .btn')?.focus()
+    })
+  }
+
+  /** Esc 收起菜单并还焦点：`aria-haspopup` 宣告的菜单必须键盘关得掉（审计 F-24）。 */
+  private onUploadKeydown = (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape' || !this.uploadMenuOpen) return
+    event.preventDefault()
+    event.stopPropagation()
+    this.closeUploadMenu(true)
+  }
+
+  /**
+   * 点面板外收起菜单。
+   *
+   * ⚠️ 挂在 `document` 的 **capture** 阶段：宿主自己的控件常在冒泡阶段
+   * `stopPropagation`，等到冒泡就收不到「点外」了。
+   */
+  private onDocumentPointerDown = (event: PointerEvent): void => {
+    if (!this.uploadMenuOpen) return
+    const upload = this.shadowRoot?.querySelector('.upload')
+    if (upload && event.composedPath().includes(upload)) return
+    this.closeUploadMenu(false)
+  }
+
+  /** 点菜单项 ⇒ 触发对应的隐藏 file input（0 = 文件，1 = 文件夹）。 */
+  private openFilePicker(which: 0 | 1): void {
+    const inputs = this.shadowRoot?.querySelectorAll<HTMLInputElement>('.menu__file')
+    inputs?.[which]?.click()
   }
 
   /** 面包屑（搜索态换成「搜索 xxx」）。 */
@@ -2234,11 +2307,13 @@ export class WeaveAssetPickerElement extends LitElement {
   private renderFolderTile(folder: Folder, index: number): TemplateResult {
     const t = this.t
     const name = folder.name ?? folder.path.split('/').filter(Boolean).pop() ?? folder.path
-    return html`<li class="tile">
+    return html`<li class="tile" role="row">
       <div class="folder">
         <button
           class="folder__open"
           type="button"
+          role="gridcell"
+          aria-selected="false"
           tabindex=${index === this.activeIndex ? 0 : -1}
           title=${folder.path}
           @focus=${() => (this.activeIndex = index)}
@@ -2266,57 +2341,86 @@ export class WeaveAssetPickerElement extends LitElement {
   private renderCell(asset: Asset, index: number): TemplateResult {
     const t = this.t
     const selected = this.selectedIds.includes(asset.id)
-    const multi = this.multiActive
-    // 单选与多选都用 aria-selected：头部动作条就是「选中什么就操作什么」。
     const tileIndex = this.folders.length + index
     const ext = extOf(asset.filename)
-    return html`<li class="tile">
-      <button
+    const thumb = asset.kind === 'image' ? thumbnailOf(asset) : null
+    const previewLabel = formatMessage(t.preview, { name: asset.filename })
+    return html`<li class="tile" role="row">
+      <div
         class="cell"
-        type="button"
+        role="gridcell"
         tabindex=${tileIndex === this.activeIndex ? 0 : -1}
         aria-selected=${selected ? 'true' : 'false'}
-        aria-multiselectable=${multi ? 'true' : nothing}
         title=${asset.filename}
         @focus=${() => (this.activeIndex = tileIndex)}
         @click=${() => this.onCellClick(asset, index)}
         @dblclick=${() => this.onCellDblClick(asset)}
+        @keydown=${(event: KeyboardEvent) => this.onCellKeydown(event, asset, index)}
       >
         <span class="thumb">
           ${asset.kind === 'image'
-            ? html`<img src=${this.mediaUrl(thumbnailOf(asset))} alt=${altOf(asset)} loading="lazy" />`
+            ? thumb
+              ? html`<img src=${this.mediaUrl(thumb)} alt=${altOf(asset)} loading="lazy" />`
+              : html`<span class="placeholder placeholder--pending" data-kind="image">
+                  ${icon('image', 26)}
+                  <span class="kind-label">${t.processing}</span>
+                </span>`
             : html`<span class="placeholder" data-kind=${asset.kind}>
                 ${icon(kindIcon(asset.kind), 26)}
                 <span class="kind-label">${kindLabelOf(asset.kind, t.kinds)}</span>
               </span>`}
           ${ext ? html`<span class="badge" aria-hidden="true">${ext}</span>` : nothing}
+          ${asset.derivative_error
+            ? html`<span class="warn" role="img" aria-label=${t.derivativeFailed} title=${t.derivativeFailed}
+                >${icon('alert', 12)}</span
+              >`
+            : nothing}
           ${selected ? html`<span class="check" aria-hidden="true">${icon('check', 12)}</span>` : nothing}
-          <span
+          <!--
+            ⚠️ 预览按钮在 gridcell **之内**是合法的（grid 的单元格允许交互元素，
+            这与 listbox 的 option 不同）；它自己的点击会 stopPropagation，不改选中态。
+          -->
+          <button
             class="zoom"
-            role="button"
-            tabindex="-1"
-            aria-label=${formatMessage(t.preview, { name: asset.filename })}
-            title=${formatMessage(t.preview, { name: asset.filename })}
+            type="button"
+            tabindex=${tileIndex === this.activeIndex ? 0 : -1}
+            aria-label=${previewLabel}
+            title=${previewLabel}
             @click=${(event: Event) => this.openPreview(asset, event)}
-            @keydown=${(event: KeyboardEvent) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault()
-                event.stopPropagation()
-                this.openPreview(asset, event)
-              }
-            }}
           >
             ${icon('eye', 14)}
-          </span>
+          </button>
         </span>
         <span class="name">${asset.filename}</span>
-      </button>
+      </div>
     </li>`
+  }
+
+  /**
+   * option 不是 button：Enter / Space 要自己映射成「选中」。
+   *
+   * ⚠️ 移动端与读屏用户都可能用这两个键；缺了它，卡片从 `<button>` 改成 `role=option`
+   * 之后就只剩鼠标能选（审计 F-16）。
+   */
+  private onCellKeydown(event: KeyboardEvent, asset: Asset, index: number): void {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    event.preventDefault()
+    this.onCellClick(asset, index)
   }
 
   private renderGrid(): TemplateResult {
     const t = this.t
-    return html`<ul class="grid" role="list" aria-label=${t.gridLabel} @keydown=${this.onGridKeydown}>
+    // `role=grid` + `gridcell`（不是 `list` + `button`）：`aria-selected` /
+    // `aria-multiselectable` 只对 grid / gridcell 这类角色生效，挂在 button 上
+    // 读屏根本听不到选中态（审计 F-16）。选 grid 而不是 listbox，是因为
+    // gridcell **允许**内含按钮（预览入口），listbox 的 option 不允许。
+    return html`<ul
+      class="grid"
+      role="grid"
+      aria-multiselectable=${this.multiActive ? 'true' : nothing}
+      aria-label=${t.gridLabel}
+      @keydown=${this.onGridKeydown}
+    >
       ${this.folders.map((folder, index) => this.renderFolderTile(folder, index))}
       ${this.items.map((asset, index) => this.renderCell(asset, index))}
     </ul>`

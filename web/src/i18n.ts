@@ -51,6 +51,10 @@ export interface PickerMessages {
   uploadFile: string
   /** 菜单项：上传文件夹（保留子目录结构）。 */
   uploadFolder: string
+  /** 派生图还在生成时的占位文案（state=pending，审计 F-17）。 */
+  processing: string
+  /** 派生图生成失败的角标文案（读 derivative_error）。 */
+  derivativeFailed: string
   /** 上传中。 */
   uploading: string
   /** 取消上传。 */
@@ -244,6 +248,8 @@ export const ZH_MESSAGES: PickerMessages = {
   upload: '上传',
   uploadFile: '文件上传',
   uploadFolder: '文件夹上传',
+  processing: '处理中…',
+  derivativeFailed: '派生图生成失败',
   uploading: '上传中…',
   cancelUpload: '取消上传',
   uploadCancelled: '已取消上传（未完成的不算失败）',
@@ -357,6 +363,8 @@ export const EN_MESSAGES: PickerMessages = {
   upload: 'Upload',
   uploadFile: 'File upload',
   uploadFolder: 'Folder upload',
+  processing: 'Processing…',
+  derivativeFailed: 'Derivative failed',
   uploading: 'Uploading…',
   cancelUpload: 'Cancel upload',
   uploadCancelled: 'Upload cancelled (unfinished files are not failures)',
