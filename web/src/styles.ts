@@ -42,6 +42,9 @@ export const pickerStyles = css`
       --wa-danger: light-dark(#b91c1c, #f87171);
       --wa-danger-weak: light-dark(#fee2e2, #450a0a);
       --wa-selected-bg: #006ce7;
+      /* 滚动条拇指（light/dark 成对）：只在不隐藏滚动条的场合用到。 */
+      --wa-scroll-thumb: light-dark(rgb(17 24 39 / 20%), rgb(248 250 252 / 24%));
+      --wa-scroll-thumb-hover: light-dark(rgb(17 24 39 / 36%), rgb(248 250 252 / 40%));
       --wa-radius: 6px;
       --wa-shadow: light-dark(0 4px 12px rgb(0 0 0 / 12%), 0 4px 12px rgb(0 0 0 / 45%));
       --wa-shadow-lg: light-dark(0 12px 32px rgb(0 0 0 / 18%), 0 12px 32px rgb(0 0 0 / 55%));
@@ -84,19 +87,65 @@ export const pickerStyles = css`
       box-sizing: border-box;
     }
 
+    /* ── 滚动条 ───────────────────────────────────────────── */
+    /*
+     * 细、跟主题走。
+     *
+     * Windows 的原生条是 16px 的灰色方块（实测 .content 的 offsetWidth − clientWidth
+     * = 16），放进 320–480 宽的面板里比内容还抢眼，还会让网格少一排的宽度。
+     * 触屏与窄容器里在响应式一节里**不画** —— 移动端本来就是覆盖式滚动条。
+     */
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--wa-scroll-thumb) transparent;
+    }
+    *::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    *::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    *::-webkit-scrollbar-thumb {
+      background: var(--wa-scroll-thumb);
+      /* 内缩 2px 让拇指比轨道细一圈，圆角才看得出来。 */
+      border: 2px solid transparent;
+      background-clip: content-box;
+      border-radius: 999px;
+    }
+    *::-webkit-scrollbar-thumb:hover {
+      background: var(--wa-scroll-thumb-hover);
+      background-clip: content-box;
+    }
+
     /* ── 骨架 ─────────────────────────────────────────────── */
     .shell {
       display: flex;
       flex-direction: column;
       min-height: 0;
+      /*
+       * ⚠️ 高度契约：**宿主给多少就撑满多少**（v0.6.1）。
+       *
+       *    之前这里没有 height，.layout 又被 max-height: 72vh 管着 ⇒
+       *    宿主把元素设成 1000px 高时，面板只画到 608px，下面 392px 是**元素内部**
+       *    的空白（看起来像「面板塌了半截」）。实测：picker 1000 / shell 608 /
+       *    layout 608（max-height 607.68 = 72vh of 844）。
+       *
+       *    现在：height: 100% 在宿主没给高度时按 auto 处理（百分比对 auto 父级无效）
+       *    ⇒ 行内默认仍是「内容多高就多高」；宿主给了高度就一路撑到底。
+       */
+      height: 100%;
       /* 容器查询的定位锚点：窄了就自动收起侧栏（不靠 JS 量宽度）。 */
       container-type: inline-size;
     }
     .layout {
       display: grid;
       grid-template-columns: 176px minmax(0, 1fr);
+      /* 把宿主多给的高度吃掉；内容更多时由 .content 自己滚。 */
+      flex: 1 1 auto;
       min-height: 360px;
-      max-height: 72vh;
+      /* 上限交给宿主：它给 1000 就 1000，没给就按内容（百分比对 auto 父级 = none）。 */
+      max-height: 100%;
       border: 1px solid var(--wa-border);
       border-radius: 8px;
       overflow: hidden;
@@ -878,6 +927,8 @@ export const pickerStyles = css`
     .modal .shell {
       flex: 1 1 auto;
       min-height: 0;
+      /* 模态的高度由 .modal 的 flex 决定，别再叠一个 100%（会顶出标题栏）。 */
+      height: auto;
     }
     /*
      * ⚠️ 模态里的 .layout 必须把 min-height 清零。
@@ -1660,5 +1711,32 @@ export const pickerStyles = css`
       .btn,
       .cell {
         transition: none;
+      }
+    }
+
+    /*
+     * 滚动条：触屏与窄容器里**不画**。
+     *
+     * ⚠️ 必须留在末尾（D20）：这两条要覆盖基础段里的 * 规则。
+     *   · 触屏：移动端本来就是覆盖式滚动条，常驻一条只占宽度；
+     *   · 窄容器（≤560 已是手机形态：图标轨 / 底部条）：10px 的条比一列卡片间距
+     *     还显眼，而且没有鼠标，它连拖拽都用不上。滚轮 / 触摸 / 键盘照样能滚。
+     */
+    @media (pointer: coarse) {
+      * {
+        scrollbar-width: none;
+      }
+      *::-webkit-scrollbar {
+        width: 0;
+        height: 0;
+      }
+    }
+    @container (max-width: 560px) {
+      * {
+        scrollbar-width: none;
+      }
+      *::-webkit-scrollbar {
+        width: 0;
+        height: 0;
       }
     }`

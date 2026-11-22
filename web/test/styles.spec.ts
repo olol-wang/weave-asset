@@ -103,6 +103,21 @@ describe('样式表：响应式规则必须留在末尾（D20）', () => {
 })
 
 describe('样式表：确实是被渲染的那一份', () => {
+  it('CSS 内容里不许出现反引号（会静默闭合模板字符串）', () => {
+    // ⚠️ 这个坑踩过三次：注释里写 `.search` / `box-sizing` 会提前闭合 css`` 模板，
+    //    报错位置指向后面的 CSS 中间（Expected ";" but found "margin"），与真因无关。
+    //    单测能抓到，构建有时也能，但只有这条会直接说出原因。
+    const css = readStyles()
+    const tick = String.fromCharCode(96)
+    const lines = css.split('\n').map((line, i) => ({ line, no: i + 1 })).filter((x) => x.line.includes(tick))
+    if (lines.length > 0) {
+      throw new Error(
+        `CSS 内容里有 ${lines.length} 处反引号（注释里也不行）：\n` +
+          lines.slice(0, 5).map((x) => `  第 ${x.no} 行：${x.line.trim()}`).join('\n'),
+      )
+    }
+  })
+
   it('关键选择器都在', () => {
     const css = readStyles()
     for (const anchor of [':host', '.shell', '.grid', '.overlay', '.modal', '.preview__stage']) {
