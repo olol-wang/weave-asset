@@ -3190,8 +3190,31 @@ export class WeaveAssetPickerElement extends LitElement {
      *    「窄屏怎么没按预期收」）。新增适配规则一律追加到这里。
      * ═══════════════════════════════════════════════════════════ */
 
-    /* ── 容器 ≤ 720px：侧栏收成 52px 图标列 ───────────────── */
+    /* ── 容器 ≤ 720px：排序只留下拉 ───────────────────────── */
     @container (max-width: 720px) {
+      /* 排序：窄容器只留下拉（可访问名称靠 select 的 aria-label） */
+      .sort__label {
+        display: none;
+      }
+      .sort__select {
+        max-width: 112px;
+      }
+    }
+
+    /*
+     * ── 容器 ≤ 560px：侧栏收成 52px 图标列 ─────────────────
+     *
+     * ⚠️ 阈值是 **560**，不是 720。
+     *
+     * 真机实测（2026-11-22，768×1024 的模态宽 707）：图标轨下
+     * 侧栏标签与折叠按钮都是 display:none
+     * ⇒ 561–720 这一整段既没有文字标签、也没有展开入口；而触屏没有悬停，
+     *   nav-item 的 title 提示等于不存在，用户只能靠图标猜。
+     *   这一档其实放得下：176px 带文字侧栏 ＋ 内容区 ~500（够 4 列）。
+     *
+     * ⇒ 图标轨只在真正没地方的时候用；≤520 还会再降级成底部图标条。
+     */
+    @container (max-width: 560px) {
       .layout {
         grid-template-columns: 52px minmax(0, 1fr);
       }
@@ -3209,12 +3232,43 @@ export class WeaveAssetPickerElement extends LitElement {
       .sidebar__toggle {
         display: none;
       }
-      /* 排序：窄容器只留下拉（可访问名称靠 select 的 aria-label） */
-      .sort__label {
+    }
+
+    /*
+     * ── 容器 561–720px：带文字侧栏与顶栏共存的折中 ─────────
+     *
+     * 侧栏恢复成 176px 之后，顶栏可用宽度比图标轨少了 124px。
+     * 实测（2026-11-22，模态宽 616）：换行按**基础宽度**算，不按 grow 之后算 ——
+     *   搜索 180（flex-basis）＋ 排序 112（max-width）＋ 新建 37 ＋ 上传 93 ＋ 间距 24
+     *   ＝ 446，比可用的 439 只多 7px ⇒ 上传被挤到第二行，那一行只有它一个按钮。
+     * ⇒ 把搜索的 flex-basis 压到 130（它仍会长满剩余空间），一行需要 396。
+     */
+    @container (min-width: 561px) and (max-width: 720px) {
+      .topbar .btn__label {
         display: none;
       }
-      .sort__select {
-        max-width: 112px;
+      .search {
+        flex: 1 1 130px;
+      }
+    }
+    /*
+     * 605–661 是唯一「必须一行且放不下计数」的窄段：
+     *   搜索 130 ＋ 排序 112 ＋ 新建 37 ＋ 上传 93 ＋ 间距 24 ＝ 396 ⇒ 刚好；
+     *   带上计数（56）就要 452，可用只有 ~405–460 ⇒ 会把上传挤下去。
+     * 561–604 走的是两行（下面那条），第二行富裕，计数照常显示。
+     */
+    @container (min-width: 605px) and (max-width: 661px) {
+      .count {
+        display: none;
+      }
+    }
+    /*
+     * 561–604 这一段连「排序 ＋ 新建 ＋ 上传」都塞不进同一行 ⇒ 让搜索独占一行，
+     * 剩下三个按钮均分为第二行（与 ≤480 的手机口径一致），别留下一个孤零零的换行。
+     */
+    @container (min-width: 561px) and (max-width: 604px) {
+      .search {
+        flex: 1 1 100%;
       }
     }
 
