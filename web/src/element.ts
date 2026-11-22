@@ -2643,7 +2643,8 @@ export class WeaveAssetPickerElement extends LitElement {
       color: var(--wa-fg);
       font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
       white-space: pre-wrap;
-      word-break: break-all;
+      /* 长路径 / 长文件名要能断开，但别用 break-all —— 那会连正常单词一起劈开。 */
+      overflow-wrap: anywhere;
     }
 
     /* ── 页脚分页 ─────────────────────────────────────────── */
@@ -3173,9 +3174,16 @@ export class WeaveAssetPickerElement extends LitElement {
 
     /* ── 容器 ≤ 560px：搜索独占一行，计数让位 ─────────────── */
     @container (max-width: 560px) {
-      /* 搜索框是最常用的入口，窄容器里值得一整行 */
-      .search {
-        flex: 1 1 100%;
+      /*
+       * 顶栏压一档：把「新建文件夹」收成纯图标。
+       *
+       * 带文字时这一项占 112px。320 视口的模态里第二行是「排序 96 ＋ 新建 112 ＋
+       * 上传 93 ＋ 间距 12 = 313」，而可用宽度只有 303 —— 差 10px 就把上传挤到第三行；
+       * 收成图标只占 41px，整行 242，从三行回到两行。481–560 这一段也因此能并成一行。
+       * 可访问名称靠 aria-label，视觉提示靠 title。
+       */
+      .topbar .btn__label {
+        display: none;
       }
       /*
        * 用 visually-hidden 而不是 display:none —— 它是 role="status" 的 live
@@ -3213,6 +3221,19 @@ export class WeaveAssetPickerElement extends LitElement {
       /* 危险动作拉开一点（触屏更容易误点）。 */
       .actions--selection .btn--danger {
         margin-left: 4px;
+      }
+    }
+
+    /* ── 容器 ≤ 480px：搜索独占一行 ───────────────────────── */
+    /*
+     * 阈值放在 480 而不是 560：图标化之后，481–560 这一段「搜索 ＋ 排序 ＋ 新建 ＋
+     * 上传」是 408px，塞进 465px 的内容宽仍有一行；再窄下去就会把上传挤成孤零零
+     * 一行（比搜索窄一点难看得多），所以从 480 以下改成两行。
+     */
+    @container (max-width: 480px) {
+      /* 搜索框是最常用的入口，窄容器里值得一整行 */
+      .search {
+        flex: 1 1 100%;
       }
     }
 
@@ -3277,6 +3298,23 @@ export class WeaveAssetPickerElement extends LitElement {
       .pager {
         gap: 6px;
         padding: 6px 8px;
+      }
+      /*
+       * 文件名在 ~92px 的格子里一行只放得下 6–7 个字，而触屏没有悬停可以看全名
+       * ⇒ 手机上放成两行，同样的格宽多看一倍信息。
+       */
+      .name {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.35;
+      }
+      /* 扩展名角标在缩略图上本来就小，10px 在手机上几乎看不清。 */
+      .badge {
+        padding: 1px 6px;
+        font-size: 11px;
       }
     }
 
@@ -3502,8 +3540,14 @@ export class WeaveAssetPickerElement extends LitElement {
           </button>`
         : nothing}
       ${this.allowManage
-        ? html`<button class="btn" type="button" @click=${() => this.openCreateFolder()}>
-            ${icon('folderPlus')}<span>${t.newFolder}</span>
+        ? html`<button
+            class="btn btn--new-folder"
+            type="button"
+            aria-label=${t.newFolder}
+            title=${t.newFolder}
+            @click=${() => this.openCreateFolder()}
+          >
+            ${icon('folderPlus')}<span class="btn__label">${t.newFolder}</span>
           </button>`
         : nothing}
       ${this.allowUpload ? this.renderUpload() : nothing}
