@@ -2488,6 +2488,15 @@ export class WeaveAssetPickerElement extends LitElement {
       background: var(--wa-danger-weak);
       border-color: var(--wa-danger);
     }
+    /*
+     * 焦点环单独写一条：上面那条只改配色，outline 会落回 UA 默认
+     * （真机实测 0.67px auto 黑），与其余控件的 2px accent 不一致 ——
+     * 键盘用户扫一眼就能看出这个按钮「不像同一套」。
+     */
+    .folder__del:focus-visible {
+      outline: 2px solid var(--wa-accent);
+      outline-offset: 1px;
+    }
 
     /* 资产卡 */
     .cell {
@@ -3484,6 +3493,27 @@ export class WeaveAssetPickerElement extends LitElement {
         height: 30px;
       }
       /*
+       * 窄格里的类型标签会被上面那个 30px 预览按钮压住。
+       *
+       * 真机实测（390 视口、89px 格、4 列）：label 与按钮相交 2×15px，
+       * 音频 / 文档 / 视频三种占位卡全部中招 —— 标签右缘被按钮边框切掉，
+       * 而「这个文件到底是什么类型」正是用户扫这排格子时最需要读的字。
+       *
+       * 把内容整体上移（gap 6→4、底部留 34px），实测清出 3px。
+       *
+       * ⚠️ 只上移还不够：图标会顶到左上角的 WAV/PDF/MP4 徽标底下（实测新重叠
+       *    18px）。那枚徽标在触屏占位卡上是第三份重复信息 —— 文件名自带扩展名
+       *    （demo-doc.pdf），类型标签也写了「文档」⇒ 这里直接不显示它。
+       *    图片卡不在此列：徽标压在缩略图上，不与任何文字抢位置。
+       */
+      .placeholder {
+        gap: 4px;
+        padding-bottom: 34px;
+      }
+      .thumb:has(.placeholder) .badge {
+        display: none;
+      }
+      /*
        * iOS Safari 的输入框字号 < 16px 会在聚焦时把整页放大，而且退不回去
        * （桌面用的 13px 在触屏上必须抬到 16px，这不是美观问题）。
        */
@@ -3493,6 +3523,31 @@ export class WeaveAssetPickerElement extends LitElement {
       .dialog__field input,
       .move__create input {
         font-size: 16px;
+      }
+    }
+
+    /*
+     * 强制颜色（Windows 高对比 / forced-colors: active）。
+     *
+     * 系统会把 color / background-color / border-color 一律改写成系统色 ⇒
+     * 选中态原本靠「蓝边 + 淡蓝柔光 + 蓝底对勾」表达，真机实测三项全被吞掉：
+     * 选中卡与未选中卡的 border/bg 计算值完全相同（rgb(0,0,0) / 白），
+     * box-shadow 直接变 none，只剩一枚 20px 的对勾。当前分类
+     * .nav-item[aria-current] 同样失去标记（底色没了，与别的分类一模一样）。
+     *
+     * ⇒ 用系统色 SelectedItem 画内轮廓，把「哪个被选中 / 现在在哪一类」补回来。
+     *   不改任何色值：forced-colors 下作者色值本来就是无效的。
+     *   面包屑末级不用管 —— 它靠 font-weight 600 区分，字重不会被系统色吞掉。
+     */
+    @media (forced-colors: active) {
+      .cell[aria-selected='true'],
+      .nav-item[aria-current='page'] {
+        outline: 2px solid SelectedItem;
+        outline-offset: -2px;
+      }
+      /* 蓝底会被强制成 Canvas ⇒ 对勾悬空；补一圈系统色描边把它兜住。 */
+      .check {
+        border: 1px solid CanvasText;
       }
     }
 
