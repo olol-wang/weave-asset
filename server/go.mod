@@ -2,6 +2,11 @@ module gitee.com/juzee_admin/weave-asset/server
 
 go 1.26.0
 
+// 工具链下限（不是语言版本）：1.27.4 起才修掉 GO-2026-6859
+// （net/http 的 MaxBytesReader 超限置 Connection: close 与 handler 写头竞态 ⇒ panic）。
+// 本机 Go 低于它时，GOTOOLCHAIN=auto 会按这一行自动取 1.27.4。
+toolchain go1.27.4
+
 require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/oklog/ulid/v2 v2.1.2

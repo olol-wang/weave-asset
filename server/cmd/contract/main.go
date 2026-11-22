@@ -295,6 +295,9 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 		Rules:        rules,
 		// R6 的分档：用例可以通过 `limits` 给某个 kind 单独设上限。
 		MaxBytesByKind: tc.Limits,
+		// ⚠️ 注入严格递增时钟：`created_at` 必须可区分，否则「默认序 = 创建倒序」
+		//    在两次上传撞进同一时钟粒度时会退化成 id 排序（见 clock.go 的说明）。
+		Now: newStepClock().Next,
 	})
 
 	var last model.Asset
@@ -330,6 +333,13 @@ func runCase(ctx context.Context, tc testCase, dataDir string, rules *media.Rule
 			}
 			if string(e.Code) != exp.Code {
 				fail("上传 %d（%s）：期望错误码 %s，实际 %s", i, up.File, exp.Code, e.Code)
+			}
+			// detail.field 用来锁「哪个参数非法」（R17 的 alt；R6 之外的字段类错误）。
+			if exp.Field != "" {
+				got, _ := e.Detail["field"].(string)
+				if got != exp.Field {
+					fail("上传 %d（%s）：期望 detail.field=%q，实际 %q", i, up.File, exp.Field, got)
+				}
 			}
 			// 被拒 ⇒ 不应留下任何记录。
 			items, total, _, lerr := st.List(ctx, model.ListFilter{Limit: 200})
@@ -829,6 +839,9 @@ var mutations = []mutation{
 	{"R15-sort-cursor", "R15", "不拒绝「自定义排序 ＋ cursor」（游标会被当缺省序用）",
 		[]string{"list-sort-cursor-conflict"},
 		func(r *media.Rules) { r.ListSortAllowCursor = true }},
+	{"R17", "R17", "不检查 alt 长度（超长请求会被接受）",
+		[]string{"alt-too-long"},
+		func(r *media.Rules) { r.AltLimitDisabled = true }},
 }
 
 // splitKinds 把用例里逗号分隔的 kind 拆成多值（`video,audio` ⇒ ["video","audio"]）。

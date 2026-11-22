@@ -10,7 +10,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +37,12 @@ func setup(t *testing.T) (*httptest.Server, string) {
 // setupWith 同上，但允许指定 HTTP 层配置（CORS 这类）。
 func setupWith(t *testing.T, opts httpapi.Options) (*httptest.Server, string) {
 	t.Helper()
+	return setupWithDriver(t, opts, nil)
+}
+
+// setupWithDriver 同 setupWith，但允许把底层驱动包一层（并发闸的探针要统计 Put）。
+func setupWithDriver(t *testing.T, opts httpapi.Options, wrap func(storage.Driver) storage.Driver) (*httptest.Server, string) {
+	t.Helper()
 	dir := t.TempDir()
 	ctx := context.Background()
 
@@ -43,9 +52,13 @@ func setupWith(t *testing.T, opts httpapi.Options) (*httptest.Server, string) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	drv, err := storage.NewLocalDisk(filepath.Join(dir, "media"))
+	local, err := storage.NewLocalDisk(filepath.Join(dir, "media"))
 	if err != nil {
 		t.Fatalf("建存储根失败: %v", err)
+	}
+	var drv storage.Driver = local
+	if wrap != nil {
+		drv = wrap(drv)
 	}
 	svc := media.New(st, drv, media.Options{PublicPrefix: "/media/"})
 	ts := httptest.NewServer(httpapi.New(svc, drv, auth.NewVerifier(testSecret), opts))
@@ -92,6 +105,18 @@ func upload(t *testing.T, ts *httptest.Server, token, filename string, data []by
 // uploadTo 同 upload，但可以带目标素材文件夹（R14：不存在时隐式创建）。
 func uploadTo(t *testing.T, ts *httptest.Server, token, filename string, data []byte, folder string) (*http.Response, []byte) {
 	t.Helper()
+	fields := map[string]string{"filename": filename}
+	if folder != "" {
+		fields["folder"] = folder
+	}
+	return uploadMultipart(t, ts, token, filename, data, fields)
+}
+
+// uploadMultipart 是上传的底层：file ＋ 任意文本字段（R17 的 alt 等）。
+//
+// 字段按名字排序后写入，保证同一用例每次发出的 multipart 顺序一致。
+func uploadMultipart(t *testing.T, ts *httptest.Server, token, filename string, data []byte, fields map[string]string) (*http.Response, []byte) {
+	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	part, err := mw.CreateFormFile("file", filename)
@@ -101,12 +126,14 @@ func uploadTo(t *testing.T, ts *httptest.Server, token, filename string, data []
 	if _, err := part.Write(data); err != nil {
 		t.Fatalf("写表单失败: %v", err)
 	}
-	if err := mw.WriteField("filename", filename); err != nil {
-		t.Fatalf("写字段失败: %v", err)
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
 	}
-	if folder != "" {
-		if err := mw.WriteField("folder", folder); err != nil {
-			t.Fatalf("写 folder 字段失败: %v", err)
+	sort.Strings(keys)
+	for _, key := range keys {
+		if err := mw.WriteField(key, fields[key]); err != nil {
+			t.Fatalf("写字段 %s 失败: %v", key, err)
 		}
 	}
 	if err := mw.Close(); err != nil {
@@ -1000,6 +1027,37 @@ func TestListOffsetAndCursorConflict(t *testing.T) {
 	}
 }
 
+// TestInvalidCursorIsInvalidRequest 守 errors.md §2：游标解不开属「分页参数非法」⇒
+// `invalid_request`（400），**不是** `storage_error`（500）。
+//
+// ⚠️ 旧实现把 store 的解码错误一律包成 storage_error ⇒ 面板按 errors.md §4 对
+// `storage_error` 的行为是「提示可重试」，于是带着同一个坏游标无限重发；同时 5xx
+// 指标被客户端噪声污染，排障还会被引向存储。
+func TestInvalidCursorIsInvalidRequest(t *testing.T) {
+	ts, token := setup(t)
+
+	// 三个坏样本：非 base64 / 含非法字符 / base64 解得开但缺 `纳秒\nid` 结构。
+	for _, cursor := range []string{"@@@", "not-base64!", "Zm9v"} {
+		resp, body := doJSON(t, http.MethodGet, ts.URL+"/api/v1/assets?cursor="+cursor, token, nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("cursor=%q 期望 400，实际 %d：%s", cursor, resp.StatusCode, body)
+		}
+		var e struct {
+			Code   string         `json:"code"`
+			Detail map[string]any `json:"detail"`
+		}
+		if err := json.Unmarshal(body, &e); err != nil {
+			t.Fatalf("解析错误体失败: %v", err)
+		}
+		if e.Code != "invalid_request" {
+			t.Fatalf("cursor=%q 错误码期望 invalid_request，实际 %q：%s", cursor, e.Code, body)
+		}
+		if e.Detail["field"] != "cursor" {
+			t.Fatalf("cursor=%q detail.field 期望 cursor，实际 %v", cursor, e.Detail)
+		}
+	}
+}
+
 // TestFoldersKindAwareAndLimit 验证 R16 的 kind 感知与 limit 边界。
 func TestFoldersKindAwareAndLimit(t *testing.T) {
 	ts, token := setup(t)
@@ -1036,5 +1094,164 @@ func TestFoldersKindAwareAndLimit(t *testing.T) {
 		if resp, body := doJSON(t, http.MethodGet, base+q, token, nil); resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("%s 期望 400，实际 %d：%s", q, resp.StatusCode, body)
 		}
+	}
+}
+
+// putGateDriver 统计「同时在 Put 里」的最大数量（上传并发闸的探针）。
+//
+// 嵌入真实驱动 ⇒ Open / Delete / Stat / Exists / List 原样转发，只拦 Put。
+type putGateDriver struct {
+	storage.Driver
+	delay    time.Duration
+	inFlight int32
+	max      int32
+}
+
+func (d *putGateDriver) Put(ctx context.Context, relPath string, data []byte) error {
+	n := atomic.AddInt32(&d.inFlight, 1)
+	for {
+		old := atomic.LoadInt32(&d.max)
+		if n <= old || atomic.CompareAndSwapInt32(&d.max, old, n) {
+			break
+		}
+	}
+	defer atomic.AddInt32(&d.inFlight, -1)
+	if d.delay > 0 {
+		time.Sleep(d.delay)
+	}
+	return d.Driver.Put(ctx, relPath, data)
+}
+
+func (d *putGateDriver) maxSeen() int { return int(atomic.LoadInt32(&d.max)) }
+
+// TestUploadConcurrencyIsBounded 守 F-14：上传必须过一道并发闸。
+//
+// ⚠️ 每个上传会把整份文件读进内存（≤ 64 MiB）再校验/写盘；目标机是 512m 容器 ⇒
+//    不设闸时并发上传就能把进程打到 OOM。这里把 Put 拖慢以拉长重叠窗口，然后并发
+//    发 6 个上传，断言「同时在 Put 里」的数量不超过闸位（4）。
+//    ⚠️ 4 是**镜像** httpapi.maxConcurrentUploads 的测试前提（外部测试包看不到私有常量）：
+//    改闸位时这条断言要跟着改。
+func TestUploadConcurrencyIsBounded(t *testing.T) {
+	const (
+		uploads = 6
+		slots   = 4
+	)
+	counting := &putGateDriver{delay: 120 * time.Millisecond}
+	ts, token := setupWithDriver(t, httpapi.Options{PublicPrefix: "/media/"}, func(d storage.Driver) storage.Driver {
+		counting.Driver = d
+		return counting
+	})
+
+	// goroutine 安全的 multipart 上传（不能用 upload()：它会 t.Fatalf）。
+	post := func() (int, []byte, error) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		part, err := mw.CreateFormFile("file", "p.png")
+		if err != nil {
+			return 0, nil, err
+		}
+		if _, err := part.Write(pngSample()); err != nil {
+			return 0, nil, err
+		}
+		if err := mw.Close(); err != nil {
+			return 0, nil, err
+		}
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/assets", &buf)
+		if err != nil {
+			return 0, nil, err
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, body, nil
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < uploads; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			code, body, err := post()
+			if err != nil {
+				t.Errorf("上传请求失败: %v", err)
+				return
+			}
+			if code != http.StatusCreated {
+				t.Errorf("上传期望 201，实际 %d：%s", code, body)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := counting.maxSeen(); got > slots {
+		t.Fatalf("上传并发度超过闸位：同时在 Put 里的最多 %d 个（期望 ≤ %d）", got, slots)
+	}
+}
+
+// TestAltLengthLimit 守 R17：alt 最多 1000 个 rune（**不是**字节），上传与改名同一条口径。
+//
+// ① 1000 个汉字（3000 字节）必须**接受** —— 按 len() 判字节的实现会在这里红；
+// ② 1001 个 rune 上传 ⇒ 400 invalid_request{field:alt}；
+// ③ PATCH 同样口径（JSON 路径），且错误体带同一个 field。
+func TestAltLengthLimit(t *testing.T) {
+	ts, token := setup(t)
+	okAlt := strings.Repeat("界", media.MaxAltRunes)
+	longAlt := okAlt + "界"
+
+	parseErr := func(body []byte) (string, map[string]any) {
+		var e struct {
+			Code   string         `json:"code"`
+			Detail map[string]any `json:"detail"`
+		}
+		if err := json.Unmarshal(body, &e); err != nil {
+			t.Fatalf("解析错误体失败: %v（%s）", err, body)
+		}
+		return e.Code, e.Detail
+	}
+
+	resp, body := uploadMultipart(t, ts, token, "alt.png", pngSample(), map[string]string{
+		"filename": "alt.png",
+		"alt":      okAlt,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("1000 rune（3000 字节）期望 201，实际 %d：%s", resp.StatusCode, body)
+	}
+	var created struct {
+		ID  string  `json:"id"`
+		Alt *string `json:"alt"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatalf("解析上传响应失败: %v", err)
+	}
+	if created.Alt == nil {
+		t.Fatal("响应里没有 alt（上传的 alt 字段没被接住）")
+	}
+	if *created.Alt != okAlt {
+		t.Fatalf("alt 未原样保存：长度 %d（期望 %d）", len(*created.Alt), len(okAlt))
+	}
+
+	resp, body = uploadMultipart(t, ts, token, "alt2.png", pngSample(), map[string]string{
+		"filename": "alt2.png",
+		"alt":      longAlt,
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("1001 rune 上传期望 400，实际 %d：%s", resp.StatusCode, body)
+	}
+	if code, detail := parseErr(body); code != "invalid_request" || detail["field"] != "alt" {
+		t.Fatalf("上传错误体期望 invalid_request/field=alt，实际 %s %v", code, detail)
+	}
+
+	resp, body = doJSON(t, http.MethodPatch, ts.URL+"/api/v1/assets/"+created.ID, token,
+		map[string]any{"alt": longAlt})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PATCH 1001 rune 期望 400，实际 %d：%s", resp.StatusCode, body)
+	}
+	if code, detail := parseErr(body); code != "invalid_request" || detail["field"] != "alt" {
+		t.Fatalf("PATCH 错误体期望 invalid_request/field=alt，实际 %s %v", code, detail)
 	}
 }

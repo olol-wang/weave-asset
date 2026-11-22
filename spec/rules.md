@@ -1,4 +1,4 @@
-# 规则：校验与存储口径（R1–R16）
+# 规则：校验与存储口径（R1–R17）
 
 > 每条规则带编号。实现里若与本文不一致，**默认是 spec 错了**，而不是「实现不一样」。
 > `testdata/cases.json` 的每条用例标注 `covers`（守哪条）与 `decider`（哪条规则决定结果）。
@@ -308,6 +308,18 @@
 - 排序：`path` 升序（字节序）。
 - v1 **不分页**：`limit` 默认 200、上限 500，超出时按顺序截断并返回 `truncated: true`（不静默）。
 
+## R17 alt 长度上限
+
+- `alt`（替代文本）最多 **1000 个 rune**（Unicode 码点，**不是字节**）：
+  1000 个汉字（3000 字节）合法；1001 个 rune（不论是什么字符）超限。
+- 超限 ⇒ `invalid_request`，`detail.field = "alt"`、`detail.max_length = 1000`、
+  `detail.actual_length` = 实际 rune 数。
+- 适用：`POST /assets` 的 multipart `alt` 与 `PATCH /assets/{id}` 的 JSON `alt`。
+- 缺省 / 空串不受影响；展示名 `filename` 的长度口径见 R9（255 rune），两者互不替代。
+- ⚠️ 判定必须在**副作用之前**：上传在隐式建目录 / 写盘之前、改库在动库之前 ——
+  超长请求不留任何痕迹。
+- ⚠️ 1000 是**契约常量**：改这个数等于改判定语义（`README.md` §5 ⇒ major）。
+
 ---
 
 ## 规则 → 契约测试向量对照
@@ -337,6 +349,7 @@
 | **R15 分页** | `list-offset-pagination` ＋ `list-offset-cursor-conflict` | offset 切片与 `total` 对得上；`offset`＋`cursor` 同时给 ⇒ `invalid_request` |
 | **R15 排序**（v0.6.0） | `list-sort-default-created-desc` ＋ `list-sort-filename-bytes` ＋ `list-sort-byte-size` ＋ `list-sort-invalid` ＋ `list-order-invalid` ＋ `list-sort-cursor-conflict` | 缺省序不变；`filename` 按**字节序**（`A` < `a`、中文非拼音）；`byte_size` 序；白名单外 ⇒ `invalid_request{field}`；自定义排序配 `cursor` ⇒ `sort_cursor_conflict` |
 | **R16 文件夹列表** | `folders-list-kind-aware` | 只返直接子级；`kind` 感知的**子树**计数；`folder_count` |
+| **R17 alt 长度上限**（v0.7.0） | `alt-at-limit`（1000 rune 多字节 ⇒ 接受）＋ `alt-too-long`（1001 rune ⇒ 拒） | 按 **rune** 计（1000 个汉字＝3000 字节也合法）；超限 ⇒ `invalid_request{field:alt, max_length:1000}`；被拒后库里无记录 |
 | **R10 落盘权限 / 目录 404** | ⚠️ **部署期检查**（`cases.json` 的 `deployment_checks`） | API 看不到文件权限 ⇒ 不在 API 用例内；由实现提供的自检命令覆盖 |
 | **auth.md §6.1 目录前缀（读写）**（v0.6.1） | ⚠️ **实现测试**（不是向量）：`server/pathscope`、`server/auth` 的边界用例 ＋ `server/httpapi/authz_test.go` | 越界读 / 改名 / 删除 ⇒ 404 且资产未变；越界上传 ⇒ 403 `outside_scope`；`2026/1` 不放行 `2026/11/…`。⚠️ 向量 runner 是白盒的（ADR-0001），没有令牌概念 ⇒ 这条无法表达成向量 |
 | **D1 派生图档位与命名** | `derivative-naming-and-tiers` | 同目录同词干 `<词干>_<宽度>.<扩展名>` |

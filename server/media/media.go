@@ -13,10 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"gitee.com/juzee_admin/weave-asset/server/derive"
 	"gitee.com/juzee_admin/weave-asset/server/errs"
@@ -43,6 +45,13 @@ var DefaultMaxBytesByKind = map[string]int64{
 
 // DefaultPublicPrefix 是媒体公开路径前缀。
 const DefaultPublicPrefix = "/media/"
+
+// MaxAltRunes 是替代文本（alt）的最大长度（R17）。
+//
+// ⚠️ 单位是 **rune（Unicode 码点）**，不是字节：1000 个汉字（3000 字节）是合法的。
+//    超限 ⇒ invalid_request{field:"alt", max_length:1000}。
+// ⚠️ 这是契约常量：改它等于改判定语义（spec/README §5 ⇒ major）。
+const MaxAltRunes = 1000
 
 // Rules 是各条规则的开关。默认全部开启。
 type Rules struct {
@@ -127,6 +136,12 @@ type Rules struct {
 	// ListSortAllowCursor：R15「自定义排序不能配 cursor」的反事实开关。
 	// true ⇒ 不报 sort_cursor_conflict ⇒ `list-sort-cursor-conflict` 变红。
 	ListSortAllowCursor bool
+
+	// —— v0.7.0 alt 长度上限（R17）——
+	//
+	// AltLimitDisabled：R17 的反事实开关（默认 false，正常路径永不启用）。
+	// true ⇒ 不检查 alt 长度 ⇒ `alt-too-long` 变红。
+	AltLimitDisabled bool
 }
 
 // DefaultRules 返回全部开启的规则集。
@@ -150,6 +165,8 @@ func DefaultRules() Rules {
 		ListAllowCursorOffset:     false,
 		FolderCreateNotIdempotent: false,
 		FolderNoImplicitCreate:    false,
+		// R17 的反事实开关正常值也是 false（见字段注释）。
+		AltLimitDisabled: false,
 	}
 }
 
@@ -470,6 +487,11 @@ func (s *Service) RecoverPending(ctx context.Context) (int, error) {
 
 // Upload 执行一次上传。
 func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset, error) {
+	// 前置：alt 长度（R17）—— 必须在任何副作用（隐式建目录 / 写盘）之前拒掉。
+	if err := s.checkAlt(in.Alt); err != nil {
+		return model.Asset{}, err
+	}
+
 	now := s.opts.Now()
 
 	// ⓪ 素材文件夹（R13 / R14）：先规范化再校验，避免把非法路径写进库。
@@ -646,6 +668,26 @@ func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset
 	return asset, nil
 }
 
+// checkAlt 校验替代文本长度（R17）：最多 MaxAltRunes 个 rune。
+//
+// ⚠️ 空串合法（= 没有替代文本）；必须用 RuneCountInString 而不是 len ——
+//    按字节算会把「1000 个汉字」（3000 字节）误判成超限。
+// ⚠️ AltLimitDisabled 是反向控制开关，正常路径恒 false。
+func (s *Service) checkAlt(alt string) error {
+	if alt == "" || s.rules.AltLimitDisabled {
+		return nil
+	}
+	n := utf8.RuneCountInString(alt)
+	if n <= MaxAltRunes {
+		return nil
+	}
+	return errs.New(errs.CodeInvalidRequest, map[string]any{
+		"field":         "alt",
+		"max_length":    MaxAltRunes,
+		"actual_length": n,
+	})
+}
+
 // generateDerivatives 生成派生图并落盘。
 //
 // ⚠️ 命名规则**只有这一处**（生成与删除共用）。
@@ -693,18 +735,84 @@ func (s *Service) derivativePath(storagePath string, width int, ext string) stri
 	return path.Join(dir, fmt.Sprintf("%s%s%d%s", stem, sep, width, ext))
 }
 
-// derivativePaths 列出某资产的全部派生图相对路径（删除时一并收掉）。
+// derivativeStoredPaths 列出某资产**已经落盘**的派生图相对路径（删除时一并收掉）。
 //
-// ⚠️ 规则只有一处：这里复用 derivativePath 的同一套命名。
-func (s *Service) derivativePaths(asset model.Asset) []string {
+// ⚠️ 唯一来源是库里记录的 `derivatives`：URL → 相对路径。**不要**在这里按原图的
+//    扩展名重算命名 —— 那会成为第二份命名规则，而 WebP 的派生图是 `.png`、原图是
+//    `.webp`：重算出来的三个路径全都落空，删除接口返回 204，磁盘上却仍留着
+//    320/768/1600 三个**公开可读**的文件（spec/derivatives.md §2 要求「一并收掉」）。
+func (s *Service) derivativeStoredPaths(ctx context.Context, asset model.Asset) []string {
+	if len(asset.Derivatives) > 0 {
+		out := make([]string, 0, len(asset.Derivatives))
+		for _, d := range asset.Derivatives {
+			rel := s.relFromPublicURL(d.URL)
+			if rel == "" {
+				s.opts.Logger.Warn("派生图地址无法还原为存储路径，跳过删除",
+					"asset_id", asset.ID, "url", d.URL)
+				continue
+			}
+			out = append(out, rel)
+		}
+		return out
+	}
+	// 兜底：派生图已落盘、但还没回写库 —— 异步任务在 Put 之后、UpdateState 之前
+	// 崩溃，且用户在补扫（10 分钟）之前就删了这条资产。这里只做「同目录 ＋ 同词干
+	// 前缀」匹配，**不重算**档位与扩展名（那等于再引入一份命名规则）。
+	// ⚠️ 非图片（R5.4 / D4 不生成派生图）不扫目录，省掉一次无意义的 List。
+	if asset.Kind != model.KindImage || asset.StoragePath == "" {
+		return nil
+	}
 	dir, name := path.Split(asset.StoragePath)
-	stem := strings.TrimSuffix(name, path.Ext(name))
-	ext := path.Ext(name)
-	var out []string
-	for _, tier := range derive.Tiers {
-		out = append(out, path.Join(dir, fmt.Sprintf("%s_%d%s", stem, tier, ext)))
+	dir = strings.TrimSuffix(dir, "/")
+	if dir == "" {
+		return nil
+	}
+	stem := strings.TrimSuffix(name, path.Ext(name)) + "_"
+	files, err := s.drv.List(ctx, dir)
+	if err != nil {
+		s.opts.Logger.Warn("删除派生图失败：列目录", "asset_id", asset.ID, "dir", dir, "err", err)
+		return nil
+	}
+	out := make([]string, 0, len(files))
+	for _, rel := range files {
+		if strings.HasPrefix(path.Base(rel), stem) {
+			out = append(out, rel)
+		}
 	}
 	return out
+}
+
+// relFromPublicURL 把资产 URL 还原成存储相对路径（只剥前缀，不猜文件名）。
+//
+// ⚠️ `derivatives` 列里存的是**生成当时**的 URL（资产本身的 URL 是读时按当前前缀
+//    重拼的，派生图不是）⇒ 这里同时认当前前缀与契约默认前缀，避免改过 public prefix
+//    的部署在删除时一个都还原不出来。绝对地址（R12 变异 / 老数据）只取路径部分。
+func (s *Service) relFromPublicURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u := raw
+	if i := strings.Index(u, "://"); i >= 0 {
+		if parsed, err := url.Parse(u); err == nil {
+			u = parsed.Path
+		} else if j := strings.Index(u[i+3:], "/"); j >= 0 {
+			u = u[i+3+j:]
+		} else {
+			return ""
+		}
+	}
+	for _, prefix := range []string{s.opts.PublicPrefix, DefaultPublicPrefix} {
+		if !strings.HasPrefix(u, prefix) {
+			continue
+		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(u, prefix), "/")
+		// 防御：只接受干净的存储相对路径（与 storage.resolve 的口径一致）。
+		if rel == "" || strings.Contains(rel, "..") || strings.ContainsAny(rel, "\\:") {
+			return ""
+		}
+		return rel
+	}
+	return ""
 }
 
 // publicURL 把内部路径变成对外的相对 URL（R12：不存域名）。
@@ -804,6 +912,13 @@ func (s *Service) List(ctx context.Context, f model.ListFilter) (model.AssetList
 	}
 	items, total, next, err := s.st.List(ctx, f)
 	if err != nil {
+		// cursor 解不开是**调用方输入错误**（errors.md §2「分页参数非法」）⇒ 400，
+		// 不是 500 storage_error：后者会让面板按「可重试」无限重发同一个坏游标。
+		if errors.Is(err, store.ErrInvalidCursor) {
+			return model.AssetList{}, errs.New(errs.CodeInvalidRequest, map[string]any{
+				"field": "cursor",
+			})
+		}
 		return model.AssetList{}, errs.New(errs.CodeStorageError, nil)
 	}
 	if items == nil {
@@ -875,6 +990,12 @@ func (s *Service) Patch(ctx context.Context, id string, filename *string, alt *s
 	if err != nil {
 		return model.Asset{}, errs.New(errs.CodeNotFound, nil)
 	}
+	// R17：alt 超限在动库之前拒掉（与上传同一条口径）。
+	if alt != nil {
+		if err := s.checkAlt(*alt); err != nil {
+			return model.Asset{}, err
+		}
+	}
 	newFilename := current.Filename
 	if filename != nil {
 		if s.rules.FilenameClean {
@@ -924,7 +1045,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return errs.New(errs.CodeNotFound, nil)
 	}
-	for _, rel := range s.derivativePaths(current) {
+	for _, rel := range s.derivativeStoredPaths(ctx, current) {
 		if derr := s.drv.Delete(ctx, rel); derr != nil {
 			s.opts.Logger.Warn("删除派生图失败", "rel", rel, "err", derr)
 		}

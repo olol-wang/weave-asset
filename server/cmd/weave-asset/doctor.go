@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"gitee.com/juzee_admin/weave-asset/server/auth"
 	"gitee.com/juzee_admin/weave-asset/server/httpapi"
@@ -159,15 +159,25 @@ func checkNoScriptExec(ctx context.Context, drv storage.Driver, baseURL string) 
 		return res
 	}
 	defer resp.Body.Close()
-	buf := make([]byte, 4096)
-	n, _ := resp.Body.Read(buf)
-	body := string(buf[:n])
-	if strings.Contains(body, "EXECUTED") && !strings.Contains(body, "<?php") {
-		res.detail = "脚本被执行了（响应里没有原始源码）"
+
+	// ⚠️ 旧实现只 `Body.Read` 一次、只查「有没有 EXECUTED」⇒ 三种假绿：
+	//   ① 状态码 500/404 也算「没执行」；② body 只读到半截（payload 被截断也算过）；
+	//   ③ 服务端把内容改坏了也发现不了。所以这里断言**完整一致**：200 ＋ 逐字节等于 payload。
+	if resp.StatusCode != http.StatusOK {
+		res.detail = fmt.Sprintf("探测请求返回 %d，期望 200", resp.StatusCode)
+		return res
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(len(payload))+1024))
+	if err != nil {
+		res.detail = "读响应失败: " + err.Error()
+		return res
+	}
+	if string(body) != payload {
+		res.detail = fmt.Sprintf("响应与原始字节不一致（期望 %d 字节，实际 %d）：%q", len(payload), len(body), string(body))
 		return res
 	}
 	res.ok = true
-	res.detail = "按原始字节返回，未被执行"
+	res.detail = "按原始字节返回（200，逐字节一致），未被执行"
 	return res
 }
 

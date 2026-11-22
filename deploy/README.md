@@ -1,7 +1,8 @@
 # 部署 weave-asset 服务
 
 目标机：**2 核 2G**（可用内存约 1.6 GiB）＋ 3M 带宽 ⇒ 部署要克制：
-派生图默认异步、单容器内存上限 512m、端口只绑回环。
+派生图默认异步、单容器内存上限 512m、上传并发闸 4（服务内部，见
+`httpapi.maxConcurrentUploads`）、端口只绑回环。
 
 ## ⚠️ 三个踩过的坑（别再踩）
 
@@ -94,7 +95,16 @@ ln -sf /etc/nginx/sites-available/weave-asset /etc/nginx/sites-enabled/
 nginx -t && systemctl reload nginx
 ```
 
-⚠️ 域名要先 ICP 备案；证书用 certbot 签（**先备案再绑 443**）。
+⚠️ **备案前只在本机 / 内网用 `:80`；公网必须等 443。** 示例默认给的是 `:80` 过渡形态，
+而它会 `Authorization: Bearer <JWT>` 走明文 —— 同一网络路径上的人抓到令牌，就能在 `exp`
+之前拿走它的全部读写/删除权限。国内域名要先 ICP 备案才能绑 443，所以「明文期」常常是
+数天到数周，不是几分钟。
+
+- 备案通过后按 `nginx-weave-asset.conf` 末尾的注释块启用 443（证书路径、TLS 参数、HSTS 都写好了）；
+- 启用 443 后，`:80` 只保留 ACME 挑战与 `301` 跳转（注释块里有现成的形态）；
+- HSTS 先从小值（`max-age=300`）验证，稳定后再调大；`preload` 不要随手加。
+
+证书用 certbot 签（**先备案再绑 443**）：`certbot certonly --webroot -w /var/www/certbot -d <域名>`。
 
 ## 7. 运维备忘
 
@@ -106,6 +116,7 @@ nginx -t && systemctl reload nginx
 | 看派生图有没有补齐 | `GET /api/v1/assets/{id}` ⇒ `state` 与 `derivatives` |
 | 服务重启后派生图卡在 `pending` | **不用管**：启动时会自动捞 pending 的资产重新排队（幂等覆盖） |
 | 磁盘满了 | 存储根在卷里 ⇒ `docker system df` / `du -sh /var/lib/docker/volumes/*weave-data*` |
-| 日志 | `docker compose logs weave-asset`（json-file，10m × 3 份轮转） |
+| 日志 | `docker compose logs weave-asset`（json-file，10m × 3 份轮转）。每行 access 带 `request_id` / `status` / `duration_ms` / `remote_ip`；同一请求的 `asset audit` 行用**同一个 id**，可直接 `grep <id>` 串起来。⚠️ `remote_ip` 要记真实调用方，须在 `.env` 打开 `WEAVE_ASSET_TRUST_PROXY=1`（仅在 nginx 之后才打开） |
+| 备份 | ⚠️ **SQLite 开了 WAL**（`journal_mode=WAL`）⇒ 库旁边有 `assets.db-wal` 与 `assets.db-shm`。热备份要么三个文件一起拷、要么先 `sqlite3 assets.db 'PRAGMA wal_checkpoint(TRUNCATE)'` 再拷 `.db`；**只拷 `.db` 会丢掉最近未 checkpoint 的事务** |
 | 升级 | 换二进制 ⇒ `docker compose up -d`（数据卷不受影响） |
 | 停服 | `docker compose down`（**数据卷留着**；加 `-v` 才会删数据） |

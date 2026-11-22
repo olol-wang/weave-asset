@@ -93,10 +93,23 @@ describe.skipIf(!BASE || !SECRET)('真后端联调（面板 ↔ Go 参考实现�
     await el.updateComplete
 
     // ① 上传（服务端会做魔数/二次解码/EXIF/派生图那一整条链）
-    const input = el.shadowRoot?.querySelector('.upload input') as HTMLInputElement
+    //
+    // ⚠️ `.upload input` **只在菜单展开后**才存在（renderUpload 里的 `uploadMenuOpen`）。
+    //    直接 querySelector 会拿到 null，而本文件默认被 `describe.skipIf` 跳过 ⇒
+    //    一旦有人配上联调环境变量，它会以 TypeError 崩掉，而不是给出有用的失败信息
+    //    （审计 F-18：一条「有联调覆盖」却启用即崩的用例）。
+    const uploadButton = el.shadowRoot?.querySelector(
+      '.upload button[aria-haspopup="menu"]',
+    ) as HTMLButtonElement | null
+    expect(uploadButton, '上传按钮不存在（.upload button[aria-haspopup="menu"]）').toBeTruthy()
+    uploadButton!.click()
+    await el.updateComplete
+
+    const input = el.shadowRoot?.querySelector('.upload input') as HTMLInputElement | null
+    expect(input, '展开上传菜单后仍找不到 .upload input').toBeTruthy()
     const file = new File([samplePNG()], 'integration.png', { type: 'image/png' })
-    Object.defineProperty(input, 'files', { value: [file], configurable: true })
-    input.dispatchEvent(new Event('change'))
+    Object.defineProperty(input!, 'files', { value: [file], configurable: true })
+    input!.dispatchEvent(new Event('change'))
 
     // 上传后有一次 reload（async 派生图还在后台跑，但列表项已经在了）
     await new Promise((resolve) => setTimeout(resolve, 800))
@@ -112,7 +125,12 @@ describe.skipIf(!BASE || !SECRET)('真后端联调（面板 ↔ Go 参考实现�
     const picked = new Promise<PickedAsset>((resolve) => {
       el.addEventListener(PICK_EVENT, (event) => resolve((event as CustomEvent<PickedAsset>).detail), { once: true })
     })
-    ;(el.shadowRoot?.querySelector('.cell') as HTMLButtonElement).click()
+    const cell = el.shadowRoot?.querySelector('.cell') as HTMLButtonElement | null
+    expect(cell, '列表里没有 .cell').toBeTruthy()
+    // ⚠️ 单击只做**选中/高亮**（0.5.0 起）；派 `pick` 的是**双击**（或卡片/预览里的「选择」按钮）。
+    //    旧用例用单击后 `await picked` —— 那条 promise 永远不 resolve ⇒ 30s 超时
+    //    （审计 F-18 的第二处：修好上传 input 之后才暴露出来）。
+    cell!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }))
     const detail = await picked
     expect(detail.url.startsWith('/media/')).toBe(true)
     expect(detail.url).not.toContain('://')

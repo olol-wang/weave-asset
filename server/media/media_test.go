@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,13 @@ import (
 // setup 建一套干净环境（空库 ＋ 空存储）。
 func setup(t *testing.T) (*media.Service, storage.Driver) {
 	t.Helper()
+	svc, drv, _ := setupWithStore(t)
+	return svc, drv
+}
+
+// setupWithStore 同 setup，但把库句柄也交出来（模拟「派生图已落盘、还没回写库」要用）。
+func setupWithStore(t *testing.T) (*media.Service, storage.Driver, *store.SQLite) {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.OpenSQLite(context.Background(), filepath.Join(dir, "meta.db"))
 	if err != nil {
@@ -29,7 +37,7 @@ func setup(t *testing.T) (*media.Service, storage.Driver) {
 	if err != nil {
 		t.Fatalf("建存储根失败: %v", err)
 	}
-	return media.New(st, drv, media.Options{PublicPrefix: "/media/"}), drv
+	return media.New(st, drv, media.Options{PublicPrefix: "/media/"}), drv, st
 }
 
 // wideSample 读 400×300 的宽图样本（派生图探针的源图）。
@@ -181,6 +189,111 @@ func TestDeleteRemovesDerivatives(t *testing.T) {
 	}
 	if _, err := drv.Stat(ctx, asset.StoragePath); err == nil {
 		t.Fatal("删除后原图还在")
+	}
+	// 兜底断言「整棵树为空」：只断言某个具体路径会把命名规则复刻进测试，
+	// 也会漏掉扩展名不同的档位（WebP 的派生图是 .png —— 见下一条用例）。
+	left, err := drv.List(ctx, "")
+	if err != nil {
+		t.Fatalf("列目录失败: %v", err)
+	}
+	if len(left) != 0 {
+		t.Fatalf("删除后仍有残留（期望 0）：%v", left)
+	}
+}
+
+// TestDeleteRemovesDerivativesForWebP 守 F-02：WebP 的派生图是 `.png`，而原图是 `.webp`。
+//
+// ⚠️ 旧实现按**原图扩展名**重算命名（`<词干>_<宽度>.webp`）⇒ 三个路径全部落空，
+//    删除接口返回 204，磁盘上却仍留着 320/768/1600 三个公开可读的 PNG。
+//    这里断言「删完整棵树为空」，而不是断言某个具体文件名 —— 后者只能证明
+//    「实现算出了同一个名字」，证明不了「文件真的没了」。
+func TestDeleteRemovesDerivativesForWebP(t *testing.T) {
+	svc, drv := setup(t)
+	ctx := context.Background()
+	data, err := os.ReadFile(filepath.Join("..", "..", "spec", "testdata", "webp.webp"))
+	if err != nil {
+		t.Skipf("读不到 webp.webp 样本: %v", err)
+	}
+	asset, err := svc.Upload(ctx, model.UploadInput{
+		Filename:    "shot.webp",
+		Data:        data,
+		Derivatives: "sync",
+	})
+	if err != nil {
+		t.Fatalf("上传失败: %v", err)
+	}
+	if asset.Mime != "image/webp" {
+		t.Fatalf("样本应当判成 image/webp，实际 %q", asset.Mime)
+	}
+	if len(asset.Derivatives) == 0 {
+		t.Fatal("WebP 样本应当生成派生图（D3 / D4）")
+	}
+	before, err := drv.List(ctx, "")
+	if err != nil {
+		t.Fatalf("列目录失败: %v", err)
+	}
+	if want := 1 + len(asset.Derivatives); len(before) != want {
+		t.Fatalf("落盘文件数不符：原图 1 ＋ 派生图 %d = %d，实际 %d（%v）",
+			len(asset.Derivatives), want, len(before), before)
+	}
+	if err := svc.Delete(ctx, asset.ID); err != nil {
+		t.Fatalf("删除失败: %v", err)
+	}
+	left, err := drv.List(ctx, "")
+	if err != nil {
+		t.Fatalf("列目录失败: %v", err)
+	}
+	if len(left) != 0 {
+		t.Fatalf("删除 WebP 资产后仍有残留（期望 0）：%v", left)
+	}
+}
+
+// TestDeleteCleansUnrecordedDerivatives 守「文件已落盘、库里还没回写」这条兜底：
+// 异步任务在 Put 之后、UpdateState 之前崩溃，且用户在补扫（10 分钟）之前就删了资产。
+//
+// ⚠️ 兜底只做「同目录 ＋ 同词干前缀」匹配 ⇒ 必须证明它**不会误删同目录的邻居**。
+func TestDeleteCleansUnrecordedDerivatives(t *testing.T) {
+	svc, drv, st := setupWithStore(t)
+	ctx := context.Background()
+	data, err := os.ReadFile(filepath.Join("..", "..", "spec", "testdata", "webp.webp"))
+	if err != nil {
+		t.Skipf("读不到 webp.webp 样本: %v", err)
+	}
+	upload := func(name string) model.Asset {
+		asset, uerr := svc.Upload(ctx, model.UploadInput{
+			Filename:    name,
+			Data:        data,
+			Derivatives: "sync",
+		})
+		if uerr != nil {
+			t.Fatalf("上传 %s 失败: %v", name, uerr)
+		}
+		return asset
+	}
+	victim := upload("victim.webp")
+	neighbour := upload("neighbour.webp")
+
+	// 抹掉 victim 的派生图清单 ⇒ 模拟「文件在盘上、库里的 derivatives 是空的」。
+	if err := st.UpdateState(ctx, victim.ID, model.StatePending, nil, nil); err != nil {
+		t.Fatalf("抹掉派生图清单失败: %v", err)
+	}
+
+	if err := svc.Delete(ctx, victim.ID); err != nil {
+		t.Fatalf("删除失败: %v", err)
+	}
+	left, err := drv.List(ctx, "")
+	if err != nil {
+		t.Fatalf("列目录失败: %v", err)
+	}
+	// 邻居必须原样留着（原图 1 ＋ 派生图 3）。
+	if want := 1 + len(neighbour.Derivatives); len(left) != want {
+		t.Fatalf("兜底误删了邻居或漏删了残留：期望 %d 个文件，实际 %d（%v）",
+			want, len(left), left)
+	}
+	for _, rel := range left {
+		if strings.HasPrefix(filepath.Base(rel), victim.ID) {
+			t.Fatalf("victim 的文件没删干净：%v", rel)
+		}
 	}
 }
 

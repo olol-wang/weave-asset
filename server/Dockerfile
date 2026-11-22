@@ -6,7 +6,12 @@
 #
 # 低配构建机（2 核 2G）想省掉 Go 工具链 ⇒ 用 `Dockerfile.prebuilt`。
 
-FROM golang:1.27-alpine AS build
+# ⚠️ 基础镜像的 **patch 版本写死**，不用浮动的 `golang:1.27`：
+#   · 浮动 tag 会在下次重建时悄悄换工具链 ⇒ 构建不可复现，也可能把刚修掉的 CVE 带回来；
+#   · 1.27.4 起才修掉 GO-2026-6859（net/http 的 MaxBytesReader 竞态可致 panic），
+#     而本服务的上传 / PATCH / 建文件夹三个 handler 都用 MaxBytesReader。
+#   `node scripts/check-supply-chain.mjs` 断言这里的 patch ≥ 安全下限（与 go.mod 的 toolchain 行同一口径）。
+FROM golang:1.27.4-alpine AS build
 WORKDIR /src
 # ⚠️ 容器内直连 proxy.golang.org 常常不通 ⇒ 走国内代理（可用 --build-arg 覆盖）。
 ARG GOPROXY=https://goproxy.cn,direct

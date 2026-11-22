@@ -4,9 +4,9 @@
 
 ## 定位
 
-**weave-asset** —— 资产库（素材库）的**通用库**：一份语言无关的契约（`spec/`，v0.6.1）＋ 一个框架无关的选择器面板（`web/`，lit 3 自定义元素）＋ 一个 Go 参考实现（`server/`，已上 ECS 真机）。
+**weave-asset** —— 资产库（素材库）的**通用库**：一份语言无关的契约（`spec/`，v0.8.0）＋ 一个框架无关的选择器面板（`web/`，lit 3 自定义元素）＋ 一个 Go 参考实现（`server/`，已上 ECS 真机）。
 
-⚠️ 动手前先确认目标是否已存在：面板与服务**都已实现**、面板已发 npm（`latest` 是 `@juzee/weave-asset-picker@0.5.0`；0.6.0 / 0.6.1 代码就绪、未发布），缺口只剩「cms-kny 未接入」这一处（面板↔编辑器的联调已在 weave-editor 的 `/asset-picker` 演示页跑通，含视频/音频与主题跟随；见 `docs/requirements.md` §10 / §12）。
+⚠️ 动手前先确认目标是否已存在：面板与服务**都已实现**、面板已发 npm（`latest` 是 `@juzee/weave-asset-picker@0.5.0`；0.6.0 / 0.6.1 / 0.7.0 / 0.8.0 代码就绪、未发布），缺口只剩「cms-kny 未接入」这一处（面板↔编辑器的联调已在 weave-editor 的 `/asset-picker` 演示页跑通，含视频/音频与主题跟随；见 `docs/requirements.md` §10 / §12）。
 
 ## 先读什么
 
@@ -36,13 +36,15 @@
 | `cd spec/testdata/tools && go run ./gen ../` | 生成契约测试样本（可复现：重跑哈希不变） |
 | `cd spec/testdata/tools && go run ./verify ../` | 验样本本身具备期望性质（20 条断言） |
 | `go -C server build ./...` / `vet ./...` / `test ./...` | Go 实现自检 |
-| `go -C server run ./cmd/contract` | 跑契约向量（53 用例；`-mutations` 跑 36 变异反向控制） |
+| `go -C server run ./cmd/contract` | 跑契约向量（55 用例；`-mutations` 跑 37 变异反向控制） |
 | `go -C server run ./cmd/weave-asset doctor` | 部署期自检（R10 三条；Windows 上 `dc-file-mode` 显式 SKIP） |
-| `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 149 passed ｜ 1 skipped） |
+| `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 152 passed ｜ 1 skipped） |
 | `WA_INTEGRATION_BASE=… WA_INTEGRATION_SECRET=… pnpm -C web test -- test/integration.spec.ts` | 面板 ↔ 真 Go 服务的联调（不设变量则**跳过**，不假装通过） |
 | `git config core.hooksPath .githooks` | **启用推送门禁**（每个 clone 做一次；`core.hooksPath` 是本地配置、不入库） |
-| `node scripts/pre-push.mjs` | 手动跑**推送门禁**：面板三条 ＋ Go 三条（build / vet / test，约 8–10 秒）；`git push --no-verify` 可绕过 |
-| `node scripts/check-release.mjs` | 手动跑**全量门禁**：再加契约向量 53 ＋ 反向控制 36（分钟级）。**改 spec / 动规则开关 / 发版前**必跑 |
+| `node scripts/pre-push.mjs` | 手动跑**推送门禁**：供应链一条 ＋ 面板三条 ＋ Go 三条（build / vet / test，约 10 秒）；`git push --no-verify` 可绕过 |
+| `node scripts/check-release.mjs` | 手动跑**全量门禁**：再加契约向量 55 ＋ 反向控制 37（分钟级）。**改 spec / 动规则开关 / 发版前**必跑 |
+| `node scripts/check-supply-chain.mjs` | 单独跑**供应链版本下限**（Go 工具链 ／ Dockerfile 的 golang patch ／ 面板 devDeps；纯本地解析、毫秒级）。CVE 修复落在这类「代码测试照不到」的地方 ⇒ 它进了 pre-push |
+| `go -C server run golang.org/x/vuln/cmd/govulncheck@latest ./...` | **已知漏洞扫描**（要联网查 vuln DB ⇒ 不进自动门禁，否则数据库一更新就随机变红）；**发版前手动跑** |
 
 ⚠️ 改样本 ⇒ 必须重跑 `gen` ＋ `verify`；改了 `cases.json` ⇒ 要同步 `spec/rules.md` 的对照表（**文档与向量不许脱节**）。
 

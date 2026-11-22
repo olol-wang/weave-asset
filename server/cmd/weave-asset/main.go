@@ -18,6 +18,8 @@
 //	WEAVE_ASSET_CORS_ORIGINS 允许跨域的前端来源（逗号分隔；拓扑 A 必需）
 //	WEAVE_ASSET_MEDIA_CACHE_CONTROL 媒体响应的 Cache-Control（默认公开长缓存；
 //	                         若在网关给 /media/ 加鉴权，必须改成 private, no-store）
+//	WEAVE_ASSET_TRUST_PROXY  1/true ⇒ 访问日志用 X-Real-IP 作调用方地址。
+//	                         ⚠️ 只在确实部署在 nginx 之后才打开（该头可伪造）
 package main
 
 import (
@@ -54,6 +56,11 @@ type config struct {
 	// ⚠️ 媒体默认公开（auth.md §5）。若在 CDN / 网关给 /media/ 加鉴权，
 	//    必须改成 `private, no-store`（或在网关覆写）。
 	MediaCacheControl string
+	// TrustProxy 为 true 时访问日志用 X-Real-IP 作为调用方地址。
+	//
+	// ⚠️ 只在确实部署在反向代理（nginx 的 proxy_set_header X-Real-IP）之后才打开：
+	//    该头客户端可以伪造，直连拓扑下打开会把假 IP 写进审计日志。
+	TrustProxy bool
 }
 
 func main() {
@@ -89,6 +96,7 @@ func loadConfig() (config, error) {
 		Derivatives:  env("WEAVE_ASSET_DERIVATIVES", "async"),
 		// 空串 ⇒ 用 httpapi 的默认值（默认只写一处）。
 		MediaCacheControl: os.Getenv("WEAVE_ASSET_MEDIA_CACHE_CONTROL"),
+		TrustProxy:        envBool("WEAVE_ASSET_TRUST_PROXY"),
 	}
 	if v := os.Getenv("WEAVE_ASSET_MAX_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -122,6 +130,18 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// envBool 解析开关型环境变量：1/true/yes/on 为真，其余（含未设置）为假。
+//
+// ⚠️ 不认识的取值**当假**而不是报错：这些开关都是「默认关闭更安全」的，
+// 一个拼错的 true 不会静默打开信任转发头的口子。
+func envBool(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 // serve 启动 HTTP 服务。
@@ -163,6 +183,19 @@ func serve() error {
 		CORSOrigins: cfg.CORSOrigins,
 		// 空 ⇒ httpapi 默认的公开长缓存；私有化部署改成 private, no-store。
 		MediaCacheControl: cfg.MediaCacheControl,
+		TrustProxyHeaders: cfg.TrustProxy,
+		// 访问日志：**每个**请求一行（含 401/404 与公开媒体读），字段已脱敏。
+		// 同一请求的 asset audit 行带同一个 request_id ⇒ 排障时能串起来（F-10）。
+		RequestLog: func(e httpapi.AccessLog) {
+			slog.Info("access",
+				"request_id", e.RequestID,
+				"method", e.Method,
+				"path", e.Path,
+				"status", e.Status,
+				"duration_ms", e.Duration.Milliseconds(),
+				"remote_ip", e.RemoteIP,
+			)
+		},
 	})
 	slog.Info("资产服务已启动", "listen", cfg.Listen, "media_root", cfg.MediaRoot, "derivatives", cfg.Derivatives)
 

@@ -9,12 +9,16 @@
 package httpapi
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"path"
 	"strconv"
@@ -54,12 +58,40 @@ const (
 	maxBodyBytes  = 64 << 20
 	maxPatchBytes = 64 << 10
 
+	// maxConcurrentUploads 是**同时**处理的上传数上限（内存闸）。
+	//
+	// ⚠️ 每个上传会把整份文件读进内存（≤ maxBodyBytes = 64 MiB）再走魔数 / 解码 / 写盘；
+	//    目标机 2C2G、容器上限 512m ⇒ 不设闸时约 8 个并发上传就能把进程打到 OOM
+	//    （`restart: unless-stopped` 会反复重启）。4 个槽位 ≈ 最多 256 MiB 请求体，
+	//    给派生图与 Go runtime 留出余量。
+	// ⚠️ 这是**服务内部**的闸，与部署层 nginx 的 `limit_conn` / `limit_req` 互补：
+	//    前者防内存，后者防连接数与请求速率（见 deploy/nginx-weave-asset.conf 的注释）。
+	maxConcurrentUploads = 4
+
 	// uploadURLTTL 是直传地址（可覆盖上传）的有效期。
 	uploadURLTTL = 15 * time.Minute
 
 	// ⚠️ scope 的字面量只有 auth 包一处（auth.ScopeRead / auth.ScopeWrite）。
 	//    这里曾经各自抄了一份，改了 auth 那份不会有任何测试变红。
 )
+
+// AccessLog 是一次请求的访问日志条目。
+//
+// ⚠️ 字段全部脱敏：不含令牌、不含查询串、不含文件绝对路径。`Path` 是 URL path
+// （查询串可能有宿主塞进来的敏感参数，一律不记）。
+//
+// ⚠️ 与 `audit()` 的分工：AccessLog 记**每个**请求（含 401/404 与公开媒体读），
+// audit 记**写操作**的业务结果。两者用同一个 `RequestID` 串联 —— 出事时能回答
+// 「谁在什么时候请求了什么、结果如何」，这是审计报告 F-10 的缺口。
+type AccessLog struct {
+	RequestID string
+	Method    string
+	Path      string
+	Status    int
+	Duration  time.Duration
+	// RemoteIP 是调用方地址：默认取连接远端；信任反向代理时取 X-Real-IP。
+	RemoteIP string
+}
 
 // Options 是 HTTP 层配置。
 type Options struct {
@@ -70,8 +102,14 @@ type Options struct {
 	// CORSOrigins 是允许跨域的前端来源（auth.md §4 拓扑 A：浏览器直连服务）。
 	// 空 ⇒ 不发任何 CORS 头（宿主代理拓扑下同源，不需要）。
 	CORSOrigins []string
-	// RequestLog 可选：写一行访问日志（不要记录令牌与绝对路径）。
-	RequestLog func(method, path string, status int)
+	// RequestLog 可选：每个请求写一行访问日志（字段见 AccessLog，已脱敏）。
+	RequestLog func(AccessLog)
+	// TrustProxyHeaders 为 true 时用 `X-Real-IP` 作为调用方地址。
+	//
+	// ⚠️ 只在**确实**部署在同源反向代理（nginx 的 proxy_set_header X-Real-IP）之后
+	// 才打开：该头是客户端可伪造的，直连拓扑下打开会让审计日志记到假 IP。
+	// deploy/nginx-weave-asset.conf 会设置这个头；对应环境变量 WEAVE_ASSET_TRUST_PROXY。
+	TrustProxyHeaders bool
 	// MediaCacheControl 是媒体响应的 Cache-Control 值；空 ⇒ defaultMediaCacheControl。
 	//
 	// ⚠️ 媒体按 URL 公开是**刻意的取舍**（auth.md §5）。若部署方在 CDN / 网关给
@@ -89,9 +127,15 @@ type handler struct {
 	publicPrefix string
 	baseURL      string
 	corsOrigins  []string
-	requestLog   func(method, path string, status int)
+	requestLog   func(AccessLog)
+	// trustProxyHeaders 决定 RemoteIP 是否取 X-Real-IP（见 Options.TrustProxyHeaders）。
+	trustProxyHeaders bool
 	// mediaCacheControl 是媒体响应的 Cache-Control（Options.MediaCacheControl 或默认值）。
 	mediaCacheControl string
+	// uploadSlots 是上传的并发闸（容量 = maxConcurrentUploads）。
+	//
+	// ⚠️ 取到槽位**之后**才读 body：排队中的请求不占内存，这是背压而不是丢请求。
+	uploadSlots chan struct{}
 }
 
 // New 构造 HTTP handler。
@@ -103,6 +147,8 @@ func New(svc *media.Service, drv storage.Driver, verifier *auth.Verifier, opts O
 		baseURL:    opts.BaseURL,
 		corsOrigins: opts.CORSOrigins,
 		requestLog: opts.RequestLog,
+		trustProxyHeaders: opts.TrustProxyHeaders,
+		uploadSlots: make(chan struct{}, maxConcurrentUploads),
 	}
 	h.publicPrefix = normalizePrefix(opts.PublicPrefix)
 	h.mediaCacheControl = opts.MediaCacheControl
@@ -183,9 +229,15 @@ func (h *handler) originAllowed(origin string) bool {
 }
 
 // wrap 是最外层：先做路径安全检查，再交给 mux，并记录访问日志。
+//
+// 每个请求生成一个短 request id：写进 context（供 audit 复用）与访问日志。
+// 这样「一行 access」与「一行 asset audit」能对上同一个请求 —— 审计报告 F-10 的缺口。
 func (h *handler) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w}
+		rid := newRequestID()
+		r = r.WithContext(withRequestID(r.Context(), rid))
+		start := time.Now()
 		if hasDotDot(r.URL.Path) {
 			// 含 ".." 的路径一律 404（不进 mux，避免被重定向到别处）。
 			h.writeError(rec, errs.New(errs.CodeNotFound, nil))
@@ -196,9 +248,59 @@ func (h *handler) wrap(next http.Handler) http.Handler {
 			next.ServeHTTP(rec, r)
 		}
 		if h.requestLog != nil {
-			h.requestLog(r.Method, r.URL.Path, rec.statusCode())
+			h.requestLog(AccessLog{
+				RequestID: rid,
+				Method:    r.Method,
+				Path:      r.URL.Path,
+				Status:    rec.statusCode(),
+				Duration:  time.Since(start),
+				RemoteIP:  clientIP(r, h.trustProxyHeaders),
+			})
 		}
 	})
+}
+
+// requestIDKey 是 context 里 request id 的键（私有类型 ⇒ 不会与别的包撞）。
+type requestIDKey struct{}
+
+// newRequestID 生成 16 位十六进制 id。
+//
+// 不要求密码学强度（只用于日志串联）：crypto/rand 不可用时退回纳秒时间戳，
+// 免得「生成日志 id」这种附带动作让整个请求失败。
+func newRequestID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func withRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestIDKey{}, id)
+}
+
+// requestIDFrom 取当前请求的 id；不在 wrap 之内的调用返回空串。
+func requestIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
+}
+
+// clientIP 取调用方地址。
+//
+// ⚠️ 默认**不信任任何转发头**：X-Real-IP / X-Forwarded-For 都是客户端可伪造的，
+// 直连拓扑下信它等于让攻击者自己填审计日志里的 IP。只有确实处在反向代理之后
+// （Options.TrustProxyHeaders）才读 X-Real-IP（deploy 的 nginx 片段会设置它）。
+func clientIP(r *http.Request, trustProxy bool) string {
+	if trustProxy {
+		if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); ip != "" {
+			return ip
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 // ---------------------------------------------------------------------------
@@ -318,12 +420,33 @@ func parseKinds(raw string) ([]string, error) {
 	return out, nil
 }
 
+// acquireUploadSlot 取一个上传槽位；请求被取消时返回 false（调用方直接返回）。
+//
+// ⚠️ 用**阻塞等待**而不是回一个限流错误：契约里没有「限流」错误码，回 500 会污染
+//    5xx 指标、回 503 又没有稳定 code。阻塞期间不读 body，排队本身不涨内存 ——
+//    这是背压；连接数与速率的上限交给部署层（nginx `limit_conn` / `limit_req`）。
+func (h *handler) acquireUploadSlot(r *http.Request) bool {
+	select {
+	case h.uploadSlots <- struct{}{}:
+		return true
+	case <-r.Context().Done():
+		return false
+	}
+}
+
 func (h *handler) uploadAsset(w http.ResponseWriter, r *http.Request) {
 	claims, err := h.authenticate(r, auth.ScopeWrite)
 	if err != nil {
 		h.writeError(w, err)
 		return
 	}
+	// 鉴权先做（未授权请求不占槽位），再取上传槽位，**然后**才读 body。
+	// 排队期间不读 body ⇒ 内存不随排队长度上涨（背压，不是丢弃）。
+	if !h.acquireUploadSlot(r) {
+		// 请求已被取消（客户端走了）：没有可写的响应对象，直接返回。
+		return
+	}
+	defer func() { <-h.uploadSlots }()
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
@@ -389,11 +512,11 @@ func (h *handler) uploadAsset(w http.ResponseWriter, r *http.Request) {
 		ScopePrefix: auth.NewScope(claims).Prefix(),
 	})
 	if err != nil {
-		h.audit(claims.Subject, "", "asset.upload", errCode(err))
+		h.audit(r.Context(), claims.Subject, "", "asset.upload", errCode(err))
 		h.writeError(w, err)
 		return
 	}
-	h.audit(claims.Subject, asset.ID, "asset.upload", "ok")
+	h.audit(r.Context(), claims.Subject, asset.ID, "asset.upload", "ok")
 	h.writeJSON(w, http.StatusCreated, h.assetResponse(asset))
 }
 
@@ -445,18 +568,18 @@ func (h *handler) patchAsset(w http.ResponseWriter, r *http.Request) {
 	//    顺序：解码/参数（400）→ 授权（404）→ 动库。这样「参数坏」与「越界」的错误码不互串。
 	scope := auth.NewScope(claims)
 	if _, err := h.authorizeAsset(r, scope, id); err != nil {
-		h.audit(claims.Subject, id, "asset.update", errCode(err))
+		h.audit(r.Context(), claims.Subject, id, "asset.update", errCode(err))
 		h.writeError(w, err)
 		return
 	}
 
 	asset, err := h.svc.Patch(r.Context(), id, body.Filename, body.Alt, body.Folder)
 	if err != nil {
-		h.audit(claims.Subject, id, "asset.update", errCode(err))
+		h.audit(r.Context(), claims.Subject, id, "asset.update", errCode(err))
 		h.writeError(w, err)
 		return
 	}
-	h.audit(claims.Subject, id, "asset.update", "ok")
+	h.audit(r.Context(), claims.Subject, id, "asset.update", "ok")
 	h.writeJSON(w, http.StatusOK, h.assetResponse(asset))
 }
 
@@ -474,21 +597,25 @@ func (h *handler) deleteAsset(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	// 与改名同一条口径：越界 ⇒ 404（不泄露存在性），且**在删除之前**判。
 	if _, err := h.authorizeAsset(r, auth.NewScope(claims), id); err != nil {
-		h.audit(claims.Subject, id, "asset.delete", errCode(err))
+		h.audit(r.Context(), claims.Subject, id, "asset.delete", errCode(err))
 		h.writeError(w, err)
 		return
 	}
 	if err := h.svc.Delete(r.Context(), id); err != nil {
-		h.audit(claims.Subject, id, "asset.delete", errCode(err))
+		h.audit(r.Context(), claims.Subject, id, "asset.delete", errCode(err))
 		h.writeError(w, err)
 		return
 	}
-	h.audit(claims.Subject, id, "asset.delete", "ok")
+	h.audit(r.Context(), claims.Subject, id, "asset.delete", "ok")
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *handler) uploadURL(w http.ResponseWriter, r *http.Request) {
-	claims, err := h.authenticate(r, auth.ScopeRead) // 直传 URL 属读操作（auth.md §3）
+	// ⚠️ 授权仍是 asset:read，因为本端点**只返回公开媒体地址**（auth.md §3）。
+	//    它不签发任何可写的东西 —— 改成 asset:write 反而会把「读权限能写」的错觉
+	//    换成「写权限才能拿到一个只读地址」，两种都不对；正确做法是让响应自证只读
+	//    （mode=read-only）并在 spec 里写清 v1 不提供替换能力。
+	claims, err := h.authenticate(r, auth.ScopeRead)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -502,11 +629,12 @@ func (h *handler) uploadURL(w http.ResponseWriter, r *http.Request) {
 	target := uploadTarget{
 		URL:       h.publicURL(asset),
 		ExpiresAt: time.Now().Add(uploadURLTTL).UTC().Truncate(time.Second),
+		Mode:      uploadTargetMode,
 	}
 	if asset.Mime != "" {
 		target.Headers = map[string]string{"Content-Type": asset.Mime}
 	}
-	h.audit(claims.Subject, asset.ID, "asset.upload_url", "ok")
+	h.audit(r.Context(), claims.Subject, asset.ID, "asset.upload_url", "ok")
 	h.writeJSON(w, http.StatusOK, target)
 }
 
@@ -567,11 +695,11 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	path, created, cerr := h.svc.CreateFolder(r.Context(), *body.Path)
 	if cerr != nil {
-		h.audit(claims.Subject, "", "folder.create", errCode(cerr))
+		h.audit(r.Context(), claims.Subject, "", "folder.create", errCode(cerr))
 		h.writeError(w, cerr)
 		return
 	}
-	h.audit(claims.Subject, "", "folder.create", "ok")
+	h.audit(r.Context(), claims.Subject, "", "folder.create", "ok")
 	h.writeJSON(w, http.StatusOK, folderCreated{Path: path, Created: created})
 }
 
@@ -589,11 +717,11 @@ func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if derr := h.svc.DeleteFolder(r.Context(), q.Get("path")); derr != nil {
-		h.audit(claims.Subject, "", "folder.delete", errCode(derr))
+		h.audit(r.Context(), claims.Subject, "", "folder.delete", errCode(derr))
 		h.writeError(w, derr)
 		return
 	}
-	h.audit(claims.Subject, "", "folder.delete", "ok")
+	h.audit(r.Context(), claims.Subject, "", "folder.delete", "ok")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -707,11 +835,24 @@ type assetListResponse struct {
 	NextCursor string          `json:"next_cursor,omitempty"`
 }
 
-// uploadTarget 是直传目标（v1 简化形态：服务端已落盘，这里给出可覆盖上传的地址）。
+// uploadTargetMode 是 UploadTarget.mode 的取值：本版只有「只读」这一种。
+//
+// ⚠️ 为什么要有这个字段：`/assets/{id}/upload-url` 在 v1 **不提供任何写入口**
+// （没有接收 PUT/POST 的路由）。旧描述把它写成「用于替换文件的预签名直传地址」，
+// 集成方照着实现必然失败。`mode=read-only` 让「这是只读目标」在响应里可见，
+// 而不用读完整份 spec 才发现。
+const uploadTargetMode = "read-only"
+
+// uploadTarget 是 `POST /assets/{id}/upload-url` 的响应。
+//
+// v1 的真实语义：`url` 就是该资产的**公开媒体地址**（与列表里的 `url` 相同），
+// `expires_at` 只是「建议何时重新取」的提示值 —— 服务端不校验它，URL 也不过期。
+// 替换/直传能力留待 v2（spec/README.md §6）。
 type uploadTarget struct {
 	URL       string            `json:"url"`
 	ExpiresAt time.Time         `json:"expires_at"`
 	Headers   map[string]string `json:"headers,omitempty"`
+	Mode      string            `json:"mode"`
 }
 
 // folderCreated 是创建文件夹的响应（R14）：created 表示这一次是否真的创建了。
@@ -898,10 +1039,13 @@ func (h *handler) authorizeAsset(r *http.Request, scope auth.Scope, id string) (
 // 审计
 // ---------------------------------------------------------------------------
 
-// audit 记录写操作审计日志：只记 sub / asset_id / 动作 / 时间 / 结果码，
+// audit 记录写操作审计日志：只记 request id / sub / asset_id / 动作 / 结果码，
 // 绝不记令牌、共享密钥或文件绝对路径。
-func (h *handler) audit(sub, assetID, action, result string) {
+//
+// request_id 与访问日志同源（都在 wrap 里生成）⇒ 一个写请求的两行日志能对上。
+func (h *handler) audit(ctx context.Context, sub, assetID, action, result string) {
 	slog.Info("asset audit",
+		"request_id", requestIDFrom(ctx),
 		"sub", sub,
 		"asset_id", assetID,
 		"action", action,

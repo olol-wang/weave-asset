@@ -13,6 +13,12 @@ import (
 // ErrNotFound 表示资产不存在。
 var ErrNotFound = errors.New("store: not found")
 
+// ErrInvalidCursor 表示游标无法解码（客户端给的 `cursor` 不合法）。
+//
+// ⚠️ 它是**调用方输入错误**，不是存储故障：上层必须把它映射成
+// `invalid_request`（errors.md §2「分页参数非法」），而不是 `storage_error`。
+var ErrInvalidCursor = errors.New("store: invalid cursor")
+
 // Store 是元数据持久化接口。
 type Store interface {
 	// Insert 写入一条资产。
@@ -23,6 +29,8 @@ type Store interface {
 	//
 	// 关键词口径（R11）：扫 filename 与 alt 两列，LIKE '%词%'，大小写不敏感，
 	// 不归一化，通配符 % 与 _ 不转义。
+	//
+	// cursor 无法解码 ⇒ ErrInvalidCursor（调用方输入错误，**不是** ErrNotFound）。
 	List(ctx context.Context, f model.ListFilter) (items []model.Asset, total int, nextCursor string, err error)
 	// UpdateMeta 改展示名、alt 与所属素材文件夹；nil 表示该字段不改。不存在返回 ErrNotFound。
 	// 改名不得改动寻址（R2）；改 folder 也不得改动存储路径（R13）—— folder 是逻辑归类。

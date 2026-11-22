@@ -1,8 +1,44 @@
 # weave-asset 契约包（spec）
 
-> **状态：v0.6.1** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
+> **状态：v0.8.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
 > npm 包名与仓库地址待定（只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
+
+> **v0.8.0 变更（minor）**：两处「名不副实」的修补。
+>
+> ① **`upload-url` 不再自称直传**（审计 F-07）。`POST /assets/{id}/upload-url`
+> 在 v1 **没有任何写入口**（服务端没有接收对该 URL 的 PUT/POST 的路由），
+> 原描述「用于替换该文件 / 预签名直传地址（有效期有限）」是错的。现在：
+> - 响应新增**可选**字段 `mode: "read-only"`（`UploadTarget.mode`）；
+> - `url` 的描述改成「公开媒体地址（与 `Asset.url` 相同）」；
+> - `expires_at` 明确为**提示值**（服务端不校验、URL 不过期）；
+> - 授权**仍是 `asset:read`** —— 它确实只返回公开地址，改成 `asset:write` 只是把
+>   一种误导换成另一种。
+> 纯直传 / 替换留待 v2（§6）。
+>
+> ② **令牌有效期上限**（审计 F-09）。`auth.md` §2.1 新增规范性要求
+> **`exp - iat ≤ 900s`**，并新增建议字段 `iat`。服务端对超长 TTL **只 warn 不拒绝**
+> （存量令牌可能没有 `iat`；签发策略属宿主）。
+>
+> - 影响面：`openapi.yaml`（`UploadTarget` ＋ 两处描述）、`auth.md` §2 / §2.1 / §3 / §5 / §6.1。
+> - 判级依据：`mode` 是**新增可选响应字段**（老客户端忽略它、老服务端不返回它都不破坏现有语义）；
+>   TTL 上限只加告警、不改任何 API 结果。两者都不改已有字段的含义或判定 ⇒ 不是 major。
+> - ⚠️ 兼容性：**按旧描述实现了「拿 URL 去替换」的集成方**本来就会失败 ——
+>   这次是把契约改成与实现一致，不是把一个能用的能力拿掉。
+> - 该端点**不进** `cases.json`（runner 白盒、无令牌），行为由 `server/httpapi` 的实现测试覆盖。
+> - 升级要跑：`go -C server run ./cmd/contract`（55）＋ `-mutations`（37）。
+
+> **v0.7.0 变更（minor）**：新增 **R17 `alt` 长度上限** —— 最多 **1000 个 rune**
+> （Unicode 码点，不是字节）；超限 ⇒ `invalid_request{field:"alt", max_length:1000}`。
+> 适用 `POST /assets` 的 multipart `alt` 与 `PATCH /assets/{id}` 的 JSON `alt`，
+> 判定在**副作用之前**（上传在隐式建目录 / 写盘之前、改名在动库之前）。
+> - 影响面：`rules.md` R17 ＋ 对照表、`openapi.yaml` 两个请求体的 `maxLength`、
+>   新向量 `alt-at-limit`（1000 个汉字 ⇒ 接受）＋ `alt-too-long`（1001 rune ⇒ 拒）。
+> - 判级依据：**新增一条带编号的规则**（§5「新增带编号的规则 ⇒ minor」）；
+>   不传 `alt` / 传合法长度的客户端行为一个字都没变。
+> - ⚠️ 兼容性：**发送超长 `alt` 的客户端**从此前「被接受」变成 `400` —— 这是新规则的
+>   边界，不是旧规则语义改变。历史上没有任何契约承诺过 `alt` 无限长。
+> - 升级要跑：`go -C server run ./cmd/contract`（55）＋ `-mutations`（37）。
 
 > **v0.6.1 变更（patch）**：把 `auth.md` §6「目录 ACL」的判定口径**写明**（新增 §6.1），
 > 修正参考实现的读写不一致。

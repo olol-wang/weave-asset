@@ -3,11 +3,22 @@
  *
  * ⚠️ 为什么把「快」与「全」分开：
  *   - 每次推送跑「快」：面板三条 ＋ Go 的 build/vet/test。约 8–10 秒。
- *   - 发版 / 改 spec 跑「全」：再加契约向量（53）与反向控制（36 变异）。
+ *   - 发版 / 改 spec 跑「全」：再加契约向量（55）与反向控制（37 变异）。
  *     变异要跑 36 遍全量用例，分钟级 —— 放进入每次推送只会让人开始用 --no-verify。
  *
  * ⚠️ 两侧都**不静默跳过**：缺工具就报错退出。跳过等于「看起来跑过了」。
  */
+
+/**
+ * 供应链版本下限 —— 纯本地解析（不联网），毫秒级，所以进每次推送。
+ *
+ * ⚠️ 为什么它必须进 pre-push：CVE 的修复落点是「toolchain 行 / Dockerfile 的镜像 tag /
+ *    面板 devDeps」这类**代码测试照不到的地方** —— 被回退后 `pnpm test` 与 `go test`
+ *    依旧全绿。见 scripts/check-supply-chain.mjs 的口径说明。
+ */
+export const SUPPLY_CHAIN_STEPS = [
+  ['供应链 · 版本下限（Go 工具链 ／ 构建镜像 ／ 面板 devDeps）', 'node scripts/check-supply-chain.mjs'],
+]
 
 /** 面板（web/）的三条。 */
 export const PANEL_STEPS = [
@@ -36,6 +47,6 @@ export const GO_STEPS = [
  *    它们是「改 spec / 发版 / 动规则开关」时的动作，不是每次推送。
  */
 export const CONTRACT_STEPS = [
-  ['契约 · 向量（53 用例）', 'go -C server run ./cmd/contract'],
-  ['契约 · 反向控制（36 变异）', 'go -C server run ./cmd/contract -mutations'],
+  ['契约 · 向量（55 用例）', 'go -C server run ./cmd/contract'],
+  ['契约 · 反向控制（37 变异）', 'go -C server run ./cmd/contract -mutations'],
 ]

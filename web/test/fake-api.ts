@@ -61,6 +61,13 @@ export interface FakeBackendOptions {
   uploadFailFirstN?: number
   /** 上传的人为延迟（毫秒）。配合 `init.signal` 用来验「取消」。 */
   uploadDelayMs?: number
+  /**
+   * 列表端点（`GET /assets` 与 `GET /folders`）的人为延迟（毫秒）。
+   *
+   * ⚠️ 并发导航的用例靠它制造「请求还在飞」的窗口：没有它，假后端的响应
+   *    在同一微任务里就回来了，`await settle()` 天然串行 ⇒ 抓不到竞态。
+   */
+  listDelayMs?: number
   /** PATCH 要返回的错误。 */
   patchFailWith?: { status: number; code: string; message?: string; detail?: Record<string, unknown> }
   /** 删除资产要返回的错误。 */
@@ -102,6 +109,13 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
   const pageSize = options.pageSize ?? 50
   /** 上传尝试次数（`uploadFailFirstN` 用）。 */
   let uploadAttempts = 0
+
+  /** 列表端点的人为延迟（并发导航用例要制造「请求在飞」的窗口）。 */
+  const listDelay = async (): Promise<void> => {
+    if (options.listDelayMs) {
+      await new Promise<void>((resolve) => setTimeout(resolve, options.listDelayMs))
+    }
+  }
 
   const fetchImpl: FetchLike = async (input, init) => {
     const method = init?.method ?? 'GET'
@@ -145,6 +159,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
           // R16：给了 kind ⇒ 只返回子树里有匹配资产的文件夹。
           .filter((folder) => (kinds.length ? folder.asset_count > 0 : true))
         const body: FolderList = { items }
+        await listDelay()
         return jsonResponse(200, body)
       }
 
@@ -266,6 +281,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
       const page = filtered.slice(start, start + limit)
       const next = start + limit < filtered.length ? String(start + limit) : null
       const body: AssetList = { items: page, total: filtered.length, next_cursor: next }
+      await listDelay()
       return jsonResponse(200, body)
     }
 

@@ -24,9 +24,6 @@ type SQLite struct {
 	db *sql.DB
 }
 
-// errInvalidCursor 表示游标无法解码。
-var errInvalidCursor = errors.New("store: invalid cursor")
-
 // schemaVersion 是当前库结构版本，落在 SQLite 的 `PRAGMA user_version` 里。
 //
 //	0 ⇒ v0.4.0 及之前的库（assets 没有 folder 列、没有 folders 表）
@@ -105,15 +102,34 @@ const assetColumns = `id, storage_path, filename, mime, byte_size, width, height
 // ⇒ 打开库时统一设一个等待窗口：读等写、写等读都在这条链上解决。
 const busyTimeoutMS = 5000
 
-// dsn 给库路径补上 busy_timeout 参数。
+// maxOpenConns 是文件库的连接池上限。
+//
+// ⚠️ 只有在 WAL 下才敢放开：回滚日志模式里写事务会挡住读，多开连接只是让更多
+// 请求一起在 busy_timeout 上排队；WAL 下读写互不阻塞，连接池才有意义。
+// SQLite 仍然只有一个写者（写事务串行），所以这不是「调大就更能写」。
+const maxOpenConns = 8
+
+// dsn 给库路径补上 pragma 参数。
+//
+// 三个 pragma 各自解决一件不同的事：
+//   - busy_timeout：撞锁时等待而不是立刻失败（动机见上）；
+//   - journal_mode(WAL)：读不阻塞写、写不阻塞读。回滚日志模式下，派生图回写
+//     （一次短 UPDATE）会挡住期间所有列表/详情查询，表现为毫秒级延迟毛刺；
+//   - synchronous(NORMAL)：WAL 下只在 checkpoint 时 fsync。掉电可能丢最后几个
+//     事务，但**不会损坏库**（WAL 的崩溃恢复保证）。素材元数据这个等级够用；
+//     要零丢失改成 FULL，代价是每次提交一次 fsync。
 //
 // ⚠️ `:memory:` 原样返回：它是驱动的特殊名字，拼 `?` 之后就不是内存库了；
-// 而且内存库本来就把连接池收到 1，不存在锁竞争。
+// 而且内存库本来就把连接池收到 1，不存在锁竞争，WAL 也无意义。
+// ⚠️ 调用方自带 `?` 时原样返回（由调用方接管 DSN）—— 那意味着 WAL **不保证**，
+// 属于测试或特殊部署；生产走默认路径。
 func dsn(path string) string {
 	if path == ":memory:" || strings.Contains(path, "?") {
 		return path
 	}
-	return path + "?_pragma=busy_timeout(" + strconv.Itoa(busyTimeoutMS) + ")"
+	return path + "?_pragma=busy_timeout(" + strconv.Itoa(busyTimeoutMS) + ")" +
+		"&_pragma=journal_mode(WAL)" +
+		"&_pragma=synchronous(NORMAL)"
 }
 
 // OpenSQLite 打开（或创建）SQLite 数据库并建表。
@@ -129,6 +145,10 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 	if path == ":memory:" {
 		// 内存库每条连接各是一个独立库（"no such table"）⇒ 连接池必须收缩到 1。
 		db.SetMaxOpenConns(1)
+	} else {
+		// 文件库：WAL 下读写不互斥 ⇒ 连接池放开（写仍然串行，见 maxOpenConns）。
+		db.SetMaxOpenConns(maxOpenConns)
+		db.SetMaxIdleConns(maxOpenConns)
 	}
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
@@ -894,19 +914,19 @@ func encodeCursor(createdAt int64, id string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(raw))
 }
 
-// decodeCursor 解码游标；失败返回 errInvalidCursor（消息为 "store: invalid cursor"）。
+// decodeCursor 解码游标；失败返回 ErrInvalidCursor（调用方要把它映射成 invalid_request）。
 func decodeCursor(s string) (cursor, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil {
-		return cursor{}, errInvalidCursor
+		return cursor{}, ErrInvalidCursor
 	}
 	parts := strings.SplitN(string(raw), "\n", 2)
 	if len(parts) != 2 || parts[1] == "" {
-		return cursor{}, errInvalidCursor
+		return cursor{}, ErrInvalidCursor
 	}
 	ns, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil {
-		return cursor{}, errInvalidCursor
+		return cursor{}, ErrInvalidCursor
 	}
 	return cursor{createdAt: ns, id: parts[1]}, nil
 }

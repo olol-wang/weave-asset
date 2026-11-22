@@ -197,7 +197,16 @@ pnpm build       # ESM + IIFE + d.ts
 
 **已发布**：`@juzee/weave-asset-picker@0.5.0`（2026-11-21，`latest`，MIT；选择器 ＋ 素材管理器，详见下节）。
 更早的 `0.4.0` 仍是可用的历史版本（**不含** 0.4.1 / 0.4.2 的缺陷修复 —— 那两个版本从未上线）。
-⚠️ `0.6.0` / `0.6.1` **都还没发**：registry 上的 `latest` 仍是 0.5.0。
+⚠️ `0.6.0` / `0.6.1` / `0.7.0` / `0.8.0` **都还没发**：registry 上的 `latest` 仍是 0.5.0。
+
+**0.8.0（代码就绪，未发布）**：契约同步到 **spec 0.8.0**（`upload-url` 语义澄清 ＋ 令牌 TTL 上限）。
+面板**没有行为变化** —— 它从不调用 `upload-url`，也不签令牌；版本号跟 spec 走是 D11「单仓单版本」的要求。
+同一轮的服务端修复（不在面板产物里）：访问日志接线（每个请求一行，带 `request_id`）、
+SQLite 开 WAL（同机并发基准约 40×）、供应链版本下限门禁。
+
+**0.7.0（代码就绪，未发布）**：契约同步到 **spec 0.7.0**（新增 R17：`alt` ≤ 1000 rune）。
+面板**没有行为变化** —— 它上传时不发 `alt`、改名对话框也只发 `filename`，所以这条只影响直接调
+API 的宿主；版本号跟 spec 走是 D11「单仓单版本」的要求。
 
 **0.6.1（代码就绪，未发布）**：契约同步到 **spec 0.6.1**，面板与实现各收口一处：
 
@@ -240,10 +249,10 @@ registry 上的版本表没有变化 ⇒ 拒绝动作只清了队列，没有发
 
 发布前检查：
 
-1. `pnpm typecheck`（0 错误）＋ `pnpm test`（149 passed ｜ 1 skipped；带上联调环境变量则 150）＋ `pnpm build`
+1. `pnpm typecheck`（0 错误）＋ `pnpm test`（152 passed ｜ 1 skipped；带上联调环境变量则 153）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
-3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.6.1**（与 spec 同步；0.5.0 起面板版本跟 spec 走）
+3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.8.0**（与 spec 同步；0.5.0 起面板版本跟 spec 走）
 4. ⚠️ `<script>` 分发要**自托管**产物（走 unpkg/jsdelivr 会违反 N9）
 
 ⚠️ **直发是不行的**（实测），本包走的是「暂存 → 浏览器批准」两步：

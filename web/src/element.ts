@@ -492,8 +492,22 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 在途的那一轮资产加载（没有则 null）。 */
   private pending: Promise<void> | null = null
+  /** 在途的资产加载对应的参数指纹（只有**完全一致**才复用，见 `fetchAssets`）。 */
+  private pendingKey = ''
+  /**
+   * 资产列表请求的代际号。
+   *
+   * ⚠️ 导航（文件夹 / 翻页 / 搜索 / 排序）会让在途请求**过期**：旧响应到达时必须
+   *    整条丢弃，否则会把旧目录的内容写进新目录（面包屑是 B、网格是 A）。
+   *    每次发起新请求自增；响应到达时比对，不相等就不写 state、也不清 loading。
+   */
+  private listSeq = 0
   /** 在途的那一轮文件夹加载。 */
   private pendingFolders: Promise<void> | null = null
+  /** 在途的文件夹加载对应的参数指纹。 */
+  private pendingFoldersKey = ''
+  /** 文件夹列表请求的代际号（与 `listSeq` 独立，两者各丢各的过期响应）。 */
+  private foldersSeq = 0
 
   /**
    * 排队中的「属性变更 → 重新加载」。
@@ -725,6 +739,14 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 重新拉第一页（资产 ＋ 文件夹）。 */
   async reload(): Promise<void> {
+    /*
+     * 重新加载 = 「要最新的」⇒ 在途的那一轮作废。
+     *
+     * ⚠️ 只清 state 不够：`fetchAssets` 会在「同参数且仍有 pending」时复用旧请求，
+     *    上传 / 改名 / 删除之后就会看到**变更前**的列表。代际号必须在这里也自增，
+     *    否则旧响应的 `seq !== listSeq` 不成立，它仍会写进 state。
+     */
+    this.invalidatePendingLists()
     this.items = []
     this.folders = []
     this.total = 0
@@ -732,6 +754,20 @@ export class WeaveAssetPickerElement extends LitElement {
     this.errorText = ''
     this.activeIndex = 0
     await this.fetchAll()
+  }
+
+  /**
+   * 让在途的列表请求全部作废：下一次 `fetchAssets` / `fetchFolders` 一定发新请求。
+   *
+   * 只置空 pending 是不够的 —— 旧响应的 `seq` 仍等于 `listSeq`，它照样会写 state。
+   */
+  private invalidatePendingLists(): void {
+    this.listSeq += 1
+    this.foldersSeq += 1
+    this.pending = null
+    this.pendingKey = ''
+    this.pendingFolders = null
+    this.pendingFoldersKey = ''
   }
 
   /**
@@ -861,8 +897,12 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 拉一页资产（首页 / 翻页）。 */
   private fetchAssets(): Promise<void> {
-    // 已经在拉 ⇒ 同一轮，直接复用（别并发打两次）。
-    if (this.pending) return this.pending
+    const key = this.listKey()
+    // 同一组参数已经在飞 ⇒ 复用（别并发打两次）。
+    // ⚠️ 判据必须是**参数指纹**：只判 `pending` 会把「刚切到另一个文件夹」也当成
+    //    同一轮，于是新目录的请求永远发不出去，旧响应还会把内容盖回来（F-01）。
+    if (this.pending && this.pendingKey === key) return this.pending
+    const seq = ++this.listSeq
     this.loading = true
     const run = this.client()
       .list({
@@ -881,19 +921,46 @@ export class WeaveAssetPickerElement extends LitElement {
         order: this.order,
       })
       .then((pageResult) => {
+        // 过期响应：导航已经变过 ⇒ 整条丢弃（items / total / errorText 都不写）。
+        if (seq !== this.listSeq) return
         this.items = pageResult.items
         this.total = pageResult.total
         this.errorText = ''
       })
       .catch((caught: unknown) => {
+        if (seq !== this.listSeq) return
         this.fail(caught)
       })
       .finally(() => {
+        // ⚠️ 只有当前这一代有资格清在途状态：旧请求的 finally 会先于新请求完成，
+        //    若它也清，会把新请求的 loading / pending 一起抹掉。
+        if (seq !== this.listSeq) return
         this.loading = false
         this.pending = null
+        this.pendingKey = ''
       })
     this.pending = run
+    this.pendingKey = key
     return run
+  }
+
+  /**
+   * 资产列表的参数指纹。
+   *
+   * ⚠️ 必须覆盖**所有**会改变请求内容的字段：漏一个，那个字段上的切换就会
+   *    被误判成「同一轮」而复用旧响应。
+   */
+  private listKey(): string {
+    return JSON.stringify([
+      this.activeKind,
+      this.query,
+      this.prefix,
+      this.folder,
+      this.pageIndex,
+      this.sort,
+      this.order,
+      this.pageSize,
+    ])
   }
 
   /** 拉当前文件夹的直接子级（R16）。搜索态不显示文件夹块。 */
@@ -902,20 +969,27 @@ export class WeaveAssetPickerElement extends LitElement {
       this.folders = []
       return Promise.resolve()
     }
-    if (this.pendingFolders) return this.pendingFolders
+    const key = `${this.folder}\u0000${this.activeKind}`
+    if (this.pendingFolders && this.pendingFoldersKey === key) return this.pendingFolders
+    const seq = ++this.foldersSeq
     const run = this.client()
       .listFolders({ parent: this.folder, kind: this.activeKind || undefined })
       .then((list) => {
+        if (seq !== this.foldersSeq) return
         this.folders = list.items
       })
       .catch(() => {
         // 文件夹列表失败不该把整个面板打成错误态：资产还能选。
+        if (seq !== this.foldersSeq) return
         this.folders = []
       })
       .finally(() => {
+        if (seq !== this.foldersSeq) return
         this.pendingFolders = null
+        this.pendingFoldersKey = ''
       })
     this.pendingFolders = run
+    this.pendingFoldersKey = key
     return run
   }
 
@@ -1033,7 +1107,7 @@ export class WeaveAssetPickerElement extends LitElement {
     if (target instanceof HTMLElement) target.focus()
   }
 
-  /** 用户取消（Esc / 点遮罩 / 取消按钮）。 */
+  /** 用户取消（Esc / 取消按钮 / 右上角 ×）。⚠️ 点遮罩**不会**走到这里（D18：遮罩关不掉任何一层）。 */
   private cancelModal(): void {
     if (!this.modalOpen) return
     this.closeModal()

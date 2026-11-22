@@ -4,7 +4,9 @@
 package auth
 
 import (
+	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -19,6 +21,16 @@ const (
 	ScopeWrite = "asset:write"
 )
 
+// maxTokenTTL 是建议的令牌有效期上限（auth.md §2）。
+//
+// 鉴权是无状态的：没有吊销名单、没有 introspection ⇒ 令牌一旦签发，在 `exp`
+// 之前服务端**无法收回**。宿主降权或停用用户后，这段窗口就是「仍然可写」的
+// 残留时间 ⇒ 15 分钟是个务实的上限。
+//
+// ⚠️ 这里只**告警不拒绝**：存量令牌可能压根没有 `iat`，拒绝会让它们立刻失效；
+// 而且这属于宿主签发策略，服务端不该单方面把可用的令牌判死。
+const maxTokenTTL = 15 * time.Minute
+
 // Claims 是已验签的令牌声明。
 type Claims struct {
 	// Subject 是宿主用户 id，仅用于审计，服务不解释它。
@@ -29,6 +41,8 @@ type Claims struct {
 	Folder string
 	// ExpiresAt 是过期时间。
 	ExpiresAt time.Time
+	// IssuedAt 是签发时间；令牌没带 `iat` 时为零值（存量令牌）。
+	IssuedAt time.Time
 }
 
 // tokenClaims 是令牌里的声明。
@@ -41,6 +55,11 @@ type tokenClaims struct {
 // Verifier 验签 HS256 JWT。
 type Verifier struct {
 	secret []byte
+	// warnedTTL 记录已经告警过的「主体 + TTL」组合。
+	//
+	// ⚠️ 不记录会让一个 24h 令牌在有效期内**每个请求**都打一行 warn，
+	// 把访问日志与审计行淹掉（真正的取证信息反而被冲掉）。
+	warnedTTL sync.Map
 }
 
 // NewVerifier 造一个验签器。共享密钥不入库、不进仓库。
@@ -70,12 +89,48 @@ func (v *Verifier) Verify(token string) (Claims, error) {
 	if tc.ExpiresAt != nil {
 		exp = tc.ExpiresAt.Time
 	}
-	return Claims{
+	issued := time.Time{}
+	if tc.IssuedAt != nil {
+		issued = tc.IssuedAt.Time
+	}
+	claims := Claims{
 		Subject:   tc.Subject,
 		Scopes:    tc.Scope,
 		Folder:    strings.Trim(tc.Folder, "/"),
 		ExpiresAt: exp,
-	}, nil
+		IssuedAt:  issued,
+	}
+	v.warnIfLongTTL(claims)
+	return claims, nil
+}
+
+// warnIfLongTTL 对超过 maxTokenTTL 的令牌打一行 warn（不拒绝，理由见 maxTokenTTL）。
+//
+// ⚠️ 令牌没带 `iat` 时**不告警**：算不出 TTL，而且那是存量令牌的合法形状
+// （auth.md §2 里 `iat` 是建议字段，不是必填）。
+func (v *Verifier) warnIfLongTTL(c Claims) {
+	if c.IssuedAt.IsZero() || c.ExpiresAt.IsZero() {
+		return
+	}
+	ttl := c.ExpiresAt.Sub(c.IssuedAt)
+	if ttl <= maxTokenTTL {
+		return
+	}
+	key := ttlWarnKey{subject: c.Subject, ttlSeconds: int64(ttl.Seconds())}
+	if _, loaded := v.warnedTTL.LoadOrStore(key, struct{}{}); loaded {
+		return
+	}
+	slog.Warn("令牌有效期超过建议上限（auth.md §2：exp - iat ≤ 900s）—— 无状态鉴权下，降权/停用在令牌到期前不生效",
+		"sub", c.Subject,
+		"ttl_seconds", int64(ttl.Seconds()),
+		"max_ttl_seconds", int64(maxTokenTTL.Seconds()),
+	)
+}
+
+// ttlWarnKey 是「已经为谁的超长 TTL 告过警」的键。
+type ttlWarnKey struct {
+	subject    string
+	ttlSeconds int64
 }
 
 // HasScope 判断是否具备某个 scope。

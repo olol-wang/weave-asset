@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: weave-asset API
-  version: 0.6.0
+  version: 0.8.0
   summary: 资产库（素材库）服务契约 —— 语言无关
   description: |
     **这份 OpenAPI 是契约，不是实现文档。**
@@ -141,7 +141,9 @@ paths:
       description: |
         服务端收下整个文件并落盘，返回资产。
         校验顺序固定（rules.md R5）：**魔数 → 二次解码 → 体积 → EXIF 剥离 → 派生图**。
-        ⚠️ 大文件建议改用直传（`/assets/{id}/upload-url`），避免占满宿主带宽。
+        ⚠️ **本版没有客户端直传**：大文件仍须经本端点上传；
+        `/assets/{id}/upload-url` 只返回公开媒体地址（`mode: read-only`），**不能写入**。
+        纯直传留待 v2（spec/README.md §6）。
       requestBody:
         required: true
         content:
@@ -155,7 +157,8 @@ paths:
                   format: binary
                 alt:
                   type: string
-                  description: 替代文本
+                  maxLength: 1000
+                  description: 替代文本（R17：最多 1000 个 **rune**，不是字节；超限 ⇒ `invalid_request{field:alt}`）
                 filename:
                   type: string
                   description: 展示名（会被清洗 R9；**不参与寻址** R2）
@@ -234,6 +237,8 @@ paths:
                   type: string
                 alt:
                   type: string
+                  maxLength: 1000
+                  description: 替代文本（R17：最多 1000 个 **rune**；超限 ⇒ `invalid_request{field:alt}`）
                 folder:
                   type: string
                   description: 目标文件夹路径（R13 规范化后精确匹配）；空串 = 移到根
@@ -276,12 +281,15 @@ paths:
       tags: [upload]
       summary: 取直传 URL（两段式上传）
       description: |
-        直传流程：
-        1. `POST /assets`（multipart 带上文件，但服务端**只登记元数据**）—— ⚠️ 见下方说明。
+        **v1 只返回该资产的公开媒体地址**（与列表 / 详情里的 `url` 完全相同），
+        外加一个提示性的 `expires_at` 与 `mode: "read-only"`。
 
-        ⚠️ **本版的直传是 v1 简化形态**：服务端先按 multipart 收到文件并落盘，
-        再返回「已就绪」；`upload-url` 用于**替换**该文件（宿主已有大文件在客户端时）。
-        纯直传（不经服务端中转）留待 v2，见 spec/README.md §6。
+        ⚠️ **本端点不提供任何写入口**：服务端没有接收对该 URL 的 `PUT` / `POST` 的路由，
+        `expires_at` 服务端也不校验（它是公开媒体地址，本身不过期）。
+        把「客户端直传大文件」误当成已经实现，是这一版最容易踩的坑 ——
+        纯直传 / 替换能力留待 v2，见 spec/README.md §6。
+
+        用途：宿主已经持有资产 id、只想取地址时少查一次列表。
       responses:
         '200':
           description: OK
@@ -561,15 +569,26 @@ components:
       properties:
         url:
           type: string
-          description: 预签名直传地址（有效期有限）
+          description: |
+            该资产的**公开媒体地址**（与 `Asset.url` 相同）。
+            ⚠️ v1 **不接受**向它写入；替换 / 直传能力留待 v2。
         headers:
           type: object
           additionalProperties:
             type: string
-          description: 直传时必须带上的请求头（如 Content-Type）
+          description: 元数据提示（当前只有 `Content-Type`）；**不要**据此发起上传
         expires_at:
           type: string
           format: date-time
+          description: |
+            **提示值**：建议客户端在此之后重新取一次。
+            ⚠️ 服务端**不校验**它，`url` 也不会因此失效（它就是公开媒体地址）。
+        mode:
+          type: string
+          enum: [read-only]
+          description: |
+            v1 固定为 `read-only`：本响应代表**只读**目标，没有任何写入口。
+            新增于 v0.8.0，是**可选**字段 —— 老服务端不返回它时，客户端应按只读处理。
 
     Error:
       type: object

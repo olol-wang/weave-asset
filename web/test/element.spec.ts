@@ -2100,6 +2100,90 @@ describe('面板 · 素材文件夹（R13 / R14 / R16）', () => {
   })
 })
 
+describe('面板 · 并发导航（在途请求不许盖掉新意图，F-01）', () => {
+  /**
+   * 本组用例都靠 `listDelayMs` 制造「请求还在飞」的窗口。
+   *
+   * ⚠️ 没有它，假后端的响应在同一微任务里就回来了，`await settle()` 天然串行 ⇒
+   *    116 条既有用例（含导航类）全都抓不到这个竞态。
+   */
+  it('在途时切文件夹：新请求必须发出去，旧响应不得覆盖新目录', async () => {
+    const backend = createFakeBackend({
+      folders: ['a', 'b'],
+      assets: [
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2AA01', filename: 'a.png', folder: 'a' }),
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2BB01', filename: 'b.png', folder: 'b' }),
+      ],
+      listDelayMs: 30,
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const folderTile = (name: string) =>
+      Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.folder__open') ?? []).find(
+        (node) => node.querySelector('.folder__name')?.textContent === name,
+      ) as HTMLButtonElement
+
+    // ⚠️ 两次点击之间**不 await**：第一次导航的请求还在飞，第二次必须自己发请求。
+    folderTile('a').click()
+    folderTile('b').click()
+    await settle(el)
+
+    const folders = assetCalls(backend.calls).map((call) => paramOf(call, 'folder'))
+    expect(folders).toContain('a')
+    // 旧实现：`pending` 被复用 ⇒ 连一条 `folder=b` 都没发出去，网格停在 a.png。
+    expect(folders.at(-1)).toBe('b')
+    expect(el.shadowRoot?.querySelector('.crumbs')?.textContent).toContain('b')
+    expect(el.shadowRoot?.textContent).toContain('b.png')
+    expect(el.shadowRoot?.textContent).not.toContain('a.png')
+  })
+
+  it('在途时再翻一页：最后一页必须自己发请求，旧页响应不得覆盖', async () => {
+    const backend = createFakeBackend({
+      assets: [
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2P001', filename: 'first.png' }),
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2P002', filename: 'second.png' }),
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2P003', filename: 'third.png' }),
+      ],
+      listDelayMs: 30,
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, limit: 1 })
+
+    // 分页组里按钮顺序是「首页 / 上一页 / 下一页 / 末页」（中间夹着跳页输入框）。
+    const nextPage = () =>
+      el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.pager__group .btn--icon')[2] as HTMLButtonElement
+
+    nextPage().click()
+    await el.updateComplete // 只等渲染刷完，**不等数据**（请求还在飞）
+    nextPage().click()
+    await settle(el)
+
+    const offsets = assetCalls(backend.calls).map((call) => paramOf(call, 'offset'))
+    expect(offsets).toContain('1')
+    expect(offsets.at(-1)).toBe('2')
+    expect(el.shadowRoot?.textContent).toContain('third.png')
+    expect(el.shadowRoot?.textContent).not.toContain('second.png')
+  })
+
+  it('手动 reload 时，同参数的在途请求必须作废重发（上传 / 删除后的刷新）', async () => {
+    const backend = createFakeBackend({
+      folders: ['a'],
+      assets: [makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2R001', filename: 'a.png', folder: 'a' })],
+      listDelayMs: 30,
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    ;(el.shadowRoot?.querySelector('.folder__open') as HTMLButtonElement).click()
+    // ⚠️ 不 await：这次导航还在飞。reload 的语义是「要最新的」⇒ 必须另发一条，
+    //    否则上传 / 改名 / 删除之后看到的是变更前的列表。
+    void el.reload()
+    await settle(el)
+
+    const folderCalls = assetCalls(backend.calls).filter((call) => paramOf(call, 'folder') === 'a')
+    expect(folderCalls.length).toBe(2)
+    expect(paramOf(lastAssetCall(backend.calls), 'folder')).toBe('a')
+  })
+})
+
 describe('面板 · 管理动作（allow-manage + canDelete，ADR-0006）', () => {
   const one = () => makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2MG01', filename: 'target.png' })
 
