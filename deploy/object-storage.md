@@ -34,6 +34,25 @@
 
 三家共用同一段代码路径：`local` 由服务自己发字节，`oss` / `obs` 只回 302。
 
+#### ⚠️ Endpoint 用**内网**，PUBLIC_BASE 用**外网**（配错就是白烧流量）
+
+浏览器永远不会访问 `WEAVE_ASSET_OSS_ENDPOINT` —— 它只给**服务自己**用（写入、补扫、复算）。
+所以：
+
+| 变量 | 该填 | 理由 |
+| --- | --- | --- |
+| `WEAVE_ASSET_OSS_ENDPOINT` | 同地域**内网** endpoint，如 `https://oss-cn-beijing-internal.aliyuncs.com` | 服务与桶同地域时走内网，**不计外网流量费**、也不占那 3M 上行 |
+| `WEAVE_ASSET_OSS_PUBLIC_BASE` | 外网**桶域名**或**自定义 CNAME 域名**，如 `https://juzee-public.oss-cn-beijing.aliyuncs.com` | 302 的 `Location` 要发给浏览器，必须是公网可达的域名 |
+
+⚠️ 内网 endpoint 只对**同地域**的 ECS 有效；跨地域或本机开发请用外网 endpoint（`oss-cn-<region>.aliyuncs.com`），
+否则会连不上而不是走慢。
+
+⚠️ 用自定义 CNAME 域名当 `PUBLIC_BASE` 有个额外好处：以后接 CDN 只改 DNS，**正文里的 `/media/…` 一个字都不用动**；
+前提是该域名已解析到桶且 HTTPS 证书配好。
+
+⚠️ 桶的**读写权限**必须是「公共读」（私有桶请改走签名模式，把 `PUBLIC_BASE` 留空）。桶是私有时，
+302 把浏览器送到桶会拿到 403 —— 这个错在服务端日志里看不出来，只在浏览器 Network 面板里。
+
 ⚠️ `WEAVE_ASSET_MEDIA_CACHE_CONTROL` 若改过，两边要一致：302 之后响应头只能在**写入对象时**固化，
 服务侧那份用于 302 本身的缓存，桶里那份用于最终字节。
 
