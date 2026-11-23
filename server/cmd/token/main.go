@@ -2,7 +2,7 @@
 //
 // 服务**只验签、不管用户**（auth.md §1）⇒ 令牌一律由宿主签发。
 // 这个命令是**开发 / 运维自测**用的 helper：真实宿主按自己的方式签即可
-// （声明结构见 `spec/auth.md` §2：`sub` / `scope` / `folder` / `exp`）。
+// （声明结构见 `spec/auth.md` §2：`sub` / `scope` / `storage_prefix` / `iat` / `exp`）。
 package main
 
 import (
@@ -19,13 +19,21 @@ func main() {
 	secret := flag.String("secret", os.Getenv("WEAVE_ASSET_SECRET"), "HS256 共享密钥（也可用 WEAVE_ASSET_SECRET）")
 	scopes := flag.String("scopes", "asset:read,asset:write", "scope 列表（逗号分隔）")
 	subject := flag.String("sub", "u_dev", "宿主用户 id（仅用于审计，服务不解释它）")
-	folder := flag.String("folder", "", "目录前缀限制（空 ＝ 全部目录）")
+	prefix := flag.String("storage-prefix", "", "**存储目录**前缀限制（形如 2026/11；空 ＝ 全部目录）")
+	legacyFolder := flag.String("folder", "", "已废弃：请改用 -storage-prefix（保留是为了不打断旧脚本）")
 	ttl := flag.Duration("ttl", time.Hour, "令牌有效期")
 	flag.Parse()
 
 	if *secret == "" {
 		fmt.Fprintln(os.Stderr, "缺少密钥：给 -secret 或设 WEAVE_ASSET_SECRET")
 		os.Exit(2)
+	}
+	// 旧名兼容：给 -folder 也认，但要明确告诉人「它约束的是存储目录，不是素材文件夹」。
+	if *legacyFolder != "" {
+		fmt.Fprintln(os.Stderr, "⚠️ -folder 已废弃：它约束的是**存储目录前缀**（不是素材文件夹），请改用 -storage-prefix")
+		if *prefix == "" {
+			*prefix = *legacyFolder
+		}
 	}
 	scopeList := make([]string, 0, 4)
 	for _, s := range strings.Split(*scopes, ",") {
@@ -38,8 +46,8 @@ func main() {
 		"scope": scopeList,
 		"exp":   time.Now().Add(*ttl).Unix(),
 	}
-	if *folder != "" {
-		claims["folder"] = *folder
+	if *prefix != "" {
+		claims["storage_prefix"] = *prefix
 	}
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(*secret))
 	if err != nil {

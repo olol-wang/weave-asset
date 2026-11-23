@@ -37,7 +37,11 @@ type Claims struct {
 	Subject string
 	// Scopes 是权限集合。
 	Scopes []string
-	// Folder 是目录前缀限制；空串表示全部目录。
+	// Folder 是**存储目录**前缀（空串 = 全部目录）。
+	//
+	// ⚠️ 它**不是**素材文件夹（R13 的逻辑路径，`/folders` 那套）。
+	// ⚠️ 字段名是历史遗留：令牌里的正式声明叫 `storage_prefix`（旧名 `folder` 兼容）。
+	//    这里不跟着改名，是为了不惊动 pathscope / httpapi 的所有调用点；语义以存储前缀为准。
 	Folder string
 	// ExpiresAt 是过期时间。
 	ExpiresAt time.Time
@@ -47,8 +51,14 @@ type Claims struct {
 
 // tokenClaims 是令牌里的声明。
 type tokenClaims struct {
-	Scope  []string `json:"scope"`
-	Folder string   `json:"folder"`
+	Scope []string `json:"scope"`
+	// StoragePrefix 是 v0.8.0 起的**正式**声明名：约束**存储目录**前缀（形如 2026/11）。
+	StoragePrefix string `json:"storage_prefix"`
+	// Folder 是旧名（兼容别名）：与 StoragePrefix 同义，两者同时出现时以 StoragePrefix 为准。
+	//
+	// ⚠️ 它**不是**「素材文件夹」（R13 的逻辑路径）—— 那套逻辑目录树完全不受本声明约束。
+	//    改名就是因为这个同名不同义的陷阱（auth.md §2.0）。
+	Folder string `json:"folder"`
 	jwt.RegisteredClaims
 }
 
@@ -93,10 +103,16 @@ func (v *Verifier) Verify(token string) (Claims, error) {
 	if tc.IssuedAt != nil {
 		issued = tc.IssuedAt.Time
 	}
+	// storage_prefix 优先；没有才回落旧名 folder（v0.8.0 之前签发的令牌）。
+	// 不做「交集」：那会让「只改了一半」的令牌行为不可预测（auth.md §2.0）。
+	prefix := strings.Trim(tc.StoragePrefix, "/")
+	if prefix == "" {
+		prefix = strings.Trim(tc.Folder, "/")
+	}
 	claims := Claims{
 		Subject:   tc.Subject,
 		Scopes:    tc.Scope,
-		Folder:    strings.Trim(tc.Folder, "/"),
+		Folder:    prefix,
 		ExpiresAt: exp,
 		IssuedAt:  issued,
 	}
