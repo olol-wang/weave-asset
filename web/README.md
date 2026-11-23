@@ -302,7 +302,8 @@ registry 上的版本表没有变化 ⇒ 拒绝动作只清了队列，没有发
 1. `pnpm typecheck`（0 错误）＋ `pnpm test`（202 passed ｜ 1 skipped；带上联调环境变量则 203）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
-3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.8.1**（与 spec 同步；0.5.0 起面板版本跟 spec 走）
+3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.9.0**（＝ spec **0.9.0** —— **单仓单版本**：
+   纯面板改动也升这个共用版本号、spec 随后跟上，见 `spec/README.md` §5 与 v0.9.0 记录）
 4. ⚠️ `<script>` 分发要**自托管**产物（走 unpkg/jsdelivr 会违反 N9）
 
 ⚠️ **直发是不行的**（实测），本包走的是「暂存 → 浏览器批准」两步：
