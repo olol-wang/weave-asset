@@ -24,6 +24,17 @@ async function settle(el: WeaveAssetPickerElement): Promise<void> {
   await el.updateComplete
 }
 
+/**
+ * 先等 `ms` 毫秒再 settle —— 给**慢的那条在途请求**留出落地窗口。
+ *
+ * ⚠️ 没有它，「旧响应后到」的用例会跑在慢响应到达之前，断言当时是真的、
+ *    却证明不了过期响应会被丢弃（`seq` 判断删掉也照样绿，实测过）。
+ */
+async function settleAfter(el: WeaveAssetPickerElement, ms: number): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, ms))
+  await settle(el)
+}
+
 /** 造一个已经挂进文档的面板。 */
 async function mount(props: Partial<WeaveAssetPickerElement> = {}): Promise<WeaveAssetPickerElement> {
   const el = document.createElement('weave-asset-picker') as WeaveAssetPickerElement
@@ -2230,7 +2241,11 @@ describe('面板 · 素材文件夹（R13 / R14 / R16）', () => {
   it('搜索是**全局**的：搜索态不传 `folder`，并隐藏文件夹块', async () => {
     vi.useFakeTimers()
     const backend = createFakeBackend({
-      folders: ['photos'],
+      /*
+       * ⚠️ 当前目录**必须有子文件夹**：否则「搜索态不发 folders」在实现删掉那条
+       *    早退分支时也照样绿 —— 请求发出去了，但响应回来是空列表。
+       */
+      folders: ['photos', 'photos/sub'],
       assets: [makeAsset({ filename: 'alpha.png', folder: 'photos' })],
     })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
@@ -2250,6 +2265,11 @@ describe('面板 · 素材文件夹（R13 / R14 / R16）', () => {
     expect(new URL(String(call?.url), 'http://fake.local').searchParams.has('folder')).toBe(false)
     expect(el.shadowRoot?.querySelectorAll('.folder__open').length).toBe(0)
     expect(el.shadowRoot?.querySelectorAll('.cell').length).toBe(1)
+    // 搜索态连 `GET /folders` 都不该再打：进入 photos 那一次之后没有第三次。
+    const folderLists = backend.calls.filter(
+      (item) => item.method === 'GET' && item.url.includes('/folders'),
+    )
+    expect(folderLists.length).toBe(2)
   })
 
   it('新建文件夹：路径拼在**当前目录**下（不是永远建在根）', async () => {
@@ -2305,10 +2325,13 @@ describe('面板 · 素材文件夹（R13 / R14 / R16）', () => {
 
 describe('面板 · 并发导航（在途请求不许盖掉新意图，F-01）', () => {
   /**
-   * 本组用例都靠 `listDelayMs` 制造「请求还在飞」的窗口。
+   * 本组用例都靠延迟表制造「请求还在飞」的窗口。
    *
    * ⚠️ 没有它，假后端的响应在同一微任务里就回来了，`await settle()` 天然串行 ⇒
    *    116 条既有用例（含导航类）全都抓不到这个竞态。
+   *
+   * ⚠️ 而且必须是 `listDelayPlan`（后发的**更短**），不能用统一延迟：统一延迟下
+   *    「先发的先回」，删掉过期响应判断仍全绿 —— 真正危险的是「旧响应**后**到」。
    */
   it('在途时切文件夹：新请求必须发出去，旧响应不得覆盖新目录', async () => {
     const backend = createFakeBackend({
@@ -2317,7 +2340,8 @@ describe('面板 · 并发导航（在途请求不许盖掉新意图，F-01）',
         makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2AA01', filename: 'a.png', folder: 'a' }),
         makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2BB01', filename: 'b.png', folder: 'b' }),
       ],
-      listDelayMs: 30,
+      // 首次（根）立即回；folder=a 慢 80ms；folder=b 只等 5ms ⇒ a 后到。
+      listDelayPlan: { assets: [0, 80, 5] },
     })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
 
@@ -2329,7 +2353,8 @@ describe('面板 · 并发导航（在途请求不许盖掉新意图，F-01）',
     // ⚠️ 两次点击之间**不 await**：第一次导航的请求还在飞，第二次必须自己发请求。
     folderTile('a').click()
     folderTile('b').click()
-    await settle(el)
+    // 等到慢的那条（folder=a）也落地 —— 否则断言跑在它到达之前，证明不了它被丢弃。
+    await settleAfter(el, 120)
 
     const folders = assetCalls(backend.calls).map((call) => paramOf(call, 'folder'))
     expect(folders).toContain('a')
@@ -2337,6 +2362,7 @@ describe('面板 · 并发导航（在途请求不许盖掉新意图，F-01）',
     expect(folders.at(-1)).toBe('b')
     expect(el.shadowRoot?.querySelector('.crumbs')?.textContent).toContain('b')
     expect(el.shadowRoot?.textContent).toContain('b.png')
+    // 旧响应（folder=a）后到 ⇒ 没有代际号判断的话这里会是 a.png。
     expect(el.shadowRoot?.textContent).not.toContain('a.png')
   })
 
@@ -2347,7 +2373,8 @@ describe('面板 · 并发导航（在途请求不许盖掉新意图，F-01）',
         makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2P002', filename: 'second.png' }),
         makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2P003', filename: 'third.png' }),
       ],
-      listDelayMs: 30,
+      // 第 1 页（offset=1）慢 80ms、第 2 页（offset=2）只等 5ms ⇒ 第 1 页后到。
+      listDelayPlan: { assets: [0, 80, 5] },
     })
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch, limit: 1 })
 
@@ -2358,13 +2385,70 @@ describe('面板 · 并发导航（在途请求不许盖掉新意图，F-01）',
     nextPage().click()
     await el.updateComplete // 只等渲染刷完，**不等数据**（请求还在飞）
     nextPage().click()
-    await settle(el)
+    // 等到慢的那一页（offset=1）也落地。
+    await settleAfter(el, 120)
 
     const offsets = assetCalls(backend.calls).map((call) => paramOf(call, 'offset'))
     expect(offsets).toContain('1')
     expect(offsets.at(-1)).toBe('2')
     expect(el.shadowRoot?.textContent).toContain('third.png')
+    // 第 1 页的响应后到 ⇒ 没有代际号判断的话这里会是 second.png。
     expect(el.shadowRoot?.textContent).not.toContain('second.png')
+  })
+
+  it('在途时切文件夹：文件夹块也只认最新那一代（旧 folders 响应不得覆盖）', async () => {
+    const backend = createFakeBackend({
+      folders: ['a', 'a/a1', 'b', 'b/b1'],
+      assets: [],
+      // 第 1 次（parent=a）慢 80ms、第 2 次（parent=b）只等 5ms ⇒ 旧的后到。
+      listDelayPlan: { folders: [0, 80, 5] },
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const folderTile = (name: string) =>
+      Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.folder__open') ?? []).find(
+        (node) => node.querySelector('.folder__name')?.textContent === name,
+      ) as HTMLButtonElement
+
+    folderTile('a').click()
+    folderTile('b').click()
+    await settleAfter(el, 120)
+
+    const names = Array.from(el.shadowRoot?.querySelectorAll('.folder__name') ?? []).map(
+      (node) => node.textContent,
+    )
+    // 旧响应（parent=a ⇒ a1）后到 ⇒ 没有 foldersSeq 判断的话这里会是 ['a1']。
+    expect(names).toEqual(['b1'])
+  })
+
+  it('旧请求先完成，不得抹掉新一轮的加载态（loading 属于最新那一代）', async () => {
+    const backend = createFakeBackend({
+      folders: ['a', 'b'],
+      assets: [
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2LA01', filename: 'a.png', folder: 'a' }),
+        makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2LB01', filename: 'b.png', folder: 'b' }),
+      ],
+      // a 只等 5ms、b 等 200ms：**旧的先完成**，新的还在飞。
+      listDelayPlan: { assets: [0, 5, 200] },
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const folderTile = (name: string) =>
+      Array.from(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.folder__open') ?? []).find(
+        (node) => node.querySelector('.folder__name')?.textContent === name,
+      ) as HTMLButtonElement
+
+    folderTile('a').click()
+    folderTile('b').click()
+    // 落在「a 已完成（5ms）、b 还没回（200ms）」的窗口里。
+    await new Promise<void>((resolve) => setTimeout(resolve, 40))
+    await el.updateComplete
+
+    // 旧请求的 `.finally` 若无条件清，这里会掉成「0 个」（数据没到、加载态却消失）。
+    expect(el.shadowRoot?.querySelector('.status')?.textContent).toContain('加载中')
+
+    await settleAfter(el, 250)
+    expect(el.shadowRoot?.textContent).toContain('b.png')
   })
 
   it('手动 reload 时，同参数的在途请求必须作废重发（上传 / 删除后的刷新）', async () => {
@@ -2384,6 +2468,24 @@ describe('面板 · 并发导航（在途请求不许盖掉新意图，F-01）',
     const folderCalls = assetCalls(backend.calls).filter((call) => paramOf(call, 'folder') === 'a')
     expect(folderCalls.length).toBe(2)
     expect(paramOf(lastAssetCall(backend.calls), 'folder')).toBe('a')
+  })
+
+  it('元素从文档摘掉 ⇒ 在途请求作废，迟到响应不写回 state', async () => {
+    const backend = createFakeBackend({
+      folders: ['a'],
+      assets: [makeAsset({ id: '01J8ZQ3K7YB2M4N6P8R0T2DT01', filename: 'a.png', folder: 'a' })],
+      // 点进 a 的那一次慢到 80ms —— 元素在它回来之前就被摘掉。
+      listDelayPlan: { assets: [0, 80] },
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+    expect(internals(el).items).toEqual([])
+
+    ;(el.shadowRoot?.querySelector('.folder__open') as HTMLButtonElement).click()
+    el.remove()
+    await new Promise<void>((resolve) => setTimeout(resolve, 150))
+
+    // 宿主可能复用同一个元素实例再挂回去 ⇒ 迟到响应一旦写回，重挂就会看到旧目录。
+    expect(internals(el).items).toEqual([])
   })
 })
 

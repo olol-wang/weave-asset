@@ -68,6 +68,17 @@ export interface FakeBackendOptions {
    *    在同一微任务里就回来了，`await settle()` 天然串行 ⇒ 抓不到竞态。
    */
   listDelayMs?: number
+  /**
+   * 逐次延迟表（**按端点分别计数**），优先于 `listDelayMs`。
+   *
+   * ⚠️ 为什么需要它：`listDelayMs` 对每次调用给同样长的时间 ⇒ 先发出的请求
+   *    **必然**先回来，于是「旧响应后到」这个真正危险的时序根本构造不出来，
+   *    `seq` 判断删掉也照样绿（实测过）。让**后发的那次更快**才能证明它有用。
+   *
+   * 用法：`{ assets: [60, 5] }` = 第 1 次 `GET /assets` 等 60ms、第 2 次等 5ms，
+   * 超出表长的调用沿用最后一项（没有表项则退回 `listDelayMs`）。
+   */
+  listDelayPlan?: { assets?: number[]; folders?: number[] }
   /** PATCH 要返回的错误。 */
   patchFailWith?: { status: number; code: string; message?: string; detail?: Record<string, unknown> }
   /** 删除资产要返回的错误。 */
@@ -111,11 +122,16 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
   let uploadAttempts = 0
 
   /** 列表端点的人为延迟（并发导航用例要制造「请求在飞」的窗口）。 */
-  const listDelay = async (): Promise<void> => {
-    if (options.listDelayMs) {
-      await new Promise<void>((resolve) => setTimeout(resolve, options.listDelayMs))
+  const listDelay = async (endpoint: 'assets' | 'folders', nth: number): Promise<void> => {
+    const plan = options.listDelayPlan?.[endpoint]
+    const planned = plan && plan.length ? (plan[Math.min(nth, plan.length - 1)] as number) : undefined
+    const wait = planned ?? options.listDelayMs
+    if (wait) {
+      await new Promise<void>((resolve) => setTimeout(resolve, wait))
     }
   }
+  /** 各列表端点已被调用的次数（`listDelayPlan` 的下标）。 */
+  const listCalls = { assets: 0, folders: 0 }
 
   const fetchImpl: FetchLike = async (input, init) => {
     const method = init?.method ?? 'GET'
@@ -159,7 +175,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
           // R16：给了 kind ⇒ 只返回子树里有匹配资产的文件夹。
           .filter((folder) => (kinds.length ? folder.asset_count > 0 : true))
         const body: FolderList = { items }
-        await listDelay()
+        await listDelay('folders', listCalls.folders++)
         return jsonResponse(200, body)
       }
 
@@ -281,7 +297,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}): {
       const page = filtered.slice(start, start + limit)
       const next = start + limit < filtered.length ? String(start + limit) : null
       const body: AssetList = { items: page, total: filtered.length, next_cursor: next }
-      await listDelay()
+      await listDelay('assets', listCalls.assets++)
       return jsonResponse(200, body)
     }
 

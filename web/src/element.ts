@@ -44,6 +44,7 @@ import type { PropertyValues, TemplateResult } from 'lit'
 import { AssetApi, type FetchLike } from './api.ts'
 import { focusables as focusablesIn, topLayer, trapTarget } from './focus.ts'
 import { joinFolder, splitFolder } from './folders.ts'
+import { ListController, type ListQueryParts } from './list-controller.ts'
 import { UploadController } from './upload-controller.ts'
 import {
   formatMessage,
@@ -352,12 +353,8 @@ export class WeaveAssetPickerElement extends LitElement {
     // ── 内部状态：用 lit 的 `state` 声明 ⇒ 赋值即触发渲染 ──
     // ⚠️ 别在这些字段上手写 `requestUpdate()`：那会在 `updated()` 里再调度一次更新，
     //    lit dev 模式会警告「scheduled an update after an update completed」。
-    items: { state: true },
-    folders: { state: true },
-    total: { state: true },
     page: { state: true },
     folder: { state: true },
-    loading: { state: true },
     errorText: { state: true },
     noticeText: { state: true },
     selectedIds: { state: true },
@@ -413,14 +410,32 @@ export class WeaveAssetPickerElement extends LitElement {
   declare canDelete?: (asset: Asset) => boolean | Promise<boolean>
   declare fetchImpl?: FetchLike
 
-  declare private items: Asset[]
-  declare private folders: Folder[]
-  declare private total: number
+  /**
+   * 列表数据源（F-15 的第二块拆出）。
+   *
+   * ⚠️ 与上传那块同一套约定：状态在 controller 里、由 controller 自己
+   *    `requestUpdate()`；下面四个同名 getter 是给模板的薄代理（模板一字未改）。
+   */
+  private readonly list = new ListController(this)
+
+  private get items(): Asset[] {
+    return this.list.items
+  }
+
+  private get folders(): Folder[] {
+    return this.list.folders
+  }
+
+  private get total(): number {
+    return this.list.total
+  }
   /** 当前页（0 基）。 */
   declare private page: number
   /** 当前所在的素材文件夹（`''` = 根）。 */
   declare private folder: string
-  declare private loading: boolean
+  private get loading(): boolean {
+    return this.list.loading
+  }
   /**
    * 上传队列（F-15 的第一块拆出）。
    *
@@ -497,25 +512,6 @@ export class WeaveAssetPickerElement extends LitElement {
    */
   private initialUpdateDone = false
 
-  /** 在途的那一轮资产加载（没有则 null）。 */
-  private pending: Promise<void> | null = null
-  /** 在途的资产加载对应的参数指纹（只有**完全一致**才复用，见 `fetchAssets`）。 */
-  private pendingKey = ''
-  /**
-   * 资产列表请求的代际号。
-   *
-   * ⚠️ 导航（文件夹 / 翻页 / 搜索 / 排序）会让在途请求**过期**：旧响应到达时必须
-   *    整条丢弃，否则会把旧目录的内容写进新目录（面包屑是 B、网格是 A）。
-   *    每次发起新请求自增；响应到达时比对，不相等就不写 state、也不清 loading。
-   */
-  private listSeq = 0
-  /** 在途的那一轮文件夹加载。 */
-  private pendingFolders: Promise<void> | null = null
-  /** 在途的文件夹加载对应的参数指纹。 */
-  private pendingFoldersKey = ''
-  /** 文件夹列表请求的代际号（与 `listSeq` 独立，两者各丢各的过期响应）。 */
-  private foldersSeq = 0
-
   /**
    * 排队中的「属性变更 → 重新加载」。
    *
@@ -569,12 +565,12 @@ export class WeaveAssetPickerElement extends LitElement {
     this.multiple = false
     this.locale = 'zh'
     this.theme = 'auto'
-    this.items = []
-    this.folders = []
-    this.total = 0
+    /*
+     * ⚠️ `items` / `folders` / `total` / `loading` 不在这里赋初值：它们是
+     *    `ListController` 的只读代理（getter），初值由 controller 自己的字段默认值给。
+     */
     this.page = 0
     this.folder = ''
-    this.loading = false
     this.upload.reset()
     this.errorText = ''
     this.noticeText = ''
@@ -747,35 +743,11 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 重新拉第一页（资产 ＋ 文件夹）。 */
   async reload(): Promise<void> {
-    /*
-     * 重新加载 = 「要最新的」⇒ 在途的那一轮作废。
-     *
-     * ⚠️ 只清 state 不够：`fetchAssets` 会在「同参数且仍有 pending」时复用旧请求，
-     *    上传 / 改名 / 删除之后就会看到**变更前**的列表。代际号必须在这里也自增，
-     *    否则旧响应的 `seq !== listSeq` 不成立，它仍会写进 state。
-     */
-    this.invalidatePendingLists()
-    this.items = []
-    this.folders = []
-    this.total = 0
+    // 分页 / 选中 / 错误条归零；「在途作废」与清数据由 ListController 负责。
     this.page = 0
     this.errorText = ''
     this.activeIndex = 0
-    await this.fetchAll()
-  }
-
-  /**
-   * 让在途的列表请求全部作废：下一次 `fetchAssets` / `fetchFolders` 一定发新请求。
-   *
-   * 只置空 pending 是不够的 —— 旧响应的 `seq` 仍等于 `listSeq`，它照样会写 state。
-   */
-  private invalidatePendingLists(): void {
-    this.listSeq += 1
-    this.foldersSeq += 1
-    this.pending = null
-    this.pendingKey = ''
-    this.pendingFolders = null
-    this.pendingFoldersKey = ''
+    await this.list.reload()
   }
 
   /**
@@ -785,7 +757,9 @@ export class WeaveAssetPickerElement extends LitElement {
    * **渲染**刷完了，不保证**数据**回来了 ⇒ 只等 `updateComplete` 会拿到空列表。
    */
   get ready(): Promise<void> {
-    const waiting = [this.pending, this.pendingFolders, this.queued].filter(
+    // 列表那两份在途请求由 controller 自己报（它才是 pending 的主人），
+    // 这里只补上「属性变更排队的那一次」。
+    const waiting = [...this.list.inflight, this.queued].filter(
       (p): p is Promise<void> => p !== null,
     )
     if (!waiting.length) return Promise.resolve()
@@ -903,111 +877,8 @@ export class WeaveAssetPickerElement extends LitElement {
     return this.categories.length > 1
   }
 
-  /** 拉一页资产（首页 / 翻页）。 */
-  private fetchAssets(): Promise<void> {
-    const key = this.listKey()
-    // 同一组参数已经在飞 ⇒ 复用（别并发打两次）。
-    // ⚠️ 判据必须是**参数指纹**：只判 `pending` 会把「刚切到另一个文件夹」也当成
-    //    同一轮，于是新目录的请求永远发不出去，旧响应还会把内容盖回来（F-01）。
-    if (this.pending && this.pendingKey === key) return this.pending
-    const seq = ++this.listSeq
-    this.loading = true
-    const run = this.client()
-      .list({
-        kind: this.activeKind || undefined,
-        q: this.query || undefined,
-        prefix: this.prefix || undefined,
-        /*
-         * ⚠️ 搜索是**全局**的（Q17）：搜索时**不传** `folder`。
-         *    非搜索态必须传 —— 包括空串（= 只要根），否则「根」会退化成「全部」。
-         */
-        ...(this.query ? {} : { folder: this.folder }),
-        limit: this.pageSize,
-        offset: this.pageIndex * this.pageSize,
-        // 排序原样发给服务端（R15 / v0.6.0）—— 本地不重排，见 `sort` 字段的注释。
-        sort: this.sort,
-        order: this.order,
-      })
-      .then((pageResult) => {
-        // 过期响应：导航已经变过 ⇒ 整条丢弃（items / total / errorText 都不写）。
-        if (seq !== this.listSeq) return
-        this.items = pageResult.items
-        this.total = pageResult.total
-        this.errorText = ''
-      })
-      .catch((caught: unknown) => {
-        if (seq !== this.listSeq) return
-        this.fail(caught)
-      })
-      .finally(() => {
-        // ⚠️ 只有当前这一代有资格清在途状态：旧请求的 finally 会先于新请求完成，
-        //    若它也清，会把新请求的 loading / pending 一起抹掉。
-        if (seq !== this.listSeq) return
-        this.loading = false
-        this.pending = null
-        this.pendingKey = ''
-      })
-    this.pending = run
-    this.pendingKey = key
-    return run
-  }
-
-  /**
-   * 资产列表的参数指纹。
-   *
-   * ⚠️ 必须覆盖**所有**会改变请求内容的字段：漏一个，那个字段上的切换就会
-   *    被误判成「同一轮」而复用旧响应。
-   */
-  private listKey(): string {
-    return JSON.stringify([
-      this.activeKind,
-      this.query,
-      this.prefix,
-      this.folder,
-      this.pageIndex,
-      this.sort,
-      this.order,
-      this.pageSize,
-    ])
-  }
-
-  /** 拉当前文件夹的直接子级（R16）。搜索态不显示文件夹块。 */
-  private fetchFolders(): Promise<void> {
-    if (this.query) {
-      this.folders = []
-      return Promise.resolve()
-    }
-    const key = `${this.folder}\u0000${this.activeKind}`
-    if (this.pendingFolders && this.pendingFoldersKey === key) return this.pendingFolders
-    const seq = ++this.foldersSeq
-    const run = this.client()
-      .listFolders({ parent: this.folder, kind: this.activeKind || undefined })
-      .then((list) => {
-        if (seq !== this.foldersSeq) return
-        this.folders = list.items
-      })
-      .catch(() => {
-        // 文件夹列表失败不该把整个面板打成错误态：资产还能选。
-        if (seq !== this.foldersSeq) return
-        this.folders = []
-      })
-      .finally(() => {
-        if (seq !== this.foldersSeq) return
-        this.pendingFolders = null
-        this.pendingFoldersKey = ''
-      })
-    this.pendingFolders = run
-    this.pendingFoldersKey = key
-    return run
-  }
-
-  /** 资产与文件夹一起拉（浏览态）；搜索态只拉资产。 */
-  private fetchAll(): Promise<void> {
-    return Promise.all([this.fetchAssets(), this.fetchFolders()]).then(() => undefined)
-  }
-
-  /** 统一处理失败：定文案 ＋ 派 `error` 事件。 */
-  private fail(caught: unknown): void {
+  /** 统一处理失败：定文案 ＋ 派 `error` 事件。@internal `ListController` 用。 */
+  fail(caught: unknown): void {
     const shaped = caught as { code?: unknown; detail?: unknown }
     const code = typeof shaped?.code === 'string' ? shaped.code : 'storage_error'
     const detail =
@@ -1145,7 +1016,7 @@ export class WeaveAssetPickerElement extends LitElement {
     this.page = 0
     this.selectedIds = []
     this.activeIndex = 0
-    void this.fetchAll()
+    void this.list.fetchAll()
   }
 
 
@@ -1161,7 +1032,7 @@ export class WeaveAssetPickerElement extends LitElement {
     this.page = target
     this.selectedIds = []
     this.activeIndex = 0
-    return this.fetchAssets()
+    return this.list.fetchAssets()
   }
 
   /** 搜索框输入 ⇒ 防抖后改 `query`（改 `query` 后重新拉 —— 它不是「属性」）。 */
@@ -1281,6 +1152,56 @@ export class WeaveAssetPickerElement extends LitElement {
   /** @internal 一次性提示。 */
   notify(text: string): void {
     this.notice(text)
+  }
+
+  // ── 给 ListController 的宿主接口 ────────────────────────────
+
+  /**
+   * @internal 当前一次列表请求的参数（每次现取 —— 属性可以在两次请求之间变）。
+   *
+   * ⚠️ `offset` 按 `pageIndex × pageSize` 现算（不做 `page × limit`）：
+   *    上限被夹过，用原始 `page` 会发出越界 offset。
+   */
+  listQuery(): ListQueryParts {
+    return {
+      kind: String(this.activeKind ?? ''),
+      q: this.query,
+      prefix: this.prefix,
+      folder: this.folder,
+      limit: this.pageSize,
+      offset: this.pageIndex * this.pageSize,
+      sort: this.sort,
+      order: this.order,
+    }
+  }
+
+  /**
+   * @internal 列表请求的参数指纹（顺序固定）。
+   *
+   * ⚠️ **所有**会改变响应内容的字段都要在里面 —— 少一个就会把「参数已经变了」
+   *    误判成同一轮，于是复用旧请求、新内容永远发不出去（F-01）。
+   */
+  listKeyParts(): unknown[] {
+    return [
+      this.activeKind,
+      this.query,
+      this.prefix,
+      this.folder,
+      this.pageIndex,
+      this.sort,
+      this.order,
+      this.pageSize,
+    ]
+  }
+
+  /** @internal 文件夹块要请求什么（搜索态不显示文件夹块）。 */
+  foldersQuery(): { parent: string; kind: string; searching: boolean } {
+    return { parent: this.folder, kind: String(this.activeKind ?? ''), searching: Boolean(this.query) }
+  }
+
+  /** @internal 文件夹请求的参数指纹。 */
+  foldersKeyParts(): unknown[] {
+    return [this.folder, this.activeKind]
   }
 
   private onUploadPicked(event: Event): void {
