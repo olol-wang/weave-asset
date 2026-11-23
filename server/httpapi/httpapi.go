@@ -1096,6 +1096,8 @@ func hasDotDot(p string) bool {
 // parseLimit 解析 `?limit=`：缺省用 def；非整数或超出 [1,max] ⇒ invalid_request。
 //
 // ⚠️ 资产列表与文件夹列表的边界不同（200 / 500），但错误形状与解析口径只有这一处。
+// ⚠️ 两个列表都先 TrimSpace（契约声明为 integer）：空白按格式噪声处理，不另算一个值。
+//    文件夹侧本来如此；资产侧此前没有 trim，这里统一成一条口径。
 func parseLimit(q url.Values, def, max int) (int, *errs.Error) {
 	raw := strings.TrimSpace(q.Get("limit"))
 	if raw == "" {

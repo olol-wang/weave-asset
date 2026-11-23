@@ -53,7 +53,7 @@ func sanitizeFilename(name, fallback string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		if !hasForbiddenRune(rune(r)) {
+		if !hasForbiddenRune(r) {
 			b.WriteRune(r)
 		}
 	}

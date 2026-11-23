@@ -1097,7 +1097,7 @@ func TestFoldersKindAwareAndLimit(t *testing.T) {
 
 // putGateDriver 统计「同时在 Put 里」的最大数量（上传并发闸的探针）。
 //
-// 嵌入真实驱动 ⇒ Open / Delete / Stat / Exists / List 原样转发，只拦 Put。
+// 嵌入真实驱动 ⇒ Open / Delete / Stat / List 原样转发，只拦 Put。
 type putGateDriver struct {
 	storage.Driver
 	delay    time.Duration

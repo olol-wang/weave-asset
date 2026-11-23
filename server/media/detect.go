@@ -83,10 +83,13 @@ var (
 	magicID3  = []byte("ID3")
 )
 
-// extMime 是「扩展名 ⇒ mime」的兜底表。
+// extMime 是「扩展名 ⇒ mime」表。
 //
-// ⚠️ 只在**魔数检查被关闭**时用（反向控制的变异），正常路径绝不走这里 ——
-// 契约要求 mime 取判定结果，不是客户端声明。
+// 两个用途：
+//   - MimeByExt：HTTP 层托管媒体字节时定 `Content-Type`（正常路径）；
+//   - detectType 的兜底：只在**魔数检查被关闭**时用（反向控制的变异）。
+//
+// ⚠️ 上传判定的 mime 必须取魔数 / 解码结果，不取客户端声明 —— 兜底不参与正常路径。
 var extMime = map[string]string{
 	".png":  "image/png",
 	".jpg":  "image/jpeg",

@@ -27,6 +27,8 @@ var exifPayloadMarker = []byte("Exif\x00\x00")
 //
 // 返回的字节与输入的关系：
 //   - 原文件没有 EXIF ⇒ 返回**原切片本身**（未复制、未改动）；
+//     WebP 例外：RIFF 声明长度之外的尾随字节不属于容器，会被截掉 ——
+//     否则一段越界的 EXIF chunk 会留存（旧实现随重建一起丢弃）。
 //   - 有 EXIF ⇒ 只删除承载它的那一段，其余字节逐字节保持不变。
 func StripEXIF(data []byte, mime string) ([]byte, error) {
 	switch mime {
@@ -234,7 +236,11 @@ func walkWebP(data []byte, fn func(webpChunk)) {
 //
 // 还要同步：① RIFF 长度字段；② VP8X 的 EXIF 标志位（bit 3）。
 // ⚠️ 这两处都是**容器元数据**，不属于图像数据（VP8/VP8L 块原样保留）。
-// 没有 EXIF chunk ⇒ 返回原切片。
+//
+// 没有 EXIF chunk **且声明长度覆盖全文** ⇒ 返回原切片。
+// RIFF 声明长度之外的尾随字节不属于容器：即使没找到 EXIF 也要截掉 ——
+// 留着会让一段越界的 EXIF chunk 存活（R7），而 ContainsEXIF 按同一个
+// `end` 遍历 ⇒ 契约探针会一起看不见它。
 func stripWebPEXIF(data []byte) ([]byte, error) {
 	end := webpEnd(data)
 	if end < 0 {
@@ -247,6 +253,9 @@ func stripWebPEXIF(data []byte) ([]byte, error) {
 		}
 	})
 	if len(ranges) == 0 {
+		if end < len(data) {
+			return data[:end], nil
+		}
 		return data, nil
 	}
 	out := stripRanges(data, end, ranges)

@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -130,5 +131,57 @@ func TestRangeDoesNotReadWholeFile(t *testing.T) {
 	if drv.read > limit {
 		t.Fatalf("只请求 8 字节，却从存储读出 %d 字节（上限 %d，文件 %d）⇒ 仍在整份读入",
 			drv.read, limit, len(data))
+	}
+}
+
+// TestMediaContentType 媒体托管按落盘扩展名给出 Content-Type。
+//
+// 视频 / 音频在 v0.4.0 进了白名单，但托管表曾漏掉它们 ⇒ `octet-stream` ＋
+// `nosniff` 会让 `<video>` / `<audio>` 拒绝播放。这里把「扩展名 → mime」
+// 与「文档强制下载」两条口径一起钉住。
+func TestMediaContentType(t *testing.T) {
+	ts, token := setupWith(t, httpapi.Options{PublicPrefix: "/media/"})
+	cases := []struct {
+		file     string
+		mime     string
+		download bool
+	}{
+		{file: "ok.png", mime: "image/png"},
+		{file: "ok.mp4", mime: "video/mp4"},
+		{file: "ok.webm", mime: "video/webm"},
+		{file: "ok.mp3", mime: "audio/mpeg"},
+		{file: "ok.wav", mime: "audio/wav"},
+		{file: "ok.ogg", mime: "audio/ogg"},
+		{file: "ok.pdf", mime: "application/pdf", download: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.file, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("..", "..", "spec", "testdata", tc.file))
+			if err != nil {
+				t.Fatalf("读样本失败: %v", err)
+			}
+			resp, body := upload(t, ts, token, tc.file, data)
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("上传失败: %d %s", resp.StatusCode, body)
+			}
+			var asset struct {
+				URL string `json:"url"`
+			}
+			if err := json.Unmarshal(body, &asset); err != nil {
+				t.Fatalf("解析上传响应失败: %v", err)
+			}
+			rr, err := http.Get(ts.URL + asset.URL)
+			if err != nil {
+				t.Fatalf("取媒体失败: %v", err)
+			}
+			defer rr.Body.Close()
+			if got := rr.Header.Get("Content-Type"); got != tc.mime {
+				t.Fatalf("Content-Type = %q，期望 %q", got, tc.mime)
+			}
+			got := rr.Header.Get("Content-Disposition") == "attachment"
+			if got != tc.download {
+				t.Fatalf("Content-Disposition = %q，download 期望 %v", rr.Header.Get("Content-Disposition"), tc.download)
+			}
+		})
 	}
 }

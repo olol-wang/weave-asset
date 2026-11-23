@@ -175,7 +175,7 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 //
 // ⚠️ 整体在一个事务里：中途失败不会留下「建了一半」的库（之前的写法逐条 DDL 自动提交，
 //    第 2 条失败时第 1 条已经生效，下次启动看到的版本号却还是旧的）。
-// ⚠️ 版本号在事务内**重新读一遍**：两个实例同时启动时，后到者可能已经等过了前者的提交，
+// ⚠️ 版本号必须在**这个事务内**读：两个实例同时启动时，后到者可能已经等过了前者的提交，
 //    这时它看到的就是新版本，不该再去 ALTER（否则 duplicate column）。
 //    仍有残余风险：SQLite 的写锁要等到第一条写语句才拿，极小窗口内两者会同时读到旧版本。
 //    ⇒ 约定是「一个库同时只有一个写入进程启动」（SQLite 的常规前提，部署侧单实例）。
@@ -191,7 +191,7 @@ func (s *SQLite) migrate(ctx context.Context) error {
 	if err := execAllOn(ctx, tx, schemaDDL); err != nil {
 		return err
 	}
-	// 事务内读版本：别拿 begin 之前那个可能已经过期的版本号做判断。
+	// 事务内读版本：begin 之前读到的值可能已经过期，不能拿它做判断。
 	version, err := readSchemaVersionOn(ctx, tx)
 	if err != nil {
 		return err

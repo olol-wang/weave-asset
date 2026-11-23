@@ -1144,7 +1144,7 @@ export class WeaveAssetPickerElement extends LitElement {
     return String(this.activeKind ?? '')
   }
 
-  /** @internal 文案表（现算，含 locale 与 overrides）。 */
+  /** @internal 文案表（按 locale 与 overrides 解析，带缓存）。 */
   currentMessages(): PickerMessages {
     return this.t
   }

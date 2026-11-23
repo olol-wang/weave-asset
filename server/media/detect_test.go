@@ -6,7 +6,7 @@ package media_test
 // PNG 会先分配约 1.6 GiB 再被拒。在 1.6 GiB 的目标机上这就是一次 OOM。
 // 现在先读头部（DecodeConfig）判像素，再解码。
 //
-// 这条测试的可判别性来自错误明细：旧顺序下 decodeImage 先失败，
+// 这条测试的可判别性来自错误明细：旧顺序下二次解码先失败，
 // 报的是 `stage=decode`（没有 reason）；新顺序报 `reason=像素数超过上限`。
 
 import (

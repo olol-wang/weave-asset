@@ -74,7 +74,7 @@ const picker = useTemplateRef<{
 | `sidebar` | `'auto' \| 'expanded' \| 'collapsed'` | `'auto'` | 侧栏。`auto` 按容器宽度（< 720px 自动收起）；另两档强制。⚠️ 用户在面板里点收起**只影响本次**（不写 localStorage） |
 | `multiple` | `boolean` | `false` | 多选：点卡片**切换**选中，点「选用」派 `pick-many`。⚠️ 模态 `pickAsset()` 仍是单选 |
 | `locale` | `'zh' \| 'en'` | `'zh'` | 内置语言包 |
-| `messages` | `PickerMessagesOverrides` | — | 文案**部分覆盖**（`tabs` / `errors` 是按键深合并，不用写全） |
+| `messages` | `PickerMessagesOverrides` | — | 文案**部分覆盖**（`tabs` / `errors` 是按键深合并，不用写全）。⚠️ 换文案请**赋新对象**（面板按引用侦测变化；原地改同一个对象不会被发现） |
 | `getToken` | `() => string \| Promise<string>` | — | 取令牌的回调。**面板不存令牌**，每次请求前现取 |
 | `fetchImpl` | `typeof fetch` | 全局 `fetch` | 传输实现。测试注入假后端走这里（这也是 A4 的证明手段） |
 

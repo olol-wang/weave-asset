@@ -33,7 +33,7 @@ export interface UploadHost extends ReactiveControllerHost {
   currentFolder(): string
   /** 当前类型筛选（决定 `accept`）。 */
   currentKind(): string
-  /** 文案表（宿主现算：`resolveMessages(locale, overrides)`）。 */
+  /** 文案表（宿主按 locale 与 overrides 解析，带缓存）。 */
   currentMessages(): PickerMessages
   /** 一次性提示。 */
   notify(text: string): void
