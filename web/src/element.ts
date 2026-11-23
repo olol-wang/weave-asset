@@ -44,6 +44,15 @@ import type { PropertyValues, TemplateResult } from 'lit'
 import { AssetApi, type FetchLike } from './api.ts'
 import { focusables as focusablesIn, topLayer, trapTarget } from './focus.ts'
 import { joinFolder, splitFolder } from './folders.ts'
+import {
+  clampZoom,
+  fitPreviewSize,
+  previewImgStyle as imgStyleFor,
+  PREVIEW_ZOOM_MAX,
+  PREVIEW_ZOOM_MIN,
+  PREVIEW_ZOOM_STEP,
+  type PreviewBase,
+} from './preview-zoom.ts'
 import { ListController, type ListQueryParts } from './list-controller.ts'
 import { UploadController } from './upload-controller.ts'
 import {
@@ -80,19 +89,11 @@ const SEARCH_DEBOUNCE = 300
 const NOTICE_MS = 3000
 
 /**
- * 预览缩放的**上下限**（100% = 适应窗口）。
+ * 预览缩放的上下限、适应窗口的数学与内联样式都在 `./preview-zoom.ts`。
  *
- * ⚠️ 为什么基准是「适应窗口」而不是自然像素：素材里既有 8×8 的占位图，
- * 也有 4000px 的原图 —— 以自然像素为 100% 时，前者永远是个点、后者一开就巨大。
- * 以「适应窗口」为 100% 对两者都合理；放大后用容器滚动查看（不引入拖拽，
- * 滚动条本身就是键盘可达的平移手段）。
+ * ⚠️ 那里是**纯函数**（不读 DOM）⇒ 可以直接单测；这里的 `measurePreview`
+ *    只负责「从哪里量」与「量完怎么赋给 state」。
  */
-const PREVIEW_ZOOM_MIN = 0.5
-const PREVIEW_ZOOM_MAX = 4
-const PREVIEW_ZOOM_STEP = 0.25
-
-/** 小图放大的**长边上限**（避免把 8×8 的图标糊成半屏）。 */
-const PREVIEW_UPSCALE_MAX_PX = 240
 
 /**
  * 弹层里「可 Tab 到」的元素、层序与环绕判定都在 `./focus.ts`。
@@ -470,7 +471,7 @@ export class WeaveAssetPickerElement extends LitElement {
   /** 预览缩放倍数（1 = 适应窗口；范围见 PREVIEW_ZOOM_MIN/MAX）。 */
   declare private previewZoom: number
   /** 预览图在 100% 时的像素尺寸（量出来之前是 null，此时交给 CSS 自适应）。 */
-  declare private previewBase: { w: number; h: number } | null
+  declare private previewBase: PreviewBase | null
   /** 模态选择模式是否打开（`pickAsset()` 用）。 */
   declare private modalOpen: boolean
   /** 模态是否撑满视口（CSS 最大化，非 Fullscreen API；见 properties 里的说明）。 */
@@ -1456,9 +1457,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 缩放一档（夹在上下限之间；步进 25%，用整数百分比避免浮点误差）。 */
   private setPreviewZoom(next: number): void {
-    const percent = Math.round(next * 100)
-    const clamped = Math.min(PREVIEW_ZOOM_MAX * 100, Math.max(PREVIEW_ZOOM_MIN * 100, percent))
-    this.previewZoom = clamped / 100
+    this.previewZoom = clampZoom(next)
   }
 
   /**
@@ -1481,38 +1480,29 @@ export class WeaveAssetPickerElement extends LitElement {
   /**
    * 量出「100% ＝ 适应窗口」时图片的像素尺寸。
    *
-   * ⚠️ 上限：小图最多放大到长边 240px（8×8 占位图不该糊成半屏）；
-   *    大图照常缩小到能放进舞台。量不到（happy-dom / 还没加载）就保持 null，
-   *    此时模板不带内联尺寸，交给 CSS 的 max-width/max-height 自适应。
+   * ⚠️ 这里只管**从哪里量**：拟合公式与放大上限在 `./preview-zoom.ts`。
+   *    量不到（happy-dom / 还没加载）⇒ `fitPreviewSize` 返回 null，state 保持
+   *    null，模板不带内联尺寸，交给 CSS 的 max-width/max-height 自适应。
    */
   private measurePreview(): void {
     if (!this.previewAsset) return
     const stage = this.shadowRoot?.querySelector('.preview__stage') as HTMLElement | null
     const img = this.shadowRoot?.querySelector('.preview__img') as HTMLImageElement | null
     if (!stage || !img) return
-    const naturalW = img.naturalWidth || this.previewAsset.width || 0
-    const naturalH = img.naturalHeight || this.previewAsset.height || 0
-    const boxW = stage.clientWidth
-    const boxH = stage.clientHeight
-    if (!naturalW || !naturalH || !boxW || !boxH) return
-    const fit = Math.min(boxW / naturalW, boxH / naturalH)
-    const upscaleCap = Math.max(1, PREVIEW_UPSCALE_MAX_PX / Math.max(naturalW, naturalH))
-    const scale = Math.min(fit, upscaleCap)
-    const next = {
-      w: Math.max(1, Math.round(naturalW * scale)),
-      h: Math.max(1, Math.round(naturalH * scale)),
-    }
+    const next = fitPreviewSize({
+      naturalW: img.naturalWidth || this.previewAsset.width || 0,
+      naturalH: img.naturalHeight || this.previewAsset.height || 0,
+      boxW: stage.clientWidth,
+      boxH: stage.clientHeight,
+    })
+    if (!next) return
     if (this.previewBase?.w === next.w && this.previewBase?.h === next.h) return
     this.previewBase = next
   }
 
   /** 预览图的内联尺寸（没量到基准时返回空串，交给 CSS）。 */
   private previewImgStyle(): string {
-    const base = this.previewBase
-    if (!base) return ''
-    const width = Math.round(base.w * this.previewZoom)
-    const height = Math.round(base.h * this.previewZoom)
-    return `width:${width}px;height:${height}px;max-width:none;max-height:none;`
+    return imgStyleFor(this.previewBase, this.previewZoom)
   }
 
   /** 图片加载完 ⇒ 有了 naturalWidth/Height，可以量基准了。 */
