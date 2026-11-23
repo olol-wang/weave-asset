@@ -2244,7 +2244,7 @@ export class WeaveAssetPickerElement extends LitElement {
             ${icon('eye', 14)}
           </button>
         </span>
-        <span class="name">${asset.filename}</span>
+        <span class="name"><span class="name__text">${asset.filename}</span></span>
       </div>
     </li>`
   }

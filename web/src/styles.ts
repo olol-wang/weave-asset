@@ -191,6 +191,22 @@ export const pickerStyles = css`
       min-width: 0;
       min-height: 0;
     }
+    /*
+     * ⚠️ 固定行不许被内容压扁。
+     *
+     * .main 是 flex 列，子项默认 flex-shrink: 1。列表很长时 .content 的
+     * flex-basis 很大 ⇒ 收缩量按比例也分给顶栏 / 面包屑 / 分页；而被压掉的高度
+     * 不会消失：.crumbs 的 min-height: 40px 顶掉了「自动最小尺寸 = 内容高度」
+     * ⇒ 它缩到 40–65px，换行后的第二、三行直接溢出到 .content 上，盖住第一排
+     * 卡片（390px 宽实测：crumbs 需要 95px、实拿 65px，动作条压住第一行 23px）。
+     *
+     * ⇒ 这三条固定行 flex: 0 0 auto，收缩全部交给 .content（它有 overflow: auto）。
+     */
+    .topbar,
+    .crumbs,
+    .pager {
+      flex: 0 0 auto;
+    }
 
     /* ── 侧栏 ─────────────────────────────────────────────── */
     .sidebar {
@@ -505,6 +521,15 @@ export const pickerStyles = css`
       gap: 6px;
       flex-wrap: wrap;
       margin-left: auto;
+      /*
+       * ⚠️ min-width: 0 不能省。
+       *
+       * flex 项的自动最小尺寸是 min-content；而「已选：{文件名}」是 nowrap
+       * ⇒ min-content 就等于那串文字的整宽，.actions 会被撑到 648px
+       * （390px 的模态内宽只有 317px），6 个动作按钮被整个顶到模态外面看不见。
+       * 允许收缩之后，.crumbs__note 的 overflow: hidden + ellipsis 才真正生效。
+       */
+      min-width: 0;
     }
 
     /* ── 内容区 ───────────────────────────────────────────── */
@@ -744,13 +769,26 @@ export const pickerStyles = css`
       border-color: var(--wa-accent);
       color: var(--wa-accent);
     }
+    /*
+     * 文件名分两层：外层 .name 只负责**裁切**，内层 .name__text 负责省略号。
+     *
+     * ⚠️ 为什么不能只用一层：窄屏用 -webkit-line-clamp 截到 2 行时，被截掉的行
+     *    仍会被绘制，而且**穿过** overflow: hidden（.name 与 .cell 都拦不住 ——
+     *    390px 宽实测：文字画到卡片外面，elementFromPoint 在那个位置只命中 ul.grid，
+     *    属于合成层漏画）。外层是一个普通 block 的 overflow: hidden，裁切可靠；
+     *    内层才挂 clamp（省略号）。改回单层 ⇒ 长 CJK 文件名又会漏出卡片。
+     */
     .name {
       display: block;
       padding: 5px 6px;
       color: var(--wa-muted);
       font-size: 12px;
-      white-space: nowrap;
       overflow: hidden;
+    }
+    .name__text {
+      display: block;
+      overflow: hidden;
+      white-space: nowrap;
       text-overflow: ellipsis;
     }
 
@@ -1558,6 +1596,17 @@ export const pickerStyles = css`
        * ⇒ 手机上放成两行，同样的格宽多看一倍信息。
        */
       .name {
+        /*
+         * 兜底高度：2 行 ＝ 2 × 1.35em（16.2px）＋ 上下 padding 10px（border-box）。
+         * 内层 clamp 万一不生效（或将来被换掉），卡片也不会被长文件名撑高。
+         */
+        max-height: calc(2 * 1.35em + 10px);
+      }
+      .name__text {
+        /*
+         * 两行 + 省略号。挂在内层：外层的 overflow: hidden 才能可靠裁掉多出来的行
+         * （见 .name 规则的说明 —— 单层 clamp 会把文字漏到卡片外面）。
+         */
         display: -webkit-box;
         -webkit-box-orient: vertical;
         -webkit-line-clamp: 2;

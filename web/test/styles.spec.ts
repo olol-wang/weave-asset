@@ -134,3 +134,129 @@ describe('样式表：确实是被渲染的那一份', () => {
     expect(el).not.toContain('static override styles = css`')
   })
 })
+
+/**
+ * 取**顶层规则**的「选择器组 + 规则体」（跳过 `@container` / `@media` 块）。
+ *
+ * 与 `topLevelBlocks` 同一个手写扫描器：这个仓库不做 CSS 解析，
+ * 目标是「有人删掉那条 flex 时变红」，不是复刻浏览器行为。
+ */
+function topLevelRules(css: string): Array<{ selectors: string[]; body: string }> {
+  const out: Array<{ selectors: string[]; body: string }> = []
+  let depth = 0
+  let headStart = -1
+  let bodyStart = -1
+  let head = ''
+  for (let i = 0; i < css.length; i++) {
+    const ch = css[i]
+    if (depth === 0) {
+      if (headStart < 0 && !/\s/.test(ch)) headStart = i
+      if (ch === '{') {
+        head = css.slice(headStart, i).trim()
+        depth = 1
+        bodyStart = i + 1
+        headStart = -1
+        continue
+      }
+      if (ch === ';') {
+        // @import / @charset 这类没有块的条件规则，跳过。
+        headStart = -1
+      }
+    } else if (ch === '{') {
+      depth++
+    } else if (ch === '}') {
+      depth--
+      if (depth === 0) {
+        if (head && !head.startsWith('@')) {
+          out.push({ selectors: head.split(',').map((s) => s.trim()), body: css.slice(bodyStart, i) })
+        }
+        head = ''
+        bodyStart = -1
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * ③ 顶栏 / 面包屑 / 分页不许被放大 `.content` 压扁。
+ *
+ * `.main` 是 flex 列，子项默认 `flex-shrink: 1`。列表很长时 `.content` 的
+ * flex-basis 很大 ⇒ 收缩量按比例也分给上面这几行；而 `.crumbs` 自带的
+ * `min-height: 40px` 顶掉了「自动最小尺寸 = 内容高度」⇒ 它被压到 40–65px，
+ * 换行后的第二、三行**溢出到 `.content` 上，盖住第一排卡片**。
+ *
+ * 真机（390px 宽 iframe 复现，2026-11-23）：crumbs 内容需要 95px、实拿 65px，
+ * 单选动作条压住第一排卡片 23px；`scrollHeight` 95 > `clientHeight` 65 就是证据。
+ * 这条是 CSS 级不变量，happy-dom 不做 flex 布局 ⇒ 只能做文本级断言（同上面两条）。
+ */
+describe('样式表：固定行不许被内容压扁（移动端遮挡）', () => {
+  const fixedRows = ['.topbar', '.crumbs', '.pager']
+
+  for (const selector of fixedRows) {
+    it(`${selector} 必须 flex: 0 0 auto，且后面没人再改 flex`, () => {
+      const rules = topLevelRules(stripComments(readStyles()))
+      const hits = rules.filter((r) => r.selectors.includes(selector))
+      expect(hits.length, `样式表里应当有 ${selector} 的规则`).toBeGreaterThan(0)
+
+      const at = hits.findIndex((r) => /flex:\s*0\s+0\s+auto/.test(r.body))
+      expect(
+        at,
+        `${selector} 少了 flex: 0 0 auto —— 长列表会把这一行压扁并盖住内容区`,
+      ).toBeGreaterThanOrEqual(0)
+
+      // 同特异性下后写的赢：它之后再出现 flex / flex-shrink 就等于把上面那条废掉了。
+      const later = hits.slice(at + 1).filter((r) => /(^|[\s;])flex(-shrink)?\s*:/.test(r.body))
+      expect(
+        later.map((r) => r.body.replace(/\s+/g, ' ').trim()),
+        `${selector} 的 flex: 0 0 auto 被后面的规则覆盖了`,
+      ).toEqual([])
+    })
+  }
+
+  it('内容区仍然自己滚（收缩由它吸收）', () => {
+    const rules = topLevelRules(stripComments(readStyles()))
+    const content = rules.filter((r) => r.selectors.includes('.content'))
+    expect(content.length).toBeGreaterThan(0)
+    const body = content[content.length - 1].body.replace(/\s+/g, ' ')
+    expect(body).toContain('overflow: auto')
+  })
+})
+
+/**
+ * ④ 长文件名不许撑破布局。
+ *
+ * 两处真机（390px 宽）实测：
+ *   · 「已选：{文件名}」是 nowrap，而 .actions 作为 flex 项的自动最小尺寸是
+ *     min-content ⇒ 它被撑到 648px（模态内宽只有 317px），6 个动作按钮整个被顶出模态；
+ *   · 卡片文件名用单层 -webkit-line-clamp 时，被截掉的行仍会绘制并**穿过**
+ *     overflow: hidden（.name 与 .cell 都拦不住）⇒ 文字画到卡片外面。
+ *
+ * 前者靠 .actions 的 min-width: 0，后者靠 .name（裁切）/ .name__text（clamp）两层。
+ * 删掉任意一条，长文件名就会重新撑破或漏出布局。
+ */
+describe('样式表：长文件名不许撑破布局', () => {
+  it('.actions 允许收缩（否则 nowrap 的「已选：…」把按钮顶出模态）', () => {
+    const css = stripComments(readStyles())
+    expect(css, '.actions 少了 min-width: 0').toMatch(/\.actions\s*\{[^}]*min-width:\s*0\s*;/)
+  })
+
+  it('文件名两层：外层裁切、内层 clamp 两行', () => {
+    const css = stripComments(readStyles())
+    expect(css, '.name 少了 overflow: hidden（外层裁切）').toMatch(/\.name\s*\{[^}]*overflow:\s*hidden\s*;/)
+    expect(css, '.name 少了 max-height 兜底').toMatch(
+      /\.name\s*\{[^}]*max-height:\s*calc\(2 \* 1\.35em \+ 10px\)/,
+    )
+    expect(css, '.name__text 少了 overflow: hidden').toMatch(
+      /\.name__text\s*\{[^}]*overflow:\s*hidden\s*;/,
+    )
+    expect(css, '.name__text 少了 -webkit-line-clamp: 2').toMatch(
+      /\.name__text\s*\{[^}]*-webkit-line-clamp:\s*2\s*;/,
+    )
+  })
+
+  it('element.ts 里文件名确实包了内层（只有 CSS 没有包裹等于没修）', () => {
+    const el = readFileSync(srcFile('src/element.ts'), 'utf8')
+    expect(el).toContain('class="name__text"')
+  })
+})
