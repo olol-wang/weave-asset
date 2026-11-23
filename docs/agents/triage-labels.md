@@ -16,3 +16,11 @@ Skills 使用五个 canonical triage roles。这个文件把这些 roles 映射�
 
 > 本 repo 用的是**本地 markdown tracker**（见 `issue-tracker.md`）⇒ 这五个字符串不是 Gitee label，而是 issue 文件里 `Status:` 行的取值。
 > 现在 tracker 里没有别的标签词汇，所以保持与 role 同名。
+
+## `.out-of-scope/` 拒绝知识库
+
+`triage` 把**被拒绝的 enhancement** close 掉时会写 `.out-of-scope/<concept>.md`，triage 开始时也会读它做去重。
+
+- 位置：**仓库根** `.out-of-scope/` —— `triage` skill 硬编码读这个路径，挪进 `.scratch/` 就读不到。
+- 入库策略：**不入库**（`.gitignore` 整目录忽略），与 `.scratch/` 同为**本机私有**。
+- 只记被拒绝的 enhancement；「已经实现」的不写（见 triage skill 的 `OUT-OF-SCOPE.md`）。

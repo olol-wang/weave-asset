@@ -16,6 +16,9 @@ deploy/contract
 
 # 一次性产物 / 本机配置
 .scratch/
+# 拒绝知识库：triage skill 硬编码只读仓库根的 `.out-of-scope/*.md`，不能挪进 .scratch；
+# 但拒绝理由与 issue 一样是本机私有 ⇒ 整个目录忽略
+.out-of-scope/
 .env
 .env.*
 !.env.example
