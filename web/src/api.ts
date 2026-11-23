@@ -203,7 +203,18 @@ export class AssetApi {
   private async authHeaders(): Promise<Record<string, string>> {
     const headers: Record<string, string> = { Accept: 'application/json' }
     if (this.getToken) {
-      const token = await this.getToken()
+      let token: string
+      try {
+        token = await this.getToken()
+      } catch (caught) {
+        /*
+         * ⚠️ 宿主取令牌失败**不是**存储错误（审计 F-25）：原样抛出去会被面板
+         * 兜底成 `storage_error`（「存储出错」），排障方向直接被带偏。
+         * 按 401 / `unauthenticated` 报 —— 宿主一眼看出是自己那一侧的问题。
+         */
+        const reason = caught instanceof Error ? caught.message : String(caught)
+        throw new AssetApiError(401, { code: 'unauthenticated', message: reason })
+      }
       if (token) headers.Authorization = `Bearer ${token}`
     }
     return headers

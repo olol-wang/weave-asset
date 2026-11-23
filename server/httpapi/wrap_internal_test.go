@@ -5,8 +5,70 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
+
+// countingWriter 假装是「底层」的 ResponseWriter，分别记下走 ReadFrom 与 Write 的字节数。
+type countingWriter struct {
+	header  http.Header
+	status  int
+	viaRead int64
+	viaWrite int64
+}
+
+func (w *countingWriter) Header() http.Header { return w.header }
+func (w *countingWriter) WriteHeader(code int) { w.status = code }
+func (w *countingWriter) Write(b []byte) (int, error) {
+	w.viaWrite += int64(len(b))
+	return len(b), nil
+}
+func (w *countingWriter) ReadFrom(r io.Reader) (int64, error) {
+	n, err := io.Copy(io.Discard, r)
+	w.viaRead += n
+	return n, err
+}
+
+// TestStatusRecorderKeepsReadFrom 守「包一层访问日志不会丢掉 io.Copy 的优化路径」（审计 F-20）。
+//
+// ⚠️ 源必须是**不实现 `io.WriterTo`** 的 reader：`strings.Reader` 自带 `WriteTo`，
+// `io.Copy` 会优先走它、根本轮不到目标的 `ReadFrom` —— 那样这条用例就没有分辨力了。
+// `io.LimitReader` 返回的 `*io.LimitedReader` 只有 `Read`。
+func TestStatusRecorderKeepsReadFrom(t *testing.T) {
+	inner := &countingWriter{header: http.Header{}}
+	rec := &statusRecorder{ResponseWriter: inner}
+
+	n, err := io.Copy(rec, io.LimitReader(strings.NewReader("hello"), 5))
+	if err != nil {
+		t.Fatalf("io.Copy 失败: %v", err)
+	}
+	if n != 5 {
+		t.Fatalf("复制了 %d 字节，期望 5", n)
+	}
+	if inner.viaRead != 5 {
+		t.Errorf("底层 ReadFrom 只收到 %d 字节（Write 收到 %d）—— 优化路径被包丢了",
+			inner.viaRead, inner.viaWrite)
+	}
+	if rec.statusCode() != http.StatusOK {
+		t.Errorf("statusCode() = %d，期望 200", rec.statusCode())
+	}
+}
+
+// TestStatusRecorderReadFromFallsBack 守住「底层**不是** ReaderFrom 时的退路」。
+func TestStatusRecorderReadFromFallsBack(t *testing.T) {
+	inner := httptest.NewRecorder()
+	rec := &statusRecorder{ResponseWriter: inner}
+
+	if _, err := io.Copy(rec, io.LimitReader(strings.NewReader("hello"), 5)); err != nil {
+		t.Fatalf("io.Copy 失败: %v", err)
+	}
+	if inner.Body.String() != "hello" {
+		t.Fatalf("body = %q，期望 hello", inner.Body.String())
+	}
+	if rec.statusCode() != http.StatusOK {
+		t.Errorf("statusCode() = %d，期望 200", rec.statusCode())
+	}
+}
 
 // collectAccess 把 AccessLog 收进一个带缓冲的 channel。
 //

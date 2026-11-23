@@ -38,7 +38,7 @@
 | `go -C server build ./...` / `vet ./...` / `test ./...` | Go 实现自检 |
 | `go -C server run ./cmd/contract` | 跑契约向量（55 用例；`-mutations` 跑 37 变异反向控制） |
 | `go -C server run ./cmd/weave-asset doctor` | 部署期自检（R10 三条；Windows 上 `dc-file-mode` 显式 SKIP） |
-| `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 177 passed ｜ 1 skipped） |
+| `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 187 passed ｜ 1 skipped） |
 | `WA_INTEGRATION_BASE=… WA_INTEGRATION_SECRET=… pnpm -C web test -- test/integration.spec.ts` | 面板 ↔ 真 Go 服务的联调（不设变量则**跳过**，不假装通过） |
 | `git config core.hooksPath .githooks` | **启用推送门禁**（每个 clone 做一次；`core.hooksPath` 是本地配置、不入库） |
 | `node scripts/pre-push.mjs` | 手动跑**推送门禁**：供应链一条 ＋ 面板三条 ＋ Go 三条（build / vet / test，约 10 秒）；`git push --no-verify` 可绕过 |

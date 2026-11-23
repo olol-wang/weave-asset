@@ -120,6 +120,36 @@ describe('AssetApi · 令牌（面板不持凭据）', () => {
     await new AssetApi({ baseUrl: '/x', fetchImpl }).list()
     expect(calls[0]!.headers.Authorization).toBeUndefined()
   })
+
+  it('宿主 getToken 抛错 ⇒ 报 unauthenticated，**不是** storage_error（F-25）', async () => {
+    const { calls, fetchImpl } = fakeFetch(() => json(listBody))
+    const api = new AssetApi({
+      baseUrl: '/x',
+      fetchImpl,
+      getToken: () => {
+        throw new Error('宿主还没登录')
+      },
+    })
+    // 原实现里这个普通 Error 会被面板兜底成「存储出错」，排障方向被带偏。
+    await expect(api.list()).rejects.toMatchObject({
+      status: 401,
+      code: 'unauthenticated',
+      message: '宿主还没登录',
+    })
+    // 取令牌就失败了 ⇒ 一个请求都不该发出去。
+    expect(calls.length).toBe(0)
+  })
+
+  it('宿主 getToken 异步 reject 也一样翻译', async () => {
+    const { calls, fetchImpl } = fakeFetch(() => json(listBody))
+    const api = new AssetApi({
+      baseUrl: '/x',
+      fetchImpl,
+      getToken: () => Promise.reject(new Error('令牌服务 502')),
+    })
+    await expect(api.list()).rejects.toMatchObject({ code: 'unauthenticated' })
+    expect(calls.length).toBe(0)
+  })
 })
 
 describe('AssetApi · 错误口径（按 code 判断，不按状态码）', () => {

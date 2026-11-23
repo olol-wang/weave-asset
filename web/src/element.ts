@@ -44,6 +44,7 @@ import type { PropertyValues, TemplateResult } from 'lit'
 import { AssetApi, type FetchLike } from './api.ts'
 import { focusables as focusablesIn, topLayer, trapTarget } from './focus.ts'
 import { joinFolder, splitFolder } from './folders.ts'
+import { resolveMediaUrl } from './media-url.ts'
 import {
   clampZoom,
   fitPreviewSize,
@@ -1619,15 +1620,12 @@ export class WeaveAssetPickerElement extends LitElement {
    * （拓扑 A：前端直连另一个域名）。真浏览器验收时缩略图全裂，就是这一步漏了。
    *
    * ⚠️ 但 `pick` 事件里回传的仍然是**相对路径**：拼成什么域名由宿主决定。
+   * ⚠️ 白名单与降级规则在 `./media-url.ts`（审计 F-19）：这是个纯判定，
+   *    单独放才能逐条测。这里的返回值会进 `href` + 程序化 click（下载），
+   *    所以「不认识的形态原样放行」是不能接受的。
    */
   private mediaUrl(path: string): string {
-    if (!path || !path.startsWith('/')) return path
-    try {
-      const base = new URL(this.baseUrl || '/', globalThis.location?.href)
-      return new URL(path, base).toString()
-    } catch {
-      return path
-    }
+    return resolveMediaUrl(path, this.baseUrl)
   }
 
   // ───────────────────────────── 管理动作 ─────────────────────────────

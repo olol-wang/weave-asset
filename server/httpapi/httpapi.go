@@ -1230,6 +1230,22 @@ func (w *statusRecorder) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
+// ReadFrom 把 `io.Copy` 的**优化路径**还给底层 writer（审计 F-20）。
+//
+// ⚠️ 不实现它的话，包一层 `ResponseWriter` 会静默丢掉 net/http 的 sendfile：
+// `io.Copy` 看到目标不是 `io.ReaderFrom`，就退回用户态 32 KiB 循环 ——
+// 每个媒体请求多一次内存拷贝，而这正是「媒体托管走流式」想避免的开销。
+// 这个包装层是访问日志的载体，**每个**请求都会经过。
+func (w *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return rf.ReadFrom(src)
+	}
+	return io.Copy(w.ResponseWriter, src)
+}
+
 func (w *statusRecorder) statusCode() int {
 	if w.status == 0 {
 		return http.StatusOK
