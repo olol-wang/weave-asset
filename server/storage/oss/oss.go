@@ -103,23 +103,6 @@ var _ storage.Driver = (*Driver)(nil)
 // 编译期断言：对象存储必须提供「直取地址」这项可选能力（302 托管的前提）。
 var _ storage.Redirector = (*Driver)(nil)
 
-// keyOf 把相对路径校验成对象 key。
-//
-// ⚠️ 存储 key 就是 storage_path（R1），所以这里**不做任何前缀改写**：
-//    加了前缀，托管侧就只能靠驱动反解，302 的「base + key」纯拼接立刻失效。
-func keyOf(relPath string) (string, error) {
-	clean := strings.TrimSpace(strings.ReplaceAll(relPath, "\\", "/"))
-	clean = strings.TrimPrefix(clean, "/")
-	if clean == "" {
-		return "", storage.ErrInvalidPath
-	}
-	for _, seg := range strings.Split(clean, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", storage.ErrInvalidPath
-		}
-	}
-	return clean, nil
-}
 
 // Put 写入对象，并把三个响应头固化在对象上。
 //
@@ -128,7 +111,7 @@ func keyOf(relPath string) (string, error) {
 //    取值必须与 httpapi 的内联托管同源（同一个 `media.MimeByExt` / `model.KindOf`），
 //    否则「本地盘部署」与「对象存储部署」会给浏览器两套语义。
 func (d *Driver) Put(ctx context.Context, relPath string, data []byte) error {
-	key, err := keyOf(relPath)
+	key, err := storage.CleanKey(relPath)
 	if err != nil {
 		return err
 	}
@@ -154,7 +137,7 @@ func (d *Driver) Put(ctx context.Context, relPath string, data []byte) error {
 //    这在请求路径上并不发生（媒体走 302，不在服务里读字节），只有派生图重跑、
 //    sha256 复算、补扫这些**非请求路径**才会用到 ⇒ 包装可以很薄。
 func (d *Driver) Open(ctx context.Context, relPath string) (io.ReadSeekCloser, fs.FileInfo, error) {
-	key, err := keyOf(relPath)
+	key, err := storage.CleanKey(relPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -178,7 +161,7 @@ func (d *Driver) Open(ctx context.Context, relPath string) (io.ReadSeekCloser, f
 
 // Delete 删除对象；不存在不算错（与 LocalDisk 同一口径）。
 func (d *Driver) Delete(ctx context.Context, relPath string) error {
-	key, err := keyOf(relPath)
+	key, err := storage.CleanKey(relPath)
 	if err != nil {
 		return err
 	}
@@ -191,7 +174,7 @@ func (d *Driver) Delete(ctx context.Context, relPath string) error {
 
 // Stat 返回对象信息（HEAD 请求）。
 func (d *Driver) Stat(ctx context.Context, relPath string) (fs.FileInfo, error) {
-	key, err := keyOf(relPath)
+	key, err := storage.CleanKey(relPath)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +220,7 @@ func (d *Driver) List(ctx context.Context, prefix string) ([]string, error) {
 // 返回值 maxAge 是**允许缓存的时长**：签名地址本身会过期，缓存时长必须短于有效期，
 // 否则浏览器缓存里那个地址会先失效 ⇒ 裂图。PublicBase 部署不签名 ⇒ 0（用默认长缓存）。
 func (d *Driver) MediaURL(ctx context.Context, relPath string) (string, time.Duration, error) {
-	key, err := keyOf(relPath)
+	key, err := storage.CleanKey(relPath)
 	if err != nil {
 		return "", 0, err
 	}

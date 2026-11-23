@@ -22,12 +22,17 @@
 
 | 变量 | 说明 |
 | --- | --- |
-| `WEAVE_ASSET_STORAGE` | `local`（默认）或 `oss` |
+| `WEAVE_ASSET_STORAGE` | `local`（默认）/ `oss` / `obs` |
 | `WEAVE_ASSET_OSS_ENDPOINT` | 形如 `https://oss-cn-hangzhou.aliyuncs.com`（不带 bucket） |
 | `WEAVE_ASSET_OSS_BUCKET` | 桶名 |
 | `WEAVE_ASSET_OSS_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` | 具备该桶读写权限的 AK |
 | `WEAVE_ASSET_OSS_PUBLIC_BASE` | 桶域名或 CDN 域名，**推荐**。设了它 302 的地址才稳定、才能被 CDN 与浏览器缓存 |
 | `WEAVE_ASSET_OSS_SIGN_TTL` | 只有**不设** `PUBLIC_BASE`（私有桶模式）时才生效，如 `5m` |
+| `WEAVE_ASSET_OBS_ENDPOINT` | 形如 `https://obs.cn-north-4.myhuaweicloud.com`（不带 bucket） |
+| `WEAVE_ASSET_OBS_BUCKET` / `_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` | 同形，换成华为的桶与 AK |
+| `WEAVE_ASSET_OBS_PUBLIC_BASE` / `_SIGN_TTL` | 同形，语义与上表两行完全一致 |
+
+三家共用同一段代码路径：`local` 由服务自己发字节，`oss` / `obs` 只回 302。
 
 ⚠️ `WEAVE_ASSET_MEDIA_CACHE_CONTROL` 若改过，两边要一致：302 之后响应头只能在**写入对象时**固化，
 服务侧那份用于 302 本身的缓存，桶里那份用于最终字节。
@@ -97,8 +102,24 @@ ossutil stat oss://<bucket>/2026/11/<ULID>.jpg   # 看 Content-MD5 / ETag（非�
 ⚠️ **顺序不能反**：先改配置再搬，`/media/2026/11/…` 的 302 会指向一个还不存在的对象 ⇒
 历史内容当场整片裂图。
 
-## 5. 华为 OBS 的差异
+## 5. 两家对象存储的实现差异（给维护者看）
 
-- SDK 是 `github.com/huaweicloud/huaweicloud-sdk-go-obs`，**驱动尚未实现**（第二刀）。
-- 目前 `WEAVE_ASSET_STORAGE=obs` 会**启动失败**并给出明确错误，不会静默退回本地盘。
-- 桶侧同样有防盗链（Referer 白名单），位置在控制台的桶基础配置里。
+驱动是**两份独立适配**，不是「一个适配器换参数」——两家 SDK 的 API 形状完全不同：
+
+| | 阿里 OSS | 华为 OBS |
+| --- | --- | --- |
+| SDK | `aliyun-oss-go-sdk` | `huaweicloud-sdk-go-obs` |
+| 写入 | 函数式选项 `PutObject(key, reader, oss.ContentType(...))` | Input 结构体 `PutObjectInput{...}` |
+| 读取 | `GetObject(key, oss.Range(...))` 返回 `io.ReadCloser` | `GetObjectInput.Range = "bytes=N-"`，取 `out.Body` |
+| 签名 | `bucket.SignURL(key, oss.HTTPGet, 秒)` | `CreateSignedUrl{Method, Bucket, Key, Expires}` |
+| 404 判定 | `ServiceError.StatusCode == 404` | `ObsError.Status == "404 Not Found"`（**整行状态**，只能按前缀比） |
+
+⚠️ 两个 SDK 都**没有 `go.mod`**（模块代理里全是 `+incompatible`）⇒ 版本语义不受 semver 保护、
+传递依赖由本仓 MVS 重解析、`check-supply-chain` 的已知下限表管不到。**发版前必须单独跑**
+`govulncheck ./...`。华为 SDK 额外会经 `golang.org/x/net` 带入 idna 与 x/text。
+
+⚠️ 两家行为一致性不靠人记：`server/storage/drivertest` 里一份用例，三家驱动都跑
+（本地盘跑通用七条，两个对象驱动再加「固化响应头」与「直取地址」两组）。
+
+桶侧防盗链两家都有：华为在控制台 → 桶 → 基础配置 → **防盗链**，语义与阿里的 Referer 白名单一致
+（包含「允许空 Referer」开关，取舍见 §2.2 的三条边界）。

@@ -29,6 +29,8 @@
 //	                         「base + key」，地址稳定、可被浏览器与 CDN 缓存。**推荐**，
 //	                         配合桶侧 Referer 白名单（防盗链）使用
 //	WEAVE_ASSET_OSS_SIGN_TTL 私有桶模式下的签名有效期（如 5m）；只在**没设** PUBLIC_BASE 时生效
+//	WEAVE_ASSET_OBS_ENDPOINT / _BUCKET / _ACCESS_KEY_ID / _ACCESS_KEY_SECRET / _PUBLIC_BASE / _SIGN_TTL
+//	                         华为 OBS 的同形六项（endpoint 形如 https://obs.cn-north-4.myhuaweicloud.com）
 package main
 
 import (
@@ -84,6 +86,13 @@ type config struct {
 	OSSPublicBase string
 	// OSSSignTTL 是私有桶模式下的签名有效期；只在 OSSPublicBase 为空时生效。
 	OSSSignTTL time.Duration
+	// OBS 驱动的连接参数（华为的六项与阿里同形，命名对应）。
+	OBSEndpoint        string
+	OBSBucket          string
+	OBSAccessKeyID     string
+	OBSAccessKeySecret string
+	OBSPublicBase      string
+	OBSSignTTL         time.Duration
 	// TrustProxy 为 true 时访问日志用 X-Real-IP 作为调用方地址。
 	//
 	// ⚠️ 只在确实部署在反向代理（nginx 的 proxy_set_header X-Real-IP）之后才打开：
@@ -131,6 +140,11 @@ func loadConfig() (config, error) {
 		OSSAccessKeyID:     os.Getenv("WEAVE_ASSET_OSS_ACCESS_KEY_ID"),
 		OSSAccessKeySecret: os.Getenv("WEAVE_ASSET_OSS_ACCESS_KEY_SECRET"),
 		OSSPublicBase:      os.Getenv("WEAVE_ASSET_OSS_PUBLIC_BASE"),
+		OBSEndpoint:        os.Getenv("WEAVE_ASSET_OBS_ENDPOINT"),
+		OBSBucket:          os.Getenv("WEAVE_ASSET_OBS_BUCKET"),
+		OBSAccessKeyID:     os.Getenv("WEAVE_ASSET_OBS_ACCESS_KEY_ID"),
+		OBSAccessKeySecret: os.Getenv("WEAVE_ASSET_OBS_ACCESS_KEY_SECRET"),
+		OBSPublicBase:      os.Getenv("WEAVE_ASSET_OBS_PUBLIC_BASE"),
 	}
 	if v := os.Getenv("WEAVE_ASSET_MAX_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -145,6 +159,13 @@ func loadConfig() (config, error) {
 			return cfg, fmt.Errorf("WEAVE_ASSET_OSS_SIGN_TTL 不是时长（如 5m）: %w", derr)
 		}
 		cfg.OSSSignTTL = d
+	}
+	if v := os.Getenv("WEAVE_ASSET_OBS_SIGN_TTL"); v != "" {
+		d, derr := time.ParseDuration(v)
+		if derr != nil {
+			return cfg, fmt.Errorf("WEAVE_ASSET_OBS_SIGN_TTL 不是时长（如 5m）: %w", derr)
+		}
+		cfg.OBSSignTTL = d
 	}
 	// 逗号分隔的来源列表，例如 `https://cms.example.com,http://localhost:5173`。
 	cfg.CORSOrigins = splitList(os.Getenv("WEAVE_ASSET_CORS_ORIGINS"))

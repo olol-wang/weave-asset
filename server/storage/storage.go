@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"strings"
 	"time"
 )
 
@@ -36,8 +37,7 @@ type Driver interface {
 	List(ctx context.Context, prefix string) ([]string, error)
 }
 
-// Redirector 是 Driver 的**可选能力**：能给「浏览器可直接取字节的地址」就实现它。
-//
+// Redirector 是 Driver 的**可选能力**：能给「浏览器可直接取字节的地址」就实现它。//
 // ⚠️ 它不是契约的一部分，也不做成 Driver 的第 6 个方法：本地盘没有可直取的外部地址，
 //    把它塞进接口就是逼一个驱动回答它没有答案的问题。HTTP 层用类型断言探测（ADR-0007）。
 type Redirector interface {
@@ -61,4 +61,25 @@ func ReadAll(ctx context.Context, drv Driver, relPath string) ([]byte, error) {
 	}
 	defer func() { _ = rc.Close() }()
 	return io.ReadAll(rc)
+}
+
+// CleanKey 把相对路径校验成对象 key。
+//
+// ⚠️ 存储 key **就是** storage_path（R1），所以这里不做任何前缀改写：
+//    加了前缀，托管侧就只能靠驱动反解，「公开域名 + key」的纯拼接立刻失效。
+//
+// 放在 storage 包而不是各驱动各写一份：两家对象存储的 key 规则必须完全一致，
+// 否则同一个 `storage_path` 在两家桶里会落到不同位置（换桶就全 404）。
+func CleanKey(relPath string) (string, error) {
+	clean := strings.TrimSpace(strings.ReplaceAll(relPath, "\\", "/"))
+	clean = strings.TrimPrefix(clean, "/")
+	if clean == "" {
+		return "", ErrInvalidPath
+	}
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", ErrInvalidPath
+		}
+	}
+	return clean, nil
 }

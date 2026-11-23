@@ -12,6 +12,7 @@ import (
 	"gitee.com/juzee_admin/weave-asset/server/httpapi"
 	"gitee.com/juzee_admin/weave-asset/server/media"
 	"gitee.com/juzee_admin/weave-asset/server/storage"
+	obsstorage "gitee.com/juzee_admin/weave-asset/server/storage/obs"
 	ossstorage "gitee.com/juzee_admin/weave-asset/server/storage/oss"
 	"gitee.com/juzee_admin/weave-asset/server/store"
 )
@@ -57,16 +58,12 @@ func newDriver(cfg config) (storage.Driver, error) {
 		return drv, nil
 	case "oss":
 		// 与 HTTP 层同源：302 之后服务不再发字节，缓存头只能在写入时固化。
-		cacheControl := cfg.MediaCacheControl
-		if cacheControl == "" {
-			cacheControl = httpapi.DefaultMediaCacheControl
-		}
 		drv, err := ossstorage.New(ossstorage.Config{
 			Endpoint:        cfg.OSSEndpoint,
 			Bucket:          cfg.OSSBucket,
 			AccessKeyID:     cfg.OSSAccessKeyID,
 			AccessKeySecret: cfg.OSSAccessKeySecret,
-			CacheControl:    cacheControl,
+			CacheControl:    mediaCacheControl(cfg),
 			SignTTL:         cfg.OSSSignTTL,
 			PublicBase:      cfg.OSSPublicBase,
 		})
@@ -75,10 +72,33 @@ func newDriver(cfg config) (storage.Driver, error) {
 		}
 		return drv, nil
 	case "obs":
-		return nil, errors.New("WEAVE_ASSET_STORAGE=obs 尚未实现（第二刀）")
+		drv, err := obsstorage.New(obsstorage.Config{
+			Endpoint:        cfg.OBSEndpoint,
+			Bucket:          cfg.OBSBucket,
+			AccessKeyID:     cfg.OBSAccessKeyID,
+			AccessKeySecret: cfg.OBSAccessKeySecret,
+			CacheControl:    mediaCacheControl(cfg),
+			SignTTL:         cfg.OBSSignTTL,
+			PublicBase:      cfg.OBSPublicBase,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("建 OBS 驱动: %w", err)
+		}
+		return drv, nil
 	default:
-		return nil, fmt.Errorf("未知 WEAVE_ASSET_STORAGE=%q（可用：local / oss）", cfg.Storage)
+		return nil, fmt.Errorf("未知 WEAVE_ASSET_STORAGE=%q（可用：local / oss / obs）", cfg.Storage)
 	}
+}
+
+// mediaCacheControl 是对象存储要固化到对象上的缓存策略。
+//
+// ⚠️ 必须与 HTTP 层同源：不设时用 httpapi 的默认值，否则「本地盘部署」与
+//    「对象存储部署」会给浏览器两套缓存语义（ADR-0007）。
+func mediaCacheControl(cfg config) string {
+	if cfg.MediaCacheControl != "" {
+		return cfg.MediaCacheControl
+	}
+	return httpapi.DefaultMediaCacheControl
 }
 
 // newServer 造 HTTP 服务（超时与头部上限集中在这里，好测也好调）。
