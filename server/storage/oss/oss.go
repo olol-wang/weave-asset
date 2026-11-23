@@ -255,6 +255,12 @@ func (d *Driver) AuditBucket(ctx context.Context) ([]storage.AuditFinding, error
 	}
 	res, err := d.bucket.Client.GetBucketReferer(d.cfg.Bucket, sdkoss.WithContext(ctx))
 	if err != nil {
+		// ⚠️ 这条最容易误判成「桶没配防盗链」，其实是 AK 少了一个读权限。
+		//    服务**不需要**写桶配置的权限（那是人的动作），所以要的只有 oss:GetBucketReferer。
+		var svc sdkoss.ServiceError
+		if errors.As(err, &svc) && svc.Code == "AccessDenied" {
+			return nil, fmt.Errorf("oss: 读桶 Referer 配置被拒 —— AK 缺 oss:GetBucketReferer（只读即可，不要给写权限）: %w", err)
+		}
 		return nil, fmt.Errorf("oss: 读桶 Referer 配置: %w", err)
 	}
 	if len(res.RefererList) == 0 && res.RefererBlacklist == nil {
