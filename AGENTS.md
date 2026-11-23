@@ -45,6 +45,7 @@
 | `node scripts/check-release.mjs` | 手动跑**全量门禁**：再加契约向量 55 ＋ 反向控制 37（分钟级）。**改 spec / 动规则开关 / 发版前**必跑 |
 | `node scripts/check-supply-chain.mjs` | 单独跑**供应链版本下限**（Go 工具链 ／ Dockerfile 的 golang patch ／ 面板 devDeps；纯本地解析、毫秒级）。CVE 修复落在这类「代码测试照不到」的地方 ⇒ 它进了 pre-push |
 | `go -C server run golang.org/x/vuln/cmd/govulncheck@latest ./...` | **已知漏洞扫描**（要联网查 vuln DB ⇒ 不进自动门禁，否则数据库一更新就随机变红）；**发版前手动跑** |
+| `docker run --rm -v "${PWD}:/repo:ro" -w /repo/server -e CGO_ENABLED=1 -e GOPROXY=https://goproxy.cn,direct -v wa-race-mod:/go/pkg/mod golang:1.27.4 go test -race ./...` | **数据竞争检查**（`-race` 需要 CGO，本机无 gcc ⇒ 用容器）。⚠️ 必须挂**整个仓库**，`httpapi` 的测试要读 `../../spec/testdata`；不进 pre-push（首次拉镜像 ＋ 编译，分钟级） |
 
 ⚠️ 改样本 ⇒ 必须重跑 `gen` ＋ `verify`；改了 `cases.json` ⇒ 要同步 `spec/rules.md` 的对照表（**文档与向量不许脱节**）。
 
