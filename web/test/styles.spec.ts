@@ -260,3 +260,45 @@ describe('样式表：长文件名不许撑破布局', () => {
     expect(el).toContain('class="name__text"')
   })
 })
+
+/**
+ * ⑤ 预览层的高度分配：只有图片舞台让位，文字行不许被压扁。
+ *
+ * `.modal--preview` 有 max-height: 86dvh ⇒ 内容一超，flex 子项按比例被压扁；
+ * 而 `.preview` 原本是普通块，被压扁的只是那个盒子 ⇒ 行按原高排布、溢出到彼此
+ * 身上：提示语折成两行时正好压住下面的 meta（390×780 实测：「…切换图」的「片」
+ * 盖在 image/jpeg 那一行上）。
+ *
+ * 修法是 .preview 变 flex 列 ＋ 舞台 flex: 0 1 auto ＋ 其余行 flex: 0 0 auto。
+ * 删掉任意一条，超高时又会压到文字。
+ */
+describe('样式表：预览层只让图片让位', () => {
+  const fixedRows = [
+    '.modal--preview .preview__tools',
+    '.modal--preview .preview__hint',
+    '.modal--preview .preview__meta',
+  ]
+
+  it('工具条 / 提示 / meta 在同一条规则里 flex: 0 0 auto', () => {
+    const rules = topLevelRules(stripComments(readStyles()))
+    const hit = rules.find((r) => fixedRows.every((s) => r.selectors.includes(s)))
+    expect(hit, '这三行应当在同一条规则里固定高度').toBeTruthy()
+    expect(hit!.body.replace(/\s+/g, ' ')).toContain('flex: 0 0 auto')
+  })
+
+  it('.preview 是 flex 列（否则上面那条 flex 声明作用不到）', () => {
+    const rules = topLevelRules(stripComments(readStyles()))
+    const prev = rules.filter((r) => r.selectors.includes('.modal--preview .preview'))
+    expect(prev.length).toBeGreaterThan(0)
+    const body = prev[prev.length - 1].body.replace(/\s+/g, ' ')
+    expect(body).toContain('display: flex')
+    expect(body).toContain('flex-direction: column')
+  })
+
+  it('.preview__stage 可收缩（高度不够时先压图片）', () => {
+    const rules = topLevelRules(stripComments(readStyles()))
+    const stage = rules.filter((r) => r.selectors.includes('.preview__stage'))
+    expect(stage.length).toBeGreaterThan(0)
+    expect(stage[stage.length - 1].body.replace(/\s+/g, ' ')).toContain('flex: 0 1 auto')
+  })
+})

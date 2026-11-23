@@ -1125,7 +1125,31 @@ export const pickerStyles = css`
      * ⚠️ 用 place-items: safe center —— 普通 center 在内容大于容器时会把上/左边裁掉，
      *    滚动条也拉不回来（safe 关键字让溢出时退回 start）。
      */
+    /*
+     * 预览里的「舞台 ＋ 工具条 ＋ 提示 ＋ meta」是一个整体块，但 .modal 是 flex 列、
+     * .modal--preview 又有 max-height: 86dvh ⇒ 内容一超，子项就按 flex-shrink 比例
+     * 被压扁。被压扁的只是 .preview 这个**盒子**，它内部仍是普通块布局 ⇒ 行按原高
+     * 排布、溢出到彼此身上：提示语换到第二行时会压住下面的 meta（390px 宽实测：
+     * 「…切换图」的「片」正好盖在 image/jpeg 那一行上）。
+     *
+     * ⇒ .preview 也变成 flex 列，**只有舞台**参与收缩（图片让位），其余几行固定。
+     */
+    .modal--preview .preview {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    .modal--preview > .modal__head,
+    .modal--preview > .modal__foot,
+    .modal--preview .preview__tools,
+    .modal--preview .preview__hint,
+    .modal--preview .preview__meta {
+      flex: 0 0 auto;
+    }
     .preview__stage {
+      /* 高度不够时优先压图片（它自带 overflow 与 min-height 兜底），别压文字。 */
+      flex: 0 1 auto;
       display: grid;
       place-items: safe center;
       width: 100%;
@@ -1224,6 +1248,11 @@ export const pickerStyles = css`
       color: var(--wa-muted);
       font-size: 12px;
       text-align: center;
+      /*
+       * 窄屏上这行会折成两行；balance 让两行长度接近，别落单成一个「片」字
+       * （不支持 text-wrap 的浏览器只是按普通折行，无害）。
+       */
+      text-wrap: balance;
     }
     .modal__foot {
       display: flex;

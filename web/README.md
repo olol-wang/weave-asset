@@ -209,6 +209,10 @@ pnpm build       # ESM + IIFE + d.ts
 补 `min-width: 0` 后才轮到 `.crumbs__note` 的省略号生效；②卡片文件名改成 `.name`（外层，裁掉溢出）＋
 `.name__text`（内层，`-webkit-line-clamp: 2`）两层 —— 单层 clamp 时被截掉的行仍会被绘制并**穿过**
 `overflow: hidden`，长 CJK 名会漏到卡片外面。
+③预览层：`.modal--preview` 有 `max-height: 86dvh`，内容一超子项就按比例被压扁，而被压扁的只是 `.preview`
+这个盒子（内部仍是块布局）⇒ 行按原高排布、溢出到彼此身上，提示语折两行时正好压住下面的 meta。
+改成 `.preview` 变 flex 列 ＋ 舞台 `flex: 0 1 auto` ＋ 工具条 / 提示 / meta `flex: 0 0 auto`：高度不够时
+先压图片，文字行与「取消 / 选用」始终完整；提示语另加 `text-wrap: balance`，别落单成一个字。
 
 **0.8.1（代码就绪，未发布）**：契约同步到 **spec 0.8.1** —— 只有一条**措辞澄清**
 （`PATCH /assets/{id}` 的 `alt` 传 `null` 等于「未提供」，要清空请传空串），面板代码无改动。
