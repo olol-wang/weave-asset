@@ -2,10 +2,7 @@ package oss
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,10 +14,13 @@ import (
 
 	sdkoss "github.com/aliyun/aliyun-oss-go-sdk/oss"
 
-	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"gitee.com/juzee_admin/weave-asset/server/storage/drivertest"
 )
 
 const testBucket = "test-bucket"
+
+// testCacheControl 与 HTTP 层默认值同源；这里只需要一个带 max-age 的值。
+const testCacheControl = "public, max-age=31536000, immutable"
 
 // stubOSS 是一个最小的 OSS 端点：只实现驱动用到的五个动词。
 //
@@ -45,6 +45,13 @@ func newStubOSS() *stubOSS {
 func (s *stubOSS) key(p string) string {
 	p = strings.TrimPrefix(p, "/")
 	return strings.TrimPrefix(p, testBucket+"/")
+}
+
+// headerOf 返回某对象**写入时固化**的响应头（一致性套件的观察点）。
+func (s *stubOSS) headerOf(rel string) http.Header {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.headers[rel].Clone()
 }
 
 func (s *stubOSS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -125,9 +132,10 @@ func (s *stubOSS) serveList(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>`)
-	fmt.Fprintf(&b, "<Name>%s</Name><Prefix>%s</Prefix><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>", testBucket, prefix)
+	b.WriteString("<Name>" + testBucket + "</Name><Prefix>" + prefix + "</Prefix><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>")
 	for _, k := range keys {
-		fmt.Fprintf(&b, "<Contents><Key>%s</Key><Size>1</Size><LastModified>2026-11-01T00:00:00.000Z</LastModified><StorageClass>Standard</StorageClass><Type>Normal</Type></Contents>", k)
+		b.WriteString("<Contents><Key>" + k + "</Key><Size>1</Size>")
+		b.WriteString("<LastModified>2026-11-01T00:00:00.000Z</LastModified><StorageClass>Standard</StorageClass><Type>Normal</Type></Contents>")
 	}
 	b.WriteString(`</ListBucketResult>`)
 	w.Header().Set("Content-Type", "application/xml")
@@ -146,11 +154,11 @@ func (s *stubOSS) lastReq(method string) *http.Request {
 	return nil
 }
 
-// newTestDriver 指向 stub 端点。
+// newHarness 指向 stub 端点，并把「固化的头」与「直取地址形状」两项观察点交给一致性套件。
 //
 // ⚠️ 用 UseCname：把 bucket 名从 host 里摘掉，请求直接落到 `127.0.0.1:PORT/<key>`，
 //    否则 SDK 会拼 `bucket.127.0.0.1` —— 那个域名解析不了。
-func newTestDriver(t *testing.T, cfg Config) (*Driver, *stubOSS) {
+func newHarness(t *testing.T, cfg Config) drivertest.Harness {
 	t.Helper()
 	stub := newStubOSS()
 	ts := httptest.NewServer(stub)
@@ -163,94 +171,73 @@ func newTestDriver(t *testing.T, cfg Config) (*Driver, *stubOSS) {
 	if err != nil {
 		t.Fatalf("取桶: %v", err)
 	}
-	cfg.CacheControl = "public, max-age=31536000, immutable"
-	return NewWithBucket(bucket, cfg), stub
-}
-
-const pngRel = "2026/11/01J8ZQ3K7YB2M4N6P8R0T2V4X6.png"
-
-func TestPutFixesObjectHeaders(t *testing.T) {
-	drv, stub := newTestDriver(t, Config{})
-	ctx := context.Background()
-	if err := drv.Put(ctx, pngRel, []byte{0x89, 'P', 'N', 'G'}); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	req := stub.lastReq(http.MethodPut)
-	if req == nil {
-		t.Fatal("没发出 PUT")
-	}
-	// 302 之后服务不再发字节 ⇒ 这三个头只能在写入时固化。
-	if got := req.Header.Get("Content-Type"); got != "image/png" {
-		t.Fatalf("Content-Type = %q，期望 image/png", got)
-	}
-	if got := req.Header.Get("Cache-Control"); !strings.Contains(got, "immutable") {
-		t.Fatalf("Cache-Control = %q，期望固化缓存策略", got)
-	}
-	if got := req.Header.Get("Content-Disposition"); got != "" {
-		t.Fatalf("图片不该强制下载，实际 %q", got)
-	}
-}
-
-func TestPutMarksDocumentsAsAttachment(t *testing.T) {
-	drv, stub := newTestDriver(t, Config{})
-	ctx := context.Background()
-	if err := drv.Put(ctx, "2026/11/01J8ZQ3K7YB2M4N6P8R0T2V4X6.pdf", []byte("%PDF-1.7")); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	req := stub.lastReq(http.MethodPut)
-	if req == nil {
-		t.Fatal("没发出 PUT")
-	}
-	if got := req.Header.Get("Content-Disposition"); got != "attachment" {
-		t.Fatalf("Content-Disposition = %q，期望 attachment（拓扑 B 下防止 PDF 同源内联）", got)
-	}
-	if got := req.Header.Get("Content-Type"); got != "application/pdf" {
-		t.Fatalf("Content-Type = %q，期望 application/pdf", got)
+	cfg.CacheControl = testCacheControl
+	return drivertest.Harness{
+		Driver:  NewWithBucket(bucket, cfg),
+		Headers: stub.headerOf,
+		WantURL: func(t *testing.T, rel, url string, maxAge int) {
+			t.Helper()
+			if cfg.PublicBase != "" {
+				// 公有桶：地址稳定 ⇒ 浏览器与 CDN 都能长期缓存（maxAge=0 表示用默认长缓存）。
+				if want := strings.TrimRight(cfg.PublicBase, "/") + "/" + rel; url != want {
+					t.Fatalf("url = %q，期望 %q", url, want)
+				}
+				if maxAge != 0 {
+					t.Fatalf("maxAge = %d，期望 0（公开域名不需要短缓存）", maxAge)
+				}
+				return
+			}
+			// 私有桶：签名地址；缓存时长必须短于有效期，否则缓存里的地址先过期 ⇒ 裂图。
+			if !strings.Contains(url, "Signature=") {
+				t.Fatalf("私有桶模式应给出签名地址，实际 %q", url)
+			}
+			const ttl = 600
+			if maxAge <= 0 || maxAge >= ttl {
+				t.Fatalf("maxAge = %d，期望 (0, %d)", maxAge, ttl)
+			}
+		},
 	}
 }
 
-func TestOpenReadsWholeObject(t *testing.T) {
-	drv, _ := newTestDriver(t, Config{})
-	ctx := context.Background()
-	want := []byte("0123456789")
-	if err := drv.Put(ctx, pngRel, want); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	rc, info, err := drv.Open(ctx, pngRel)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer func() { _ = rc.Close() }()
-	if info.Size() != int64(len(want)) {
-		t.Fatalf("Size = %d，期望 %d", info.Size(), len(want))
-	}
-	got, err := io.ReadAll(rc)
-	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
-	}
-	if string(got) != string(want) {
-		t.Fatalf("字节 = %q，期望 %q", got, want)
-	}
+// TestContractPublicBase：公有桶 ＋ 稳定地址（推荐形态）。
+func TestContractPublicBase(t *testing.T) {
+	drivertest.Run(t, func(t *testing.T) drivertest.Harness {
+		return newHarness(t, Config{PublicBase: "https://cdn.example.com/"})
+	})
 }
 
+// TestContractSignedURL：私有桶 ＋ 短时签名（备选形态）。
+func TestContractSignedURL(t *testing.T) {
+	drivertest.Run(t, func(t *testing.T) drivertest.Harness {
+		return newHarness(t, Config{SignTTL: 10 * time.Minute})
+	})
+}
+
+// TestOpenSeekIssuesRangeRequest 是 OSS 专属判据：对象存储没有可寻址文件，
+// Seek 只能靠重新发一条 Range 请求 —— 一致性套件看不见这件事（它只看结果字节）。
 func TestOpenSeekIssuesRangeRequest(t *testing.T) {
-	drv, stub := newTestDriver(t, Config{})
+	stub := newStubOSS()
+	ts := httptest.NewServer(stub)
+	t.Cleanup(ts.Close)
+	client, err := sdkoss.New(ts.URL, "id", "secret", sdkoss.UseCname(true))
+	if err != nil {
+		t.Fatalf("建客户端: %v", err)
+	}
+	bucket, err := client.Bucket(testBucket)
+	if err != nil {
+		t.Fatalf("取桶: %v", err)
+	}
+	drv := NewWithBucket(bucket, Config{CacheControl: testCacheControl})
 	ctx := context.Background()
-	want := []byte("0123456789")
-	if err := drv.Put(ctx, pngRel, want); err != nil {
+	const rel = "2026/11/01J8ZQ3K7YB2M4N6P8R0T2V4X6.png"
+	if err := drv.Put(ctx, rel, []byte("0123456789")); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	rc, _, err := drv.Open(ctx, pngRel)
+	rc, _, err := drv.Open(ctx, rel)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer func() { _ = rc.Close() }()
-
-	// http.ServeContent 的第一步：Seek(0, io.SeekEnd) 问长度。
-	end, err := rc.Seek(0, io.SeekEnd)
-	if err != nil || end != int64(len(want)) {
-		t.Fatalf("Seek(End) = %d, %v；期望 %d", end, err, len(want))
-	}
 	if _, err := rc.Seek(7, io.SeekStart); err != nil {
 		t.Fatalf("Seek: %v", err)
 	}
@@ -258,93 +245,16 @@ func TestOpenSeekIssuesRangeRequest(t *testing.T) {
 	if _, err := io.ReadFull(rc, buf); err != nil {
 		t.Fatalf("ReadFull: %v", err)
 	}
-	if string(buf) != "789" {
-		t.Fatalf("从偏移 7 读到 %q，期望 789", buf)
-	}
 	req := stub.lastReq(http.MethodGet)
 	if req == nil {
 		t.Fatal("没发出 GET")
 	}
-	// 这是「对象存储没有可寻址文件」的代价：Seek 只能靠重新发 Range 请求。
 	if got := req.Header.Get("Range"); got != "bytes=7-" {
 		t.Fatalf("Range = %q，期望 bytes=7-", got)
 	}
 }
 
-func TestStatMapsMissingToNotExist(t *testing.T) {
-	drv, stub := newTestDriver(t, Config{})
-	stub.missing[pngRel] = true
-	_, err := drv.Stat(context.Background(), pngRel)
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("err = %v，期望 fs.ErrNotExist（HTTP 层据此给 404）", err)
-	}
-}
-
-func TestDeleteMissingIsNotAnError(t *testing.T) {
-	drv, _ := newTestDriver(t, Config{})
-	if err := drv.Delete(context.Background(), pngRel); err != nil {
-		t.Fatalf("删除不存在的对象应成功（与 LocalDisk 同口径），实际 %v", err)
-	}
-}
-
-func TestListReturnsKeys(t *testing.T) {
-	drv, _ := newTestDriver(t, Config{})
-	ctx := context.Background()
-	for _, rel := range []string{pngRel, "2026/11/01J8ZQ3K7YB2M4N6P8R0T2V4X7.png"} {
-		if err := drv.Put(ctx, rel, []byte("x")); err != nil {
-			t.Fatalf("Put %s: %v", rel, err)
-		}
-	}
-	got, err := drv.List(ctx, "2026/11")
-	if err != nil {
-		t.Fatalf("List: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("列出 %d 条，期望 2（%v）", len(got), got)
-	}
-}
-
-func TestKeyRejectsTraversal(t *testing.T) {
-	drv, _ := newTestDriver(t, Config{})
-	for _, bad := range []string{"", "/", "../etc/passwd", "2026/../../x.png", "a//b.png"} {
-		if _, err := drv.Stat(context.Background(), bad); !errors.Is(err, storage.ErrInvalidPath) {
-			t.Fatalf("路径 %q 应被拒，实际 %v", bad, err)
-		}
-	}
-}
-
-func TestMediaURLUsesPublicBaseWhenSet(t *testing.T) {
-	drv, _ := newTestDriver(t, Config{PublicBase: "https://cdn.example.com/"})
-	url, maxAge, err := drv.MediaURL(context.Background(), pngRel)
-	if err != nil {
-		t.Fatalf("MediaURL: %v", err)
-	}
-	// 稳定地址 ⇒ 可以让浏览器与 CDN 长期缓存（maxAge=0 表示用默认长缓存）。
-	want := "https://cdn.example.com/" + pngRel
-	if url != want {
-		t.Fatalf("url = %q，期望 %q", url, want)
-	}
-	if maxAge != 0 {
-		t.Fatalf("maxAge = %v，期望 0（公开域名不需要短缓存）", maxAge)
-	}
-}
-
-func TestMediaURLSignsWhenNoPublicBase(t *testing.T) {
-	drv, _ := newTestDriver(t, Config{SignTTL: 10 * time.Minute})
-	url, maxAge, err := drv.MediaURL(context.Background(), pngRel)
-	if err != nil {
-		t.Fatalf("MediaURL: %v", err)
-	}
-	if !strings.Contains(url, "Signature=") {
-		t.Fatalf("私有桶模式应给出签名地址，实际 %q", url)
-	}
-	// 缓存时长必须短于有效期：否则浏览器缓存的地址会先过期 ⇒ 裂图。
-	if maxAge <= 0 || maxAge >= 10*time.Minute {
-		t.Fatalf("maxAge = %v，期望 (0, 10m)", maxAge)
-	}
-}
-
-// TestIntegration 打真实桶。不设下面两个环境变量则 SKIP（不假装通过）。
+// TestIntegration 打真实桶。不设端点则 SKIP（不假装通过）。
 //
 //	WEAVE_ASSET_TEST_OSS_ENDPOINT / _BUCKET / _ACCESS_KEY_ID / _ACCESS_KEY_SECRET
 func TestIntegration(t *testing.T) {
@@ -357,7 +267,7 @@ func TestIntegration(t *testing.T) {
 		Bucket:          os.Getenv("WEAVE_ASSET_TEST_OSS_BUCKET"),
 		AccessKeyID:     os.Getenv("WEAVE_ASSET_TEST_OSS_ACCESS_KEY_ID"),
 		AccessKeySecret: os.Getenv("WEAVE_ASSET_TEST_OSS_ACCESS_KEY_SECRET"),
-		CacheControl:    "public, max-age=60",
+		CacheControl:    testCacheControl,
 		PublicBase:      "https://example.com",
 	})
 	if err != nil {

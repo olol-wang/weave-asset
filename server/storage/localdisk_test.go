@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"gitee.com/juzee_admin/weave-asset/server/storage/drivertest"
 )
 
 func newDisk(t *testing.T) *storage.LocalDisk {
@@ -20,6 +21,25 @@ func newDisk(t *testing.T) *storage.LocalDisk {
 		t.Fatalf("建存储根失败: %v", err)
 	}
 	return d
+}
+
+// TestContract 跑驱动的一致性套件。
+//
+// ⚠️ 这里是「换驱动不改变行为」的承诺点：同一份用例也跑在对象存储驱动上。
+//    harness 不提供可选能力的观察点 ⇒ 套件只跑五个必需方法那部分。
+func TestContract(t *testing.T) {
+	drivertest.Run(t, func(t *testing.T) drivertest.Harness {
+		return drivertest.Harness{Driver: newDisk(t)}
+	})
+}
+
+// TestNoDirectAddress 守一条边界：本地盘**不该**实现「直取地址」这项可选能力。
+//
+// 实现了它，HTTP 层就会把一个不存在的地址 302 给浏览器 —— 而不是自己发字节。
+func TestNoDirectAddress(t *testing.T) {
+	if _, ok := any(newDisk(t)).(storage.Redirector); ok {
+		t.Fatal("本地盘不应实现 storage.Redirector")
+	}
 }
 
 func TestOpenReadsBackPut(t *testing.T) {
