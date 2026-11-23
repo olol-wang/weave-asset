@@ -141,18 +141,14 @@ func (d *Driver) Open(ctx context.Context, relPath string) (io.ReadSeekCloser, f
 	if err != nil {
 		return nil, nil, err
 	}
-	return &object{
-		ctx:  ctx,
-		size: info.Size(),
-		open: func(off int64) (io.ReadCloser, error) {
-			opts := []sdkoss.Option{sdkoss.WithContext(ctx)}
-			if off > 0 {
-				// `bytes=<off>-`：从 off 读到结尾（NormalizedRange 不做校验，只拼头）。
-				opts = append(opts, sdkoss.NormalizedRange(strconv.FormatInt(off, 10)+"-"))
-			}
-			return d.bucket.GetObject(key, opts...)
-		},
-	}, info, nil
+	return storage.NewObjectStream(info.Size(), func(off int64) (io.ReadCloser, error) {
+		opts := []sdkoss.Option{sdkoss.WithContext(ctx)}
+		if off > 0 {
+			// `bytes=<off>-`：从 off 读到结尾（NormalizedRange 不做校验，只拼头）。
+			opts = append(opts, sdkoss.NormalizedRange(strconv.FormatInt(off, 10)+"-"))
+		}
+		return d.bucket.GetObject(key, opts...)
+	}), info, nil
 }
 
 // Delete 删除对象；不存在不算错（与 LocalDisk 同一口径）。
@@ -304,84 +300,11 @@ func (d *Driver) auditReferer(ctx context.Context) storage.AuditFinding {
 	return storage.AuditFinding{ID: id, OK: true, Detail: detail}
 }
 
-// object 是「按 Seek 重新发 Range 请求」的可寻址流。
-type object struct {
-	ctx  context.Context
-	size int64
-	pos  int64
-	body io.ReadCloser
-	open func(off int64) (io.ReadCloser, error)
-}
 
-func (o *object) Read(p []byte) (int, error) {
-	if o.pos >= o.size {
-		return 0, io.EOF
-	}
-	if o.body == nil {
-		body, err := o.open(o.pos)
-		if err != nil {
-			return 0, err
-		}
-		o.body = body
-	}
-	n, err := o.body.Read(p)
-	o.pos += int64(n)
-	if errors.Is(err, io.EOF) && o.pos < o.size {
-		// 服务端提前收尾：下一次 Read 重开，不把半截当完整。
-		o.closeBody()
-	}
-	return n, err
-}
-
-func (o *object) Seek(offset int64, whence int) (int64, error) {
-	var abs int64
-	switch whence {
-	case io.SeekStart:
-		abs = offset
-	case io.SeekCurrent:
-		abs = o.pos + offset
-	case io.SeekEnd:
-		abs = o.size + offset
-	default:
-		return 0, errors.New("oss: 非法 whence")
-	}
-	if abs < 0 {
-		return 0, errors.New("oss: 负偏移")
-	}
-	if abs != o.pos {
-		o.closeBody()
-		o.pos = abs
-	}
-	return abs, nil
-}
-
-func (o *object) Close() error {
-	o.closeBody()
-	return nil
-}
-
-func (o *object) closeBody() {
-	if o.body != nil {
-		_ = o.body.Close()
-		o.body = nil
-	}
-}
-
-// objectInfo 是 fs.FileInfo 的最小实现（对象存储没有权限位与目录）。
-type objectInfo struct {
-	name string
-	size int64
-	mod  time.Time
-}
-
-func (i objectInfo) Name() string       { return i.name }
-func (i objectInfo) Size() int64        { return i.size }
-func (i objectInfo) Mode() fs.FileMode  { return 0o444 }
-func (i objectInfo) ModTime() time.Time { return i.mod }
-func (i objectInfo) IsDir() bool        { return false }
-func (i objectInfo) Sys() any           { return nil }
 
 // infoFromHeader 把 HEAD 的响应头翻成 fs.FileInfo。
+//
+// 留在本包（而不是 storage）：解析 http.Header 是 OSS 的响应形状，华为那边直接给结构体字段。
 func infoFromHeader(name string, header http.Header) fs.FileInfo {
 	size, _ := strconv.ParseInt(header.Get("Content-Length"), 10, 64)
 	var mod time.Time
@@ -390,9 +313,8 @@ func infoFromHeader(name string, header http.Header) fs.FileInfo {
 			mod = t
 		}
 	}
-	return objectInfo{name: name, size: size, mod: mod}
+	return storage.NewFileInfo(name, size, mod)
 }
-
 // mapErr 把「对象不存在」映射成契约里的哨兵（HTTP 层据此给 404）。
 func mapErr(err error) error {
 	var svc sdkoss.ServiceError

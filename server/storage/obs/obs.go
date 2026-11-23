@@ -125,9 +125,7 @@ func (d *Driver) Open(ctx context.Context, relPath string) (io.ReadSeekCloser, f
 	if err != nil {
 		return nil, nil, err
 	}
-	return &object{
-		size: info.Size(),
-		open: func(off int64) (io.ReadCloser, error) {
+	return storage.NewObjectStream(info.Size(), func(off int64) (io.ReadCloser, error) {
 			input := &sdkobs.GetObjectInput{
 				GetObjectMetadataInput: sdkobs.GetObjectMetadataInput{Bucket: d.bucket, Key: key},
 			}
@@ -140,8 +138,7 @@ func (d *Driver) Open(ctx context.Context, relPath string) (io.ReadSeekCloser, f
 				return nil, mapErr(err)
 			}
 			return out.Body, nil
-		},
-	}, info, nil
+	}), info, nil
 }
 
 // Delete 删除对象；不存在不算错（与本地盘、阿里驱动同一口径）。
@@ -169,7 +166,7 @@ func (d *Driver) Stat(ctx context.Context, relPath string) (fs.FileInfo, error) 
 	if err != nil {
 		return nil, mapErr(err)
 	}
-	return objectInfo{name: path.Base(key), size: out.ContentLength, mod: out.LastModified}, nil
+	return storage.NewFileInfo(path.Base(key), out.ContentLength, out.LastModified), nil
 }
 
 // List 列出前缀下的所有对象（自动翻页）。
@@ -286,91 +283,13 @@ func (d *Driver) auditReferer() storage.AuditFinding {
 	}
 	return storage.AuditFinding{ID: id, Skip: true, Detail: "华为 SDK 未暴露防盗链配置的读取 ⇒ 请在控制台「桶 → 基础配置 → 防盗链」人工核对"}
 }
-
-// object 是「按 Seek 重新发 Range 请求」的可寻址流。
-type object struct {
-	size int64
-	pos  int64
-	body io.ReadCloser
-	open func(off int64) (io.ReadCloser, error)
-}
-
-func (o *object) Read(p []byte) (int, error) {
-	if o.pos >= o.size {
-		return 0, io.EOF
-	}
-	if o.body == nil {
-		body, err := o.open(o.pos)
-		if err != nil {
-			return 0, err
-		}
-		o.body = body
-	}
-	n, err := o.body.Read(p)
-	o.pos += int64(n)
-	if errors.Is(err, io.EOF) && o.pos < o.size {
-		o.closeBody()
-	}
-	return n, err
-}
-
-func (o *object) Seek(offset int64, whence int) (int64, error) {
-	var abs int64
-	switch whence {
-	case io.SeekStart:
-		abs = offset
-	case io.SeekCurrent:
-		abs = o.pos + offset
-	case io.SeekEnd:
-		abs = o.size + offset
-	default:
-		return 0, errors.New("obs: 非法 whence")
-	}
-	if abs < 0 {
-		return 0, errors.New("obs: 负偏移")
-	}
-	if abs != o.pos {
-		o.closeBody()
-		o.pos = abs
-	}
-	return abs, nil
-}
-
-func (o *object) Close() error {
-	o.closeBody()
-	return nil
-}
-
-func (o *object) closeBody() {
-	if o.body != nil {
-		_ = o.body.Close()
-		o.body = nil
-	}
-}
-
-// objectInfo 是 fs.FileInfo 的最小实现（对象存储没有权限位与目录）。
-type objectInfo struct {
-	name string
-	size int64
-	mod  time.Time
-}
-
-func (i objectInfo) Name() string       { return i.name }
-func (i objectInfo) Size() int64        { return i.size }
-func (i objectInfo) Mode() fs.FileMode  { return 0o444 }
-func (i objectInfo) ModTime() time.Time { return i.mod }
-func (i objectInfo) IsDir() bool        { return false }
-func (i objectInfo) Sys() any           { return nil }
-
 // mapErr 把「对象不存在」映射成契约里的哨兵（HTTP 层据此给 404）。
 //
-// ⚠️ 华为的 `ObsError` 用**字符串** `Status`（"404"）而不是整型状态码 ——
-//    与阿里那套 `ServiceError.StatusCode` 不同，不能共用一个判断。
+// ⚠️ 华为的 `ObsError.Status` 是**整行状态**（实测 `"404 Not Found"`），不是阿里那种整型状态码
+//    ⇒ 只能按前缀比。写成 `== "404"` 会静默漏掉所有 404（这条是驱动一致性套件当场逮到的）。
 func mapErr(err error) error {
 	var oe sdkobs.ObsError
 	if errors.As(err, &oe) {
-		// ⚠️ 华为这里的 `Status` 是**整行状态**（实测 `"404 Not Found"`），不是阿里那种
-		//    整型状态码 ⇒ 只能按前缀比。写成 `== "404"` 会静默漏掉所有 404。
 		notFound := strings.HasPrefix(oe.Status, strconv.Itoa(http.StatusNotFound))
 		if notFound || oe.Code == "NoSuchKey" || oe.Code == "NoSuchObject" {
 			return fs.ErrNotExist
