@@ -135,8 +135,14 @@ export const pickerStyles = css`
        *    ⇒ 行内默认仍是「内容多高就多高」；宿主给了高度就一路撑到底。
        */
       height: 100%;
-      /* 容器查询的定位锚点：窄了就自动收起侧栏（不靠 JS 量宽度）。 */
-      container-type: inline-size;
+      /*
+       * 容器查询的定位锚点：窄了就自动收起侧栏（不靠 JS 量宽度）。
+       *
+       * ⚠️ 必须**具名**（shell）：0.9.0 起 .content 也是一个容器（gridbox），
+       *    无名查询会改锚到最近的那个 ⇒ 侧栏 / 底栏那套阈值会静默失效
+       *    （与 D20 同族的坑，只是换了个触发方式）。
+       */
+      container: shell / inline-size;
     }
     .layout {
       display: grid;
@@ -510,6 +516,10 @@ export const pickerStyles = css`
     .crumbs__note {
       color: var(--wa-fg);
       font-weight: 600;
+      /* ⚠️ min-width: 0 不能省（v0.9.0）：nowrap 文本作为 flex 项的自动最小尺寸
+       * 等于整串文件名 ⇒ 它会拒绝收缩，把后面的按钮顶到下一行（667×375 实测：
+       * 六个按钮里的最后一个单独落到第二行，动作条 61 → 103）。 */
+      min-width: 0;
       overflow: hidden;
       white-space: nowrap;
       text-overflow: ellipsis;
@@ -531,6 +541,15 @@ export const pickerStyles = css`
        */
       min-width: 0;
     }
+    /*
+     * 单选动作条**不折行**（v0.9.0）：已选文件名的自动最小尺寸是整串文本，
+     * 开了 wrap 就会把最后一个按钮挤到第二行（700px 容器实测：动作条
+     * 61 → 103，粘在底部时盖掉大半个列表）。让 note 自己省略，按钮保位。
+     * 窄屏的兜底折行在响应式一节重新打开。
+     */
+    .actions--selection {
+      flex-wrap: nowrap;
+    }
 
     /* ── 内容区 ───────────────────────────────────────────── */
     .content {
@@ -539,21 +558,32 @@ export const pickerStyles = css`
       overflow: auto;
       /* 滚到底别把背后的宿主页面一起带着滚（触屏上是真的会一路滚走）。 */
       overscroll-behavior: contain;
+      /*
+       * 网格轨道的参照容器（v0.9.0）。
+       *
+       * ⚠️ 别把网格的 cqi 留在 .shell 上：.shell 含 176px 侧栏，而侧栏在
+       *    561 / 521 两个断点各跳一档 ⇒ 17cqi 算出来的「最小轨宽」会突然变大，
+       *    表现为「窗口变宽，列数反而变少」（实测 560 → 5 列 87px，640 → 3 列 111px）。
+       *    锚到内容区之后，轨道跟着**真正可用的宽度**连续变化。
+       */
+      container: gridbox / inline-size;
     }
     .grid {
       display: grid;
       /*
        * 两行是同一件事的降级写法：
        *  - 第一行兜底（不支持 cqi 的浏览器拿到固定 118px 轨道）；
-       *  - 第二行按容器宽度**连续**缩放：17cqi 让「一行能放几个」随宽度平滑变化，
+       *  - 第二行按**内容区**宽度连续缩放（v0.9.0 起锚点是 .content 的 gridbox，
+       *    不再是含侧栏的 .shell）：20cqi 让「一行能放几个」随可用宽度平滑变化，
        *    下限 84px（手机上再小就点不准），上限 118px（再大就稀疏）。
        *
        * ⚠️ 别退回「固定 92 / 118 两档」：那个做法在 520 / 521 的断点处
        *    会从 5 列直接掉到 3 列（真机量到过：520→5 列 93px，560→3 列 154px，
        *    宽度变大反而更稀疏）。
+       * ⚠️ 也别再把 cqi 挂回 .shell：侧栏一跳档，同样会「变宽反而少一列」。
        */
       grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
-      grid-template-columns: repeat(auto-fill, minmax(clamp(84px, 17cqi, 118px), 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(clamp(84px, 20cqi, 118px), 1fr));
       gap: 10px;
       margin: 0;
       padding: 12px;
@@ -927,12 +957,22 @@ export const pickerStyles = css`
       border: 0;
     }
 
-    /* ── 多选操作条 ───────────────────────────────────────── */
+    /* ── 选择动作条（单选 / 多选共用，v0.9.0） ─────────────── */
+    /*
+     * 粘在内容区底部、**不参与列表排版**：选中一张卡时列表顶部不会移动
+     * （旧写法把单选动作条插进面包屑行，390px 宽实测内容区 331 → 269，
+     * 整个网格向下跳 62px —— 第二下点击就落到别的卡片上了）。
+     *
+     * ⚠️ 因此它是 sticky 而不是普通块：sticky 在流里只占末尾一格，
+     *    滚动时覆盖在列表上，不会改变网格起点。
+     */
     .selection-bar {
       position: sticky;
       bottom: 0;
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
+      row-gap: 6px;
       gap: 8px;
       padding: 8px 10px;
       border-top: 1px solid var(--wa-accent);
@@ -1162,6 +1202,11 @@ export const pickerStyles = css`
       background: var(--wa-surface-2);
       /* 可缩放的操作暗示：未放大时是放大镜，放大后是缩小镜。 */
       cursor: zoom-in;
+      /*
+       * 舞台的双击是**业务手势**（放大 / 还原）。不加这一条，iOS Safari 会先把
+       * 双击当成页面缩放、吞掉 dblclick（真机表现：双击什么都没发生，页面却放大了）。
+       */
+      touch-action: manipulation;
     }
     .preview__stage[data-zoomed='true'] {
       cursor: zoom-out;
@@ -1384,6 +1429,11 @@ export const pickerStyles = css`
     /*
      * 触屏上「双击缩放」会带来 300ms 的点击延迟 —— 按钮类元素统一交给浏览器
      * 优化（桌面端无副作用）。输入框不加：那边双击是选词。
+     *
+     * ⚠️ 预览舞台自己单独在 .preview__stage 规则里加（v0.9.0）：它的双击是
+     *    「放大 / 还原」的**业务手势**，不加那条 iOS Safari 会先把双击当成
+     *    页面缩放，dblclick 被吞掉。别把它塞进这里 —— 会盖掉那条规则上的
+     *    flex 声明（styles.spec 的「只让图片让位」正好盯着它）。
      */
     .btn,
     .nav-item,
@@ -1412,7 +1462,7 @@ export const pickerStyles = css`
      * ═══════════════════════════════════════════════════════════ */
 
     /* ── 容器 ≤ 720px：排序只留下拉 ───────────────────────── */
-    @container (max-width: 720px) {
+    @container shell (max-width: 720px) {
       /* 排序：窄容器只留下拉（可访问名称靠 select 的 aria-label） */
       .sort__label {
         display: none;
@@ -1435,7 +1485,7 @@ export const pickerStyles = css`
      *
      * ⇒ 图标轨只在真正没地方的时候用；≤520 还会再降级成底部图标条。
      */
-    @container (max-width: 560px) {
+    @container shell (max-width: 560px) {
       .layout {
         grid-template-columns: 52px minmax(0, 1fr);
       }
@@ -1464,7 +1514,7 @@ export const pickerStyles = css`
      *   ＝ 446，比可用的 439 只多 7px ⇒ 上传被挤到第二行，那一行只有它一个按钮。
      * ⇒ 把搜索的 flex-basis 压到 130（它仍会长满剩余空间），一行需要 396。
      */
-    @container (min-width: 561px) and (max-width: 720px) {
+    @container shell (min-width: 561px) and (max-width: 720px) {
       .topbar .btn__label {
         display: none;
       }
@@ -1473,12 +1523,28 @@ export const pickerStyles = css`
       }
     }
     /*
+     * ── 容器 561–700px：侧栏 176 → 148 ─────────────────────
+     *
+     * 这一段是「平板竖屏 / 小笔记本」。176px 的侧栏把内容区压到 386px
+     * （640 视口实测）⇒ 网格只能放 3 列；而它在 560 那侧（底部条、整宽）
+     * 是 4 列 —— 窗口变宽反而少一列。收到 148 之后内容区 414，回到 4 列，
+     * 与两侧接上。
+     *
+     * 文案可用宽度仍有约 90px（6 个汉字），默认分类与常见自定义名都放得下；
+     * 更长的名字本来就走 ellipsis + title。
+     */
+    @container shell (min-width: 561px) and (max-width: 700px) {
+      .layout {
+        grid-template-columns: 148px minmax(0, 1fr);
+      }
+    }
+    /*
      * 605–661 是唯一「必须一行且放不下计数」的窄段：
      *   搜索 130 ＋ 排序 112 ＋ 新建 37 ＋ 上传 93 ＋ 间距 24 ＝ 396 ⇒ 刚好；
      *   带上计数（56）就要 452，可用只有 ~405–460 ⇒ 会把上传挤下去。
      * 561–604 走的是两行（下面那条），第二行富裕，计数照常显示。
      */
-    @container (min-width: 605px) and (max-width: 661px) {
+    @container shell (min-width: 605px) and (max-width: 661px) {
       .count {
         display: none;
       }
@@ -1487,14 +1553,14 @@ export const pickerStyles = css`
      * 561–604 这一段连「排序 ＋ 新建 ＋ 上传」都塞不进同一行 ⇒ 让搜索独占一行，
      * 剩下三个按钮均分为第二行（与 ≤480 的手机口径一致），别留下一个孤零零的换行。
      */
-    @container (min-width: 561px) and (max-width: 604px) {
+    @container shell (min-width: 561px) and (max-width: 604px) {
       .search {
         flex: 1 1 100%;
       }
     }
 
     /* ── 容器 ≤ 560px：搜索独占一行，计数让位 ─────────────── */
-    @container (max-width: 560px) {
+    @container shell (max-width: 560px) {
       /*
        * 顶栏压一档：把「新建文件夹」收成纯图标。
        *
@@ -1520,19 +1586,24 @@ export const pickerStyles = css`
         white-space: nowrap;
       }
       /*
-       * 已选动作条：名字独占一行，按钮整行右对齐。
+       * 单选动作条（v0.9.0 起在**底部**的 .selection-bar 里，不再插进面包屑行）。
        *
-       * 屏窄时它和面包屑抢同一行，会断成「名字＋选择＋眼睛」＋「下载＋改名＋移动＋删除」
-       * 这种参差的两截（真机 372px 宽实测：只差 24px 就能排成一行）。
-       * 既然一行放不下，就明确切成「名字 / 按钮」两段，别让按钮在两行之间漂。
+       * 屏窄时「已选：{文件名}」会把六个按钮挤到第二行；而它本身就是
+       * 指纹级别的信息 —— 卡片上有选中对勾、名称也在卡片上，全名可以进预览看。
+       * ⇒ 手机形态只留按钮，整条压成一行，粘在内容区底部，不占列表高度。
        *
        * ⚠️ 只作用于**单选动作条**（.actions--selection）。搜索态的 .actions 里只有
        *    一个「清除搜索」，同样套用会把一行拆成两行，纯属浪费。
        */
+      .selection-bar--one .crumbs__note {
+        display: none;
+      }
       .actions--selection {
         flex: 1 1 100%;
         margin-left: 0;
         justify-content: flex-end;
+        /* 窄屏允许折行兜底（正常一档已经能排下，见 ≤400 的紧凑口径）。 */
+        flex-wrap: wrap;
       }
       .actions--selection .crumbs__note {
         flex: 1 1 100%;
@@ -1551,7 +1622,7 @@ export const pickerStyles = css`
      * 上传」是 408px，塞进 465px 的内容宽仍有一行；再窄下去就会把上传挤成孤零零
      * 一行（比搜索窄一点难看得多），所以从 480 以下改成两行。
      */
-    @container (max-width: 480px) {
+    @container shell (max-width: 480px) {
       /* 搜索框是最常用的入口，窄容器里值得一整行 */
       .search {
         flex: 1 1 100%;
@@ -1559,7 +1630,7 @@ export const pickerStyles = css`
     }
 
     /* ── 容器 ≤ 520px（手机竖屏）：分类列改底部图标条 ─────── */
-    @container (max-width: 520px) {
+    @container shell (max-width: 520px) {
       /*
        * 52px 的图标列在 320 宽的屏上吃掉近 1/5 的内容宽度，网格只能排一列
        * （真机：320px 下每格 245px，一张图占满整行）。改成底部一条图标条，
@@ -1651,7 +1722,7 @@ export const pickerStyles = css`
     }
 
     /* ── 容器 ≤ 400px（窄手机 / 分栏里的窄侧栏）──────────── */
-    @container (max-width: 400px) {
+    @container shell (max-width: 400px) {
       .grid {
         gap: 6px;
         padding: 8px;
@@ -1665,7 +1736,36 @@ export const pickerStyles = css`
        */
       .topbar {
         gap: 6px;
-        row-gap: 6px;
+        row-gap: 4px;
+        padding: 6px 8px;
+      }
+      /*
+       * 最窄的一档要把外壳再压 14px（触屏实测 320×568：内容区 153px，
+       * 连一行 120px 的瓦片都差 9px 显示不全）：
+       * 顶栏上下内边距 8→6、标题栏下边距 8→4、分页上下 6→4。
+       */
+      .modal__head {
+        margin-bottom: 4px;
+      }
+      .pager {
+        padding: 4px 8px;
+      }
+      /*
+       * 六个动作在最窄一档统一 36 高、间距 2：否则 44px 的主按钮＋五个 36px
+       * 图标按钮（实测 242px 内容宽）必然折成两行，动作条 53 → 103。
+       * 主操作在主内容区（卡片）本身仍是整卡命中，这里让位给可见行数。
+       */
+      .selection-bar .actions {
+        /* 2px：40 + 5 × 36 ＋ 5 × 2 ＝ 230，塞进 242 的内容宽（320 屏）。 */
+        gap: 2px;
+      }
+      .selection-bar .btn--primary {
+        min-height: 36px;
+        padding: 0 6px;
+      }
+      /* 最窄一档只留文字（图标让出 20px），六个动作才排得进一行。 */
+      .selection-bar .btn--primary svg {
+        display: none;
       }
       .crumbs__note {
         max-width: 100%;
@@ -1689,6 +1789,16 @@ export const pickerStyles = css`
     }
 
     /* ── 视口高度 ≤ 480px（横屏手机 / 被压扁的窗口）──────── */
+    /*
+     * 横屏手机的稀缺资源是**高度**：844×390 实测面板只有 335px，而顶栏 83
+     * ＋面包屑 40 ＋分页 43 就吃掉 166px，内容区只剩 105px —— 连一行 128px
+     * 的瓦片都放不全（文件夹卡被分页条截断）。
+     *
+     * ⇒ 矮视口改用「紧凑外壳」：撑满视口、顶栏压回一行、分页去掉首末页。
+     *    实测 844×390 内容区 105 → 约 230（两行 128px 瓦片）。
+     *
+     * ⚠️ 只改外壳，不动网格轨道：高度换来的空间要全部给列表。
+     */
     @media (max-height: 480px) {
       /*
        * 360 / 220 的兜底在矮视口里会把内容顶出容器（.layout 有 overflow: hidden，
@@ -1701,14 +1811,68 @@ export const pickerStyles = css`
         min-height: 0;
       }
       .overlay {
-        padding: 8px;
+        padding: 0;
       }
-      /* 撑满态不吃遮罩内边距，安全区由 .modal--full 自己让。 */
+      /* 撑满态本来就不吃遮罩内边距，安全区由 .modal--full 自己让。 */
       .overlay--full {
         padding: 0;
       }
+      /*
+       * 选择器模态铺满视口：86dvh 在 390 高的屏上只给 335px，
+       * 而横屏根本没有「上下留白」的价值。
+       */
+      .modal {
+        width: 100%;
+        height: 100dvh;
+        max-height: 100dvh;
+        padding: calc(8px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right))
+          calc(8px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));
+        border-radius: 0;
+      }
+      /* 预览按内容自适应（上一条 .modal 的 100dvh 会压掉基础规则）。 */
+      .modal--preview {
+        height: auto;
+        max-height: 100dvh;
+      }
+      /* 对话框不铺满：留 8px 呼吸（遮罩内边距已归零，改由 margin 让）。 */
+      .dialog {
+        margin: 8px;
+        max-height: calc(100dvh - 16px);
+      }
+      .modal__head {
+        margin-bottom: 4px;
+      }
+      /* 顶栏强制一行：横屏宽度富裕、高度稀缺。 */
+      .topbar {
+        padding: 6px 8px;
+        row-gap: 4px;
+      }
+      .search {
+        flex: 1 1 120px;
+      }
+      .topbar .btn__label,
+      .sort__label {
+        display: none;
+      }
+      .crumbs {
+        min-height: 32px;
+        padding: 4px 8px;
+      }
+      .crumb {
+        padding: 2px 6px;
+      }
+      /* 首末页按钮在矮屏上先用不着：保留上一页 / 页码 / 下一页。 */
+      .pager__first,
+      .pager__last {
+        display: none;
+      }
+      .pager {
+        min-height: 34px;
+        padding: 4px 8px;
+        row-gap: 4px;
+      }
       .preview__stage {
-        min-height: 140px;
+        min-height: 120px;
       }
     }
 
@@ -1720,47 +1884,75 @@ export const pickerStyles = css`
      */
     @media (pointer: coarse) {
       /*
-       * 鼠标下 30px 的按钮刚好，手指就不行了。WCAG 2.2 的下限是 24×24，
-       * 但那是「允许的最小值」，不是「好点的值」—— 统一抬到 38px。
+       * 手指尺寸（v0.9.0）：主操作 44、次级 40、密集角标 36。
+       *
+       * WCAG 2.2 的下限是 24×24，但那是「允许的最小值」，不是「好点的值」；
+       * iOS HIG 是 44pt。上一版统一 38 —— 比下限高，却仍不够稳。
+       *
+       * ⚠️ 动作条（.selection-bar）里的图标按钮例外：六个按钮挤一行时 44 会
+       *    溢出，那里用 36；主操作「选择」仍是 44（最窄一档 400 以下压到 36，
+       *    否则六个按钮排不进一行）。
        */
       .btn {
-        min-height: 38px;
+        min-height: 40px;
         padding: 0 12px;
       }
+      .btn--primary,
+      .btn--danger {
+        min-height: 44px;
+      }
       .btn--icon {
-        width: 38px;
+        width: 40px;
+        min-height: 40px;
         /*
          * ⚠️ 必须重申 padding: 0。本块前面的 .btn 设了 0 12px，同特异性下
-         *    它排在基础规则 .btn--icon 之后 ⇒ 图标按钮会被撑成 38+24px。
+         *    它排在基础规则 .btn--icon 之后 ⇒ 图标按钮会被撑成 40+24px。
          */
         padding: 0;
       }
       .nav-item {
-        min-height: 40px;
+        min-height: 44px;
       }
       .search,
       .sort__select {
-        min-height: 38px;
+        min-height: 40px;
       }
       .modal__btn {
-        width: 38px;
-        height: 38px;
+        width: 44px;
+        height: 44px;
+      }
+      .pager .btn--icon {
+        width: 36px;
+        min-height: 36px;
       }
       .pager__page {
-        min-height: 34px;
+        min-height: 36px;
       }
       .move__item {
-        min-height: 38px;
+        min-height: 44px;
       }
       .dialog__field input,
       .move__create input {
-        min-height: 38px;
+        min-height: 44px;
       }
       .menu__item {
-        padding: 10px;
+        min-height: 44px;
+        padding: 12px 10px;
       }
       .crumb {
+        min-height: 36px;
         padding: 6px 8px;
+      }
+      /*
+       * 动作条：主操作 44，其余 36 —— 六个按钮（含「选择」）要挤进 390 宽的一行。
+       * 更窄的一档（≤400）由响应式一节再压到 36 并收紧间距，见那里。
+       */
+      .selection-bar .btn {
+        padding: 0 8px;
+      }
+      .selection-bar .btn--icon {
+        width: 36px;
+        min-height: 36px;
       }
       /*
        * 触屏没有 hover：删除不能等悬停才显形，命中区也要够大。
@@ -1770,22 +1962,22 @@ export const pickerStyles = css`
       .folder__del {
         top: 2px;
         right: 2px;
-        width: 32px;
-        height: 32px;
+        width: 36px;
+        height: 36px;
         opacity: 0.85;
       }
       .zoom {
-        width: 30px;
-        height: 30px;
+        width: 36px;
+        height: 36px;
       }
       /*
-       * 窄格里的类型标签会被上面那个 30px 预览按钮压住。
+       * 窄格里的类型标签会被上面那个预览按钮压住。
        *
        * 真机实测（390 视口、89px 格、4 列）：label 与按钮相交 2×15px，
        * 音频 / 文档 / 视频三种占位卡全部中招 —— 标签右缘被按钮边框切掉，
        * 而「这个文件到底是什么类型」正是用户扫这排格子时最需要读的字。
        *
-       * 把内容整体上移（gap 6→4、底部留 34px），实测清出 3px。
+       * 把内容整体上移（gap 6→4、底部留 40px），实测清出 3px。
        *
        * ⚠️ 只上移还不够：图标会顶到左上角的 WAV/PDF/MP4 徽标底下（实测新重叠
        *    18px）。那枚徽标在触屏占位卡上是第三份重复信息 —— 文件名自带扩展名
@@ -1794,7 +1986,7 @@ export const pickerStyles = css`
        */
       .placeholder {
         gap: 4px;
-        padding-bottom: 34px;
+        padding-bottom: 40px;
       }
       .thumb:has(.placeholder) .badge {
         display: none;
@@ -1862,7 +2054,7 @@ export const pickerStyles = css`
         height: 0;
       }
     }
-    @container (max-width: 560px) {
+    @container shell (max-width: 560px) {
       * {
         scrollbar-width: none;
       }

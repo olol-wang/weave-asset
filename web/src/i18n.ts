@@ -215,6 +215,15 @@ export interface PickerMessages {
    *    面板只在**确实多于一张**时才把它拼上去。
    */
   previewNavHint: string
+  /**
+   * 触屏版操作提示（双击放大 / 还原）。
+   *
+   * ⚠️ 不能复用 `zoomHint`：Ctrl + 滚轮与 ← → 在手机上并不存在，
+   *    把桌面话术原样发给手指用户，等于教他做一个做不到的动作。
+   */
+  zoomHintTouch: string
+  /** 触屏版切图提示（左右滑动）。 */
+  previewNavHintTouch: string
 
   // ── 上传结果 ──────────────────────────────────────────
   /** 搜索态提示，格式 `搜索「{q}」`。 */
@@ -321,6 +330,8 @@ export const ZH_MESSAGES: PickerMessages = {
   previewPrev: '上一张',
   previewNext: '下一张',
   previewNavHint: '；← → 切换图片',
+  zoomHintTouch: '双击放大 / 还原',
+  previewNavHintTouch: '；左右滑动切换图片',
   searching: '搜索「{q}」',
   clearSearch: '清除搜索',
   reportTitle: '{count} 个文件上传失败',
@@ -436,6 +447,8 @@ export const EN_MESSAGES: PickerMessages = {
   previewPrev: 'Previous image',
   previewNext: 'Next image',
   previewNavHint: '; ← → to switch images',
+  zoomHintTouch: 'Double-tap to zoom in / reset',
+  previewNavHintTouch: '; swipe left or right to switch images',
   searching: 'Search "{q}"',
   clearSearch: 'Clear search',
   reportTitle: '{count} file(s) failed to upload',

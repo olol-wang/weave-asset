@@ -6,7 +6,7 @@
 
 **weave-asset** —— 资产库（素材库）的**通用库**：一份语言无关的契约（`spec/`，v0.8.1）＋ 一个框架无关的选择器面板（`web/`，lit 3 自定义元素）＋ 一个 Go 参考实现（`server/`，已上 ECS 真机）。
 
-⚠️ 动手前先确认目标是否已存在：面板与服务**都已实现**、面板已发 npm（`latest` 是 `@juzee/weave-asset-picker@0.5.0`；0.6.0 / 0.6.1 / 0.7.0 / 0.8.0 / 0.8.1 / 0.8.2 代码就绪、未发布），缺口只剩「cms-kny 未接入」这一处（面板↔编辑器的联调已在 weave-editor 的 `/asset-picker` 演示页跑通，含视频/音频与主题跟随；见 `docs/requirements.md` §10 / §12）。
+⚠️ 动手前先确认目标是否已存在：面板与服务**都已实现**、面板已发 npm（`latest` 是 `@juzee/weave-asset-picker@0.5.0`；0.6.0 / 0.6.1 / 0.7.0 / 0.8.0 / 0.8.1 / 0.8.2 / 0.9.0 代码就绪、未发布），缺口只剩「cms-kny 未接入」这一处（面板↔编辑器的联调已在 weave-editor 的 `/asset-picker` 演示页跑通，含视频/音频与主题跟随；见 `docs/requirements.md` §10 / §12）。
 
 ## 先读什么
 
@@ -38,7 +38,7 @@
 | `go -C server build ./...` / `vet ./...` / `test ./...` | Go 实现自检 |
 | `go -C server run ./cmd/contract` | 跑契约向量（55 用例；`-mutations` 跑 37 变异反向控制） |
 | `go -C server run ./cmd/weave-asset doctor` | 部署期自检（R10 三条；Windows 上 `dc-file-mode` 显式 SKIP） |
-| `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 187 passed ｜ 1 skipped） |
+| `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 197 passed ｜ 1 skipped） |
 | `WA_INTEGRATION_BASE=… WA_INTEGRATION_SECRET=… pnpm -C web test -- test/integration.spec.ts` | 面板 ↔ 真 Go 服务的联调（不设变量则**跳过**，不假装通过） |
 | `git config core.hooksPath .githooks` | **启用推送门禁**（每个 clone 做一次；`core.hooksPath` 是本地配置、不入库） |
 | `node scripts/pre-push.mjs` | 手动跑**推送门禁**：供应链一条 ＋ 面板三条 ＋ Go 三条（build / vet / test，约 10 秒）；`git push --no-verify` 可绕过 |

@@ -262,6 +262,9 @@ function renderPreviewBody(
     onLoad: () => void
     onWheel: (event: WheelEvent) => void
     onDoubleClick: () => void
+    onTouchStart: (event: TouchEvent) => void
+    onTouchEnd: (event: TouchEvent) => void
+    onTouchCancel: () => void
   },
 ): unknown {
   switch (asset.kind) {
@@ -271,6 +274,9 @@ function renderPreviewBody(
         data-zoomed=${image.zoomed ? 'true' : 'false'}
         @wheel=${image.onWheel}
         @dblclick=${image.onDoubleClick}
+        @touchstart=${image.onTouchStart}
+        @touchend=${image.onTouchEnd}
+        @touchcancel=${image.onTouchCancel}
       >
         <img
           class="preview__img"
@@ -551,6 +557,14 @@ export class WeaveAssetPickerElement extends LitElement {
    *    回来顺序不同就会「跳到隔一张」—— 和网格方向键当初踩的是同一类问题。
    */
   private previewStepping = false
+
+  /**
+   * 预览切图的**单指滑动**起点（null = 没有进行中的滑动）。
+   *
+   * 触屏上没有 ← → 键，也没有鼠标滚轮：不给滑动的话，切图只能点两侧的
+   * 小箭头（30–36px）。多指（捏合）时置空 —— 那不是在切图。
+   */
+  private swipeStart: { x: number; y: number; at: number } | null = null
 
   /** `document` 级的焦点陷阱是否已挂上（开层时挂、全关掉时摘）。 */
   private trapAttached = false
@@ -1346,6 +1360,20 @@ export class WeaveAssetPickerElement extends LitElement {
     return this.items.filter((asset) => asset.kind === 'image')
   }
 
+  /** 有没有可切的东西（本页多张图，或还有别的页）。 */
+  private get previewNavable(): boolean {
+    return this.previewImages.length > 1 || this.pages > 1
+  }
+
+  /**
+   * 主输入是不是手指 —— 决定预览提示用哪套话术。
+   *
+   * happy-dom 里 `matchMedia` 存在但恒 false ⇒ 测试跑的是桌面文案（有 ← →）。
+   */
+  private get coarsePointer(): boolean {
+    return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+  }
+
   /** 当前预览图在 `previewImages` 里的下标（不在里面 ⇒ -1）。 */
   private get previewImageIndex(): number {
     const id = this.previewAsset?.id
@@ -1430,6 +1458,42 @@ export class WeaveAssetPickerElement extends LitElement {
     } finally {
       this.previewStepping = false
     }
+  }
+
+  /**
+   * 预览的**单指左右滑动**切图（触屏替代 ← → 键）。
+   *
+   * 取舍：
+   * - 只在 100%（适应窗口）时接管：放大后舞台要用来平移，抢走就等于不能拖；
+   * - 横向位移 ≥ 40px 且明显大于纵向（1.5 倍）才算，避免纵向滚动误触；
+   * - 多指（捏合）直接放弃，不做「双指切图」这种反直觉的手势；
+   * - 700ms 内完成，慢慢拖不算。
+   */
+  private onPreviewTouchStart = (event: TouchEvent): void => {
+    const touch = event.touches.length === 1 ? event.touches[0] : null
+    this.swipeStart = touch ? { x: touch.clientX, y: touch.clientY, at: Date.now() } : null
+  }
+
+  private onPreviewTouchCancel = (): void => {
+    this.swipeStart = null
+  }
+
+  private onPreviewTouchEnd = (event: TouchEvent): void => {
+    const start = this.swipeStart
+    this.swipeStart = null
+    if (!start) return
+    // 还有手指按着 ⇒ 这是一次多指手势的中间态
+    if (event.touches.length) return
+    if (this.previewZoom !== 1 || !this.previewNavable) return
+    const touch = event.changedTouches[0]
+    if (!touch) return
+    const dx = touch.clientX - start.x
+    const dy = touch.clientY - start.y
+    if (Date.now() - start.at > 700) return
+    if (Math.abs(dx) < 40) return
+    if (Math.abs(dx) < Math.abs(dy) * 1.5) return
+    event.preventDefault()
+    void this.stepPreview(dx < 0 ? 1 : -1)
   }
 
   private closePreview(): void {
@@ -2098,7 +2162,6 @@ export class WeaveAssetPickerElement extends LitElement {
             </button>`,
         )}
       </nav>
-      ${this.renderActions()}
     </div>`
   }
 
@@ -2336,18 +2399,29 @@ export class WeaveAssetPickerElement extends LitElement {
     </div>`
   }
 
-  /** 多选操作条（只在多选模式且选了东西时出现）。 */
+  /**
+   * 选择动作条（单选 / 多选共用，v0.9.0）。
+   *
+   * ⚠️ 必须是 `.content` 的**最后一个**子元素：`position: sticky; bottom: 0`
+   *    靠这个顺序贴在滚动区底部。挪进 `.main` 会压住分页而不是列表。
+   * ⚠️ 单选也不再插进 `.crumbs`：那会把面包屑行撑高、把整个网格向下推
+   *    （390px 宽实测 62px），第二下点击就落到别的卡片上了。
+   */
   private renderSelectionBar(): TemplateResult | typeof nothing {
-    if (!this.multiActive || !this.selectedIds.length) return nothing
     const t = this.t
-    return html`<div class="selection-bar" role="group">
-      <span class="count" role="status" aria-live="polite"
-        >${formatMessage(t.selectedCount, { count: this.selectedIds.length })}</span
-      >
-      <span class="spacer"></span>
-      <button class="btn" type="button" @click=${() => (this.selectedIds = [])}>${t.clear}</button>
-      <button class="btn btn--primary" type="button" @click=${() => this.confirmMulti()}>${t.use}</button>
-    </div>`
+    if (this.multiActive) {
+      if (!this.selectedIds.length) return nothing
+      return html`<div class="selection-bar selection-bar--multi" role="group">
+        <span class="count" role="status" aria-live="polite"
+          >${formatMessage(t.selectedCount, { count: this.selectedIds.length })}</span
+        >
+        <span class="spacer"></span>
+        <button class="btn" type="button" @click=${() => (this.selectedIds = [])}>${t.clear}</button>
+        <button class="btn btn--primary" type="button" @click=${() => this.confirmMulti()}>${t.use}</button>
+      </div>`
+    }
+    if (!this.selectedAsset) return nothing
+    return html`<div class="selection-bar selection-bar--one" role="group">${this.renderActions()}</div>`
   }
 
   /**
@@ -2372,7 +2446,7 @@ export class WeaveAssetPickerElement extends LitElement {
       >
       <div class="pager__group">
         <button
-          class="btn btn--icon"
+          class="btn btn--icon pager__first"
           type="button"
           aria-label=${t.firstPage}
           title=${t.firstPage}
@@ -2431,7 +2505,7 @@ export class WeaveAssetPickerElement extends LitElement {
           ${icon('chevronRight', 14)}
         </button>
         <button
-          class="btn btn--icon"
+          class="btn btn--icon pager__last"
           type="button"
           aria-label=${t.lastPage}
           title=${t.lastPage}
@@ -2530,9 +2604,11 @@ export class WeaveAssetPickerElement extends LitElement {
   /** 大图预览层。 */
   private renderPreview(asset: Asset): TemplateResult {
     const t = this.t
+    /** 主输入是手指 ⇒ 提示换成手势话术（Ctrl + 滚轮 / ← → 在手机上不存在）。 */
+    const touch = this.coarsePointer
     /** 能切图吗（只有图片有多张时才有意义）。 */
     // 本页只有一张也算「可切」——只要还有别的页（跨页切图）。
-    const navable = asset.kind === 'image' && (this.previewImages.length > 1 || this.pages > 1)
+    const navable = asset.kind === 'image' && this.previewNavable
     return html`<div
       class="overlay overlay--front"
       data-layer="preview"
@@ -2569,6 +2645,9 @@ export class WeaveAssetPickerElement extends LitElement {
             onLoad: this.onPreviewImageLoad,
             onWheel: this.onPreviewWheel,
             onDoubleClick: () => this.togglePreviewZoom(),
+            onTouchStart: this.onPreviewTouchStart,
+            onTouchEnd: this.onPreviewTouchEnd,
+            onTouchCancel: this.onPreviewTouchCancel,
           })}
           ${/*
            * ⚠️ 导航与缩放放在**图片下方**，不放标题栏。
@@ -2584,7 +2663,13 @@ export class WeaveAssetPickerElement extends LitElement {
               </div>`
             : nothing}
           ${asset.kind === 'image'
-            ? html`<p class="preview__hint">${t.zoomHint}${navable ? t.previewNavHint : ''}</p>`
+            ? html`<p class="preview__hint"
+                >${touch ? t.zoomHintTouch : t.zoomHint}${navable
+                  ? touch
+                    ? t.previewNavHintTouch
+                    : t.previewNavHint
+                  : ''}</p
+              >`
             : nothing}
           <p class="preview__meta">
             ${asset.mime ?? asset.kind}${asset.width ? ` · ${asset.width}×${asset.height ?? '?'}` : ''}${asset.alt
