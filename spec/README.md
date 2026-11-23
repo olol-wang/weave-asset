@@ -1,8 +1,20 @@
 # weave-asset 契约包（spec）
 
-> **状态：v0.8.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
+> **状态：v0.8.1** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
 > npm 包名与仓库地址待定（只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
+
+> **v0.8.1 变更（patch）**：措辞澄清，**不改行为**。
+>
+> ⑤ **`PATCH /assets/{id}` 的 `alt` 不能用 `null` 清除**（审计 F-22）。
+> 这一直是既成事实（`*string` 解出 `null` ⇒ nil ⇒ 视为「未提供」），但 spec 从没写，
+> 于是集成方按直觉发 `{"alt": null}` 以为能清空 —— 结果是静默不改，而且没有任何报错。
+> 现在在 `openapi.yaml` 的 `PATCH` 请求体里写明：`null` 与「不提供该字段」等价（保持原值、不报错），
+> **要清空请传空串 `""`**（存储层的 `COALESCE(?, alt)` 会把空串原样写入，`null` 才会被跳过）。
+>
+> - 判级依据：§5「patch = 措辞澄清、注释修正（不改行为）」。schema 仍是 `type: string`（`null` 从来不是合法值）。
+> - 该端点不进 `cases.json`（runner 白盒），行为由 `server/httpapi` 的 `TestPatchAltNullKeepsValue` 覆盖。
+> - 反向控制：把实现改成「null ⇒ 报 400」或「null ⇒ 清空」⇒ 那条测试变红。
 
 > **v0.8.0 变更（minor）**：两处「名不副实」的修补。
 >

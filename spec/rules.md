@@ -316,6 +316,8 @@
   `detail.actual_length` = 实际 rune 数。
 - 适用：`POST /assets` 的 multipart `alt` 与 `PATCH /assets/{id}` 的 JSON `alt`。
 - 缺省 / 空串不受影响；展示名 `filename` 的长度口径见 R9（255 rune），两者互不替代。
+- ⚠️ **`PATCH` 的 `null` 不等于清除**（v0.8.1 写清）：`{"alt": null}` 与「不提供 `alt`」等价 ——
+  保持原值、也不报错。要清空必须传**空串** `""`（空串会原样落库；`null` 会被 `COALESCE` 跳过）。
 - ⚠️ 判定必须在**副作用之前**：上传在隐式建目录 / 写盘之前、改库在动库之前 ——
   超长请求不留任何痕迹。
 - ⚠️ 1000 是**契约常量**：改这个数等于改判定语义（`README.md` §5 ⇒ major）。

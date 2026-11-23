@@ -1255,3 +1255,73 @@ func TestAltLengthLimit(t *testing.T) {
 		t.Fatalf("PATCH 错误体期望 invalid_request/field=alt，实际 %s %v", code, detail)
 	}
 }
+
+// TestPatchAltNullKeepsValue 守 v0.8.1 写清的那条口径（审计 F-22）：
+// `PATCH {"alt": null}` 与「不提供 alt」等价 —— **保持原值、且不报错**。
+//
+// ⚠️ 为什么它值得一条用例：spec 之前没写，集成方按直觉以为 `null` 能清空，
+// 结果是静默不改（既没清、也没报错，最难排查的那种）。现在写进契约了，
+// 就得有东西守着：改成「null ⇒ 400」或「null ⇒ 清空」都会让这条红。
+// ⚠️ 顺带钉住正确做法 —— 要清空必须传空串 `""`（存储层的 COALESCE 只会跳过 NULL）。
+func TestPatchAltNullKeepsValue(t *testing.T) {
+	ts, token := setup(t)
+
+	resp, body := uploadMultipart(t, ts, token, "keep.png", pngSample(), map[string]string{
+		"filename": "keep.png",
+		"alt":      "原值",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("上传期望 201，实际 %d：%s", resp.StatusCode, body)
+	}
+	var created struct {
+		ID  string  `json:"id"`
+		Alt *string `json:"alt"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatalf("解析上传响应失败: %v", err)
+	}
+	if created.Alt == nil || *created.Alt != "原值" {
+		t.Fatalf("上传后 alt = %v，期望「原值」", created.Alt)
+	}
+
+	url := ts.URL + "/api/v1/assets/" + created.ID
+
+	// ① null ⇒ 不改（也不报错）
+	resp, body = doJSON(t, http.MethodPatch, url, token, map[string]any{"alt": nil})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH alt=null 期望 200（视为未提供），实际 %d：%s", resp.StatusCode, body)
+	}
+	var afterNull struct {
+		Alt *string `json:"alt"`
+	}
+	if err := json.Unmarshal(body, &afterNull); err != nil {
+		t.Fatalf("解析 PATCH 响应失败: %v", err)
+	}
+	if afterNull.Alt == nil || *afterNull.Alt != "原值" {
+		t.Fatalf("PATCH alt=null 之后 alt = %v，期望仍是「原值」（null 不是清除）", afterNull.Alt)
+	}
+
+	// ② 空串 ⇒ 真的清空（这才是契约里给的清除方式）
+	resp, body = doJSON(t, http.MethodPatch, url, token, map[string]any{"alt": ""})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH alt=\"\" 期望 200，实际 %d：%s", resp.StatusCode, body)
+	}
+	if err := json.Unmarshal(body, &afterNull); err != nil {
+		t.Fatalf("解析 PATCH 响应失败: %v", err)
+	}
+	if afterNull.Alt == nil || *afterNull.Alt != "" {
+		t.Fatalf("PATCH alt=\"\" 之后 alt = %v，期望空串", afterNull.Alt)
+	}
+
+	// ③ 落到库里也是空串（不是被 COALESCE 吞掉）
+	resp, body = doJSON(t, http.MethodGet, url, token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET 期望 200，实际 %d：%s", resp.StatusCode, body)
+	}
+	if err := json.Unmarshal(body, &afterNull); err != nil {
+		t.Fatalf("解析 GET 响应失败: %v", err)
+	}
+	if afterNull.Alt == nil || *afterNull.Alt != "" {
+		t.Fatalf("重新读取后 alt = %v，期望空串（空串必须真的落库）", afterNull.Alt)
+	}
+}

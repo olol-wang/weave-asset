@@ -238,7 +238,10 @@ paths:
                 alt:
                   type: string
                   maxLength: 1000
-                  description: 替代文本（R17：最多 1000 个 **rune**；超限 ⇒ `invalid_request{field:alt}`）
+                  description: |
+                    替代文本（R17：最多 1000 个 **rune**，不是字节；超限 ⇒ `invalid_request{field:alt}`）。
+                    ⚠️ **不能用 `null` 清除**：`null` 与「不提供该字段」等价（保持原值，也不报错）。
+                    要清空请传**空串** `""`（= 没有替代文本）。
                 folder:
                   type: string
                   description: 目标文件夹路径（R13 规范化后精确匹配）；空串 = 移到根
