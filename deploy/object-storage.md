@@ -170,3 +170,40 @@ ossutil stat oss://<bucket>/2026/11/<ULID>.jpg   # 看 Content-MD5 / ETag（非�
 
 桶侧防盗链两家都有：华为在控制台 → 桶 → 基础配置 → **防盗链**，语义与阿里的 Referer 白名单一致
 （包含「允许空 Referer」开关，取舍见 §2.2 的三条边界）。
+
+## 6. 项目级 `.env`（别写进系统环境变量）
+
+`WEAVE_ASSET_*` 这些键**不设进系统/用户环境变量**也完全够用，分两种场景：
+
+### 6.1 生产（docker compose）—— 自动
+
+`deploy/.env` 就是项目级配置，`docker compose` 会自己读它。模板见 `deploy/.env.example`。
+
+```bash
+cd deploy && cp .env.example .env && $EDITOR .env   # 填 SECRET 与存储项
+docker compose up -d
+```
+
+⚠️ `.env` 在 `.gitignore` 里（`.env.*` 也是，只留 `.env.example`）⇒ AK/SK 不会入库。
+
+### 6.2 本机（`doctor` / `go test`）—— 需要注入
+
+**Go 进程不会自己读 `.env`**（`loadConfig` 只认 `os.Getenv`），所以要有个入口把文件塞进
+进程环境，而不是写进系统设置。用仓库自带的脚本：
+
+```bash
+# 仓库根放一个 .env（同样被 gitignore），内容照 deploy/.env.example 抄
+cp deploy/.env.example .env && $EDITOR .env
+
+# 跑 doctor：只影响这一条命令所在的进程
+node scripts/run-with-env.mjs -- go -C server run ./cmd/weave-asset doctor
+
+# 跑真桶冒烟
+node scripts/run-with-env.mjs -- go -C server test ./storage/oss/ -run TestIntegration -v
+```
+
+脚本只做三件事：解析 `KEY=VALUE`（忽略 `#` 与 `export `）、只覆盖文件里出现的键、
+**只打印键名不打印值**。所以 AK/SK 不会出现在终端回滚里。
+
+⚠️ 一次性的临时变量仍然可以直接在 shell 里设（`$env:WEAVE_ASSET_STORAGE='oss'`），
+但那种变量**只属于当前 shell**，关掉就没了 —— 适合试参数，不适合当配置。
