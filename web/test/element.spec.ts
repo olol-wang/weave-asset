@@ -1443,6 +1443,20 @@ describe('面板 · 无障碍与主题（票 10）', () => {
     expect(zooms[0].closest('[role="gridcell"]')).not.toBeNull()
   })
 
+  it('文件夹入口仍是 button 语义（role 不被 gridcell 覆盖）', async () => {
+    // ⚠️ 假后端按 parent 过滤（R16）⇒ 根下要放的是一级路径，不是 '2026/11'。
+    const backend = createFakeBackend({ folders: ['2026'] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    const open = el.shadowRoot?.querySelector('.folder__open') as HTMLElement
+    expect(open, '假后端给了文件夹却没有渲染入口').not.toBeNull()
+    expect(open.tagName).toBe('BUTTON')
+    // ⚠️ 复审发现：给 <button> 加 role=gridcell 会覆盖原生角色，读屏不再说「按钮」。
+    //    gridcell 应放在外层容器上，按钮保持原生语义。
+    expect(open.getAttribute('role')).toBeNull()
+    expect(open.closest('[role="gridcell"]')).not.toBeNull()
+  })
+
   /*
    * ── F-17：async 窗口不要拿原图当缩略图 ────────────────────────
    *
@@ -1487,6 +1501,57 @@ describe('面板 · 无障碍与主题（票 10）', () => {
     const warn = el.shadowRoot?.querySelector('.warn')
     expect(warn).not.toBeNull()
     expect(warn?.getAttribute('aria-label')).toBe('派生图生成失败')
+  })
+
+  it('state=failed 且没有 derivative_error ⇒ 原图兜底、不加失败角标（v1 不产生该值）', async () => {
+    const backend = createFakeBackend({ assets: [makeAsset({ state: 'failed', derivatives: [] })] })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+
+    // 契约把 failed 标为**预留**（v1 不产生）⇒ 面板不猜语义：
+    // 原图兜底、不冒充「处理中」、也不加失败角标。
+    expect(el.shadowRoot?.querySelector('.thumb img')?.getAttribute('src')).toContain('/media/2026/11/')
+    expect(el.shadowRoot?.querySelector('.warn')).toBeNull()
+    expect(el.shadowRoot?.querySelector('.placeholder--pending')).toBeNull()
+  })
+
+  it('gridcell 的可访问名是「资产名 ＋ 状态」，不拼接子按钮的「预览」', async () => {
+    const backend = createFakeBackend({
+      assets: [
+        makeAsset({ filename: 'photo.png' }),
+        makeAsset({
+          id: '01BROKEN0000000000000000',
+          filename: 'bad.png',
+          derivative_error: { code: 'derivative_failed', message: 'boom' },
+        }),
+      ],
+    })
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: backend.fetch })
+    const cells = Array.from(el.shadowRoot?.querySelectorAll('.cell') ?? [])
+
+    expect(cells[0].getAttribute('aria-label')).toBe('photo.png')
+    expect(cells[1].getAttribute('aria-label')).toContain('派生图生成失败')
+    // 名字里不该出现子按钮的名字（那是「名字由内容派生」的旧形态）
+    expect(cells[0].getAttribute('aria-label')).not.toContain('预览')
+  })
+
+  it('选择器模态有显式的「选用」按钮（键盘可以完成 pick）', async () => {
+    const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
+    const pending = el.pickAsset()
+    await settle(el)
+
+    const use = () =>
+      el.shadowRoot?.querySelector('.modal .modal__foot button.btn--primary') as HTMLButtonElement | null
+    expect(use(), '模态底部没有「选用」按钮：键盘用户无法完成选用').not.toBeNull()
+    expect(use()!.disabled).toBe(true)
+
+    ;(el.shadowRoot?.querySelector('.cell') as HTMLElement).click()
+    await el.updateComplete
+    expect(use()!.disabled).toBe(false)
+
+    use()!.click()
+    const picked = await pending
+    // ⚠️ `PickedAsset` 只有 url/id/alt/width/height，没有 filename。
+    expect(picked?.url).toContain('/media/2026/11/')
   })
 
   /*

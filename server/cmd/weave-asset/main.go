@@ -194,6 +194,8 @@ func serve() error {
 				"status", e.Status,
 				"duration_ms", e.Duration.Milliseconds(),
 				"remote_ip", e.RemoteIP,
+				// panic 的请求会先记一行（status=500），再把 panic 抛回 http.Server。
+				"panicked", e.Panicked,
 			)
 		},
 	})

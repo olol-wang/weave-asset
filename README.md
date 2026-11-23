@@ -48,7 +48,7 @@ weave-asset/
 │  └─ requirements.md        ← 需求分析（why / what / 验收 / 决策 / 未决项）
 ├─ spec/                     ← 契约（真相源 · how）
 │  ├─ README.md              整体说明 / 版本策略 / 未决项
-│  ├─ rules.md               校验与存储口径（R1–R12）
+│  ├─ rules.md               校验与存储口径（R1–R17）
 │  ├─ errors.md              错误码表
 │  ├─ derivatives.md         派生图规格
 │  ├─ auth.md                鉴权与权限

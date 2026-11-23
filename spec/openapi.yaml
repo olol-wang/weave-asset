@@ -26,7 +26,7 @@ tags:
   - name: folders
     description: 素材文件夹（**逻辑路径**，不进存储路径 —— rules.md R13）
   - name: upload
-    description: 上传（multipart 中转 / 直传两段式）
+    description: 上传（multipart；v1 没有客户端直传）
 
 paths:
   /assets:
@@ -279,7 +279,7 @@ paths:
       - $ref: '#/components/parameters/AssetId'
     post:
       tags: [upload]
-      summary: 取直传 URL（两段式上传）
+      summary: 取媒体地址（只读，不提供上传）
       description: |
         **v1 只返回该资产的公开媒体地址**（与列表 / 详情里的 `url` 完全相同），
         外加一个提示性的 `expires_at` 与 `mode: "read-only"`。
@@ -477,6 +477,10 @@ components:
             `ready` = 派生图已就绪，**或**已判定不需要，**或**派生图失败但原图可用。
             ⚠️ `ready` **不代表**派生图已就绪** ——
             看 `derivatives` 数组与 `derivative_error`（derivatives.md §4）。
+
+            ⚠️ `failed` 是**预留值**：v1 没有任何路径会产生它（派生图失败仍然是
+            `ready` ＋ `derivative_error`）。客户端遇到它应按「状态未知」处理 ——
+            不要据此丢弃资产，也不要把它当成派生图失败来播报（v0.8.0 明确）。
         derivatives:
           type: array
           items:

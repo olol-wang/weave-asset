@@ -190,6 +190,9 @@ function thumbnailOf(asset: Asset): string | null {
   // 没有缩略图、且派生图还在生成 ⇒ 不要回落原图（4000px 原图在 3M 带宽上把首屏拖死）。
   if (asset.state === 'pending') return null
   // ready 但服务端没给 320（历史数据 / 生成失败）⇒ 原图兜底。
+  //
+  // ⚠️ `state=failed` 是契约里的**预留值**（v1 不产生，见 openapi 的 `state` 描述）
+  //    ⇒ 面板不猜语义：走这条原图兜底、既不当「处理中」也不加失败角标。
   return asset.url
 }
 
@@ -2308,12 +2311,15 @@ export class WeaveAssetPickerElement extends LitElement {
     const t = this.t
     const name = folder.name ?? folder.path.split('/').filter(Boolean).pop() ?? folder.path
     return html`<li class="tile" role="row">
-      <div class="folder">
+      <!--
+        ⚠️ role=gridcell 放在外层 .folder 上，**不能**放在里面的 button 上：
+        覆盖原生 button 角色会让读屏不再说「按钮」，只剩「gridcell」——
+        打开文件夹这个动作就失去了可操作性提示（复审发现）。
+      -->
+      <div class="folder" role="gridcell" aria-selected="false">
         <button
           class="folder__open"
           type="button"
-          role="gridcell"
-          aria-selected="false"
           tabindex=${index === this.activeIndex ? 0 : -1}
           title=${folder.path}
           @focus=${() => (this.activeIndex = index)}
@@ -2349,6 +2355,7 @@ export class WeaveAssetPickerElement extends LitElement {
       <div
         class="cell"
         role="gridcell"
+        aria-label=${this.cellLabel(asset, thumb)}
         tabindex=${tileIndex === this.activeIndex ? 0 : -1}
         aria-selected=${selected ? 'true' : 'false'}
         title=${asset.filename}
@@ -2394,6 +2401,20 @@ export class WeaveAssetPickerElement extends LitElement {
         <span class="name">${asset.filename}</span>
       </div>
     </li>`
+  }
+
+  /**
+   * 卡片的可访问名：资产名 ＋ 状态后缀。
+   *
+   * ⚠️ 不用「名字由内容派生」：那样会把子按钮的「预览 xxx」和文件名一起拼进
+   * gridcell 的名字里，读屏念成「处理中… 预览 pending.png pending.png」（复审发现）。
+   * `aria-label` 一旦存在就覆盖内容派生 ⇒ 子按钮仍各自可读，但格子名干净。
+   */
+  private cellLabel(asset: Asset, thumb: string | null): string {
+    const parts = [altOf(asset)]
+    if (asset.kind === 'image' && !thumb) parts.push(this.t.processing)
+    if (asset.derivative_error) parts.push(this.t.derivativeFailed)
+    return parts.join('，')
   }
 
   /**
@@ -2980,7 +3001,34 @@ export class WeaveAssetPickerElement extends LitElement {
           </button>
         </div>
         ${this.renderShell()}
+        ${this.renderModalFoot()}
       </div>
+    </div>`
+  }
+
+  /**
+   * 选择器模态底部的确认条。
+   *
+   * ⚠️ 复审发现的既有缺口：模态内是**单选**（`multiActive` 在模态里恒为 false），
+   * 而 `onCellClick` 单选只改高亮、`renderSelectionBar` 又只在多选时渲染 ——
+   * 于是模态里没有任何「确认」入口：鼠标靠双击卡片，**键盘用户无法完成选用**。
+   * 这里补一个显式的「选用」按钮（未选中时禁用），键盘走原生 button 语义。
+   */
+  private renderModalFoot(): TemplateResult {
+    const t = this.t
+    const asset = this.selectedAsset
+    return html`<div class="modal__foot">
+      <button class="btn" type="button" @click=${() => this.cancelModal()}>${t.cancel}</button>
+      <button
+        class="btn btn--primary"
+        type="button"
+        ?disabled=${!asset}
+        @click=${() => {
+          if (asset) this.pick(asset)
+        }}
+      >
+        ${t.use}
+      </button>
     </div>`
   }
 

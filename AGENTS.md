@@ -13,7 +13,7 @@
 | 你要做的事 | 先读 |
 | --- | --- |
 | **新接手、不知道这库要解决什么问题** | `docs/requirements.md`（需求分析：目标 / 范围 / 验收 / 决策 / 未决项） |
-| 写任何语言的实现 | `spec/rules.md`（校验与存储口径，R1–R12） |
+| 写任何语言的实现 | `spec/rules.md`（校验与存储口径，R1–R17） |
 | 写 HTTP 层 | `spec/openapi.yaml` ＋ `spec/errors.md` |
 | 写前端面板 | `spec/openapi.yaml` ＋ `spec/errors.md`（面板只依赖这两份） |
 | 改派生图行为 | `spec/derivatives.md` |
@@ -38,7 +38,7 @@
 | `go -C server build ./...` / `vet ./...` / `test ./...` | Go 实现自检 |
 | `go -C server run ./cmd/contract` | 跑契约向量（55 用例；`-mutations` 跑 37 变异反向控制） |
 | `go -C server run ./cmd/weave-asset doctor` | 部署期自检（R10 三条；Windows 上 `dc-file-mode` 显式 SKIP） |
-| `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 160 passed ｜ 1 skipped） |
+| `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 164 passed ｜ 1 skipped） |
 | `WA_INTEGRATION_BASE=… WA_INTEGRATION_SECRET=… pnpm -C web test -- test/integration.spec.ts` | 面板 ↔ 真 Go 服务的联调（不设变量则**跳过**，不假装通过） |
 | `git config core.hooksPath .githooks` | **启用推送门禁**（每个 clone 做一次；`core.hooksPath` 是本地配置、不入库） |
 | `node scripts/pre-push.mjs` | 手动跑**推送门禁**：供应链一条 ＋ 面板三条 ＋ Go 三条（build / vet / test，约 10 秒）；`git push --no-verify` 可绕过 |

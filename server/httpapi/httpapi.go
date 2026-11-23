@@ -91,6 +91,11 @@ type AccessLog struct {
 	Duration  time.Duration
 	// RemoteIP 是调用方地址：默认取连接远端；信任反向代理时取 X-Real-IP。
 	RemoteIP string
+	// Panicked 表示这个请求的 handler 抛了未捕获的 panic（随后由 http.Server 断开连接）。
+	//
+	// ⚠️ 这类请求**必须**也留一行日志：否则「服务端 500 / 连接被重置」在访问日志里
+	//    完全消失，排障时只能看到「客户端说打不通」。
+	Panicked bool
 }
 
 // Options 是 HTTP 层配置。
@@ -232,12 +237,27 @@ func (h *handler) originAllowed(origin string) bool {
 //
 // 每个请求生成一个短 request id：写进 context（供 audit 复用）与访问日志。
 // 这样「一行 access」与「一行 asset audit」能对上同一个请求 —— 审计报告 F-10 的缺口。
+//
+// ⚠️ 日志用 **defer** 写：`http.Server` 会 recover handler 里的 panic 并断开连接，
+// 但 `next.ServeHTTP` 之后那行就执行不到了 ⇒ panic 的请求在访问日志里完全消失。
 func (h *handler) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w}
 		rid := newRequestID()
 		r = r.WithContext(withRequestID(r.Context(), rid))
 		start := time.Now()
+		defer func() {
+			if p := recover(); p != nil {
+				rec.panicked = true
+				// 还没写响应头 ⇒ 客户端最终会看到连接被断开；日志按 500 记。
+				if rec.status == 0 {
+					rec.status = http.StatusInternalServerError
+				}
+				h.logAccess(rid, r, rec, start)
+				panic(p) // 抛回给 http.Server：保持它原有的「断开连接 + 打 stack」行为
+			}
+			h.logAccess(rid, r, rec, start)
+		}()
 		if hasDotDot(r.URL.Path) {
 			// 含 ".." 的路径一律 404（不进 mux，避免被重定向到别处）。
 			h.writeError(rec, errs.New(errs.CodeNotFound, nil))
@@ -247,16 +267,22 @@ func (h *handler) wrap(next http.Handler) http.Handler {
 			// 形成重定向死循环。路径规范化交给 mux 自己做。
 			next.ServeHTTP(rec, r)
 		}
-		if h.requestLog != nil {
-			h.requestLog(AccessLog{
-				RequestID: rid,
-				Method:    r.Method,
-				Path:      r.URL.Path,
-				Status:    rec.statusCode(),
-				Duration:  time.Since(start),
-				RemoteIP:  clientIP(r, h.trustProxyHeaders),
-			})
-		}
+	})
+}
+
+// logAccess 写一行访问日志（字段全部脱敏；见 AccessLog）。
+func (h *handler) logAccess(rid string, r *http.Request, rec *statusRecorder, start time.Time) {
+	if h.requestLog == nil {
+		return
+	}
+	h.requestLog(AccessLog{
+		RequestID: rid,
+		Method:    r.Method,
+		Path:      r.URL.Path,
+		Status:    rec.statusCode(),
+		Duration:  time.Since(start),
+		RemoteIP:  clientIP(r, h.trustProxyHeaders),
+		Panicked:  rec.panicked,
 	})
 }
 
@@ -1186,6 +1212,8 @@ func firstValue(values []string) string {
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+	// panicked 表示这个请求的 handler 抛过未捕获的 panic（见 AccessLog.Panicked）。
+	panicked bool
 }
 
 func (w *statusRecorder) WriteHeader(code int) {

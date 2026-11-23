@@ -209,6 +209,10 @@ pnpm build       # ESM + IIFE + d.ts
 - **不再拿原图当缩略图**：`state=pending`（派生图还在生成）且没有 320 缩略图时渲染
   「处理中」占位，只有 ready / 历史数据才回落到原图；`derivative_error` 显示失败角标。
   对 3M 带宽 + 4000px JPEG 的组合，这是首屏实打实的差别。
+- **选择器模态有显式的「选用」按钮**：模态内是单选，而点击只高亮、多选动作条又不渲染 ⇒
+  原先**键盘用户无法完成选用**（只能双击卡片）。现在底部有「取消 / 选用」，未选中时禁用。
+- **可访问名干净**：`gridcell` 用 `aria-label`（资产名 ＋ 状态后缀）而不是「名字由内容派生」——
+  旧形态会把子按钮的「预览 xxx」拼进格子名，读屏念成「处理中… 预览 pending.png pending.png」。
 - **上传菜单可键盘操作**：菜单项从 `<label>` 包透明 input 改成 `menuitem` 按钮
   （焦点可见），补 `Esc` 收起并把焦点还给触发按钮、点面板外收起。
 
@@ -263,7 +267,7 @@ registry 上的版本表没有变化 ⇒ 拒绝动作只清了队列，没有发
 
 发布前检查：
 
-1. `pnpm typecheck`（0 错误）＋ `pnpm test`（160 passed ｜ 1 skipped；带上联调环境变量则 161）＋ `pnpm build`
+1. `pnpm typecheck`（0 错误）＋ `pnpm test`（164 passed ｜ 1 skipped；带上联调环境变量则 165）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
 3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.8.0**（与 spec 同步；0.5.0 起面板版本跟 spec 走）
@@ -293,7 +297,7 @@ SSR 场景请在**客户端侧**动态导入。验证证据：装进干净目录
 | --- | --- |
 | 列表 / 类型 / 关键词 / 前缀 / **文件夹** / **页码分页** / **排序（`sort`/`order`）** / **撑满视口** / 缩略图 / 大图预览（**缩放 ＋ 跨页切图**）/ 上传（**文件＋文件夹 ＋ 取消 ＋ 失败重试**）/ 模态选择 / **多选（`pick-many`）** / **弹层焦点陷阱** | **跨源下载文件名**（服务端暂不发 `Content-Disposition`） |
 | 按 `code` 判断错误（401 与 403 文案不同） | **拖拽移动资产**（移动走对话框）、**文件夹改名/移动**、**批量删除/移动** |
-| **`Tab` ＋ 方向键网格导航（含 `Home`/`End`、roving tabindex）** ＋ ARIA（`role="list"`、`aria-selected`/`aria-current`、`aria-live`）| **自动化 E2E**（真浏览器验收是人工跑的脚本，没进 CI）|
+| **`Tab` ＋ 方向键网格导航（含 `Home`/`End`、roving tabindex）** ＋ ARIA（`role="grid"`/`gridcell`、`aria-selected`/`aria-multiselectable`、`aria-current`、`aria-live`）| **自动化 E2E**（真浏览器验收是人工跑的脚本，没进 CI）|
 | **拖拽 / 粘贴上传**、**i18n 插槽（zh/en ＋ `messages` 深度覆盖）** | 语言包只做 zh/en（其它语言靠 `messages` 覆盖整表）|
 | 暗/亮主题（`light-dark`）＋ CSS 变量覆盖、**零外部 CDN、内联 SVG 图标** | 跨源下载的 `download` 属性无效（只会新开标签页，规范行为） |
 | 双产物 ＋ 类型声明 ＋ 零外链 | |
