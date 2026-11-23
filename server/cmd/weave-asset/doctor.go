@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"time"
 
 	"gitee.com/juzee_admin/weave-asset/server/auth"
 	"gitee.com/juzee_admin/weave-asset/server/httpapi"
@@ -67,6 +69,10 @@ func runDoctor(ctx context.Context) error {
 	// ③ dc-no-script-exec：静态托管不得把上传目录当脚本执行。
 	results = append(results, checkNoScriptExec(ctx, drv, ts.URL))
 
+	// ④⑤ 配置的那个驱动：能不能真的往返 ＋ 桶侧策略（防盗链）。
+	//     本地盘没有后一条；对象存储的「白名单没配 = 桶完全公开」只能在这里提醒。
+	results = append(results, checkConfiguredStorage(ctx)...)
+
 	failed := 0
 	skipped := 0
 	for _, r := range results {
@@ -86,6 +92,68 @@ func runDoctor(ctx context.Context) error {
 		return errors.New("有部署期检查未通过")
 	}
 	return nil
+}
+
+// checkConfiguredStorage 检查**这台机器真正要用的那个驱动**。
+//
+// ⚠️ 与上面三条的区别：那三条用临时目录验「实现的语义」，这两条验「这个部署的配置」。
+func checkConfiguredStorage(ctx context.Context) []doctorResult {
+	cfg, err := loadConfig()
+	if err != nil {
+		return []doctorResult{{id: "dc-storage-config", detail: "读配置失败: " + err.Error()}}
+	}
+	// 打一行「这次检查的是哪个驱动」：环境变量没生效的人，看到 local 就知道配置没读进来。
+	fmt.Printf("存储驱动: %s\n\n", cfg.Storage)
+	drv, err := newDriver(cfg)
+	if err != nil {
+		return []doctorResult{{id: "dc-storage-config", detail: "建驱动失败: " + err.Error()}}
+	}
+	// 本地盘不跑往返探针：那会把 `_doctor/…` 写进**生产存储根**，而本地盘的可写性
+	// 已由上面三条（临时目录）与启动时建根覆盖。对象存储才是「建客户端永远成功、
+	// 第一次写才报错」的那一类，探针要留在那儿。
+	if _, isLocal := drv.(*storage.LocalDisk); isLocal {
+		return nil
+	}
+	out := []doctorResult{checkStorageRoundtrip(ctx, drv)}
+	auditor, ok := drv.(storage.BucketAuditor)
+	if !ok {
+		return out
+	}
+	findings, aerr := auditor.AuditBucket(ctx)
+	if aerr != nil {
+		return append(out, doctorResult{id: "dc-bucket-audit", detail: "自检桶策略失败: " + aerr.Error()})
+	}
+	for _, f := range findings {
+		out = append(out, doctorResult{id: f.ID, ok: f.OK, skip: f.Skip, detail: f.Detail})
+	}
+	return out
+}
+
+// checkStorageRoundtrip 用配置的驱动做一次真实的写入 → 读回 → 删除。
+//
+// 这是最常见的部署错误（endpoint / 桶名 / AK 权限）唯一能一眼看出来的地方：
+// 建客户端永远成功，真正失败都在第一次写。
+func checkStorageRoundtrip(ctx context.Context, drv storage.Driver) doctorResult {
+	res := doctorResult{id: "dc-storage-roundtrip"}
+	key := "_doctor/" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".png"
+	payload := []byte("weave-asset doctor probe")
+	if err := drv.Put(ctx, key, payload); err != nil {
+		res.detail = "写入失败（endpoint / 桶名 / AK 权限？）: " + err.Error()
+		return res
+	}
+	defer func() { _ = drv.Delete(context.Background(), key) }()
+	got, err := storage.ReadAll(ctx, drv, key)
+	if err != nil {
+		res.detail = "读回失败: " + err.Error()
+		return res
+	}
+	if string(got) != string(payload) {
+		res.detail = "读回的字节与写入不一致"
+		return res
+	}
+	res.ok = true
+	res.detail = "写入 → 读回 → 删除 均成功（探针 " + key + "）"
+	return res
 }
 
 // checkFileMode 检查落盘权限与目录权限。

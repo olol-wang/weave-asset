@@ -239,6 +239,38 @@ func (d *Driver) MediaURL(ctx context.Context, relPath string) (string, time.Dur
 	return signed, maxAge, nil
 }
 
+// AuditBucket 自检桶侧策略（部署期检查用，不是契约能力）。
+//
+// 目前只判一条：**Referer 白名单配了没有**。这是「桶公开读」形态下唯一能自动判的
+// 防盗链信号 —— 不配就等于把桶完全公开，而没有任何其他检查会提醒。
+func (d *Driver) AuditBucket(ctx context.Context) ([]storage.AuditFinding, error) {
+	const id = "dc-oss-referer"
+	if strings.TrimSpace(d.cfg.PublicBase) == "" {
+		// 私有桶模式靠签名，不依赖 Referer 白名单。
+		return []storage.AuditFinding{{
+			ID:     id,
+			Skip:   true,
+			Detail: "私有桶模式（未设 PUBLIC_BASE）⇒ 不依赖 Referer 白名单",
+		}}, nil
+	}
+	res, err := d.bucket.Client.GetBucketReferer(d.cfg.Bucket, sdkoss.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("oss: 读桶 Referer 配置: %w", err)
+	}
+	if len(res.RefererList) == 0 && res.RefererBlacklist == nil {
+		return []storage.AuditFinding{{
+			ID:     id,
+			Detail: "桶的 Referer 白名单为空 ⇒ 桶等于完全公开；用 `ossutil bucket-referer` 或控制台配一次",
+		}}, nil
+	}
+	detail := "Referer 白名单已配：" + strings.Join(res.RefererList, ", ")
+	if res.AllowEmptyReferer {
+		// 不是失败：这是站点的取舍（复制链接直接打开 vs 更严格）。
+		detail += "（⚠️ 放行空 Referer ⇒ 任何人拿着 URL 都能读）"
+	}
+	return []storage.AuditFinding{{ID: id, OK: true, Detail: detail}}, nil
+}
+
 // contentTypeFor 与 httpapi 的内联托管共用同一张表（media.MimeByExt）。
 //
 // ⚠️ 曾经有过「HTTP 层另抄一份表」的教训：视频 / 音频漏掉 ⇒ `Content-Type` 变成

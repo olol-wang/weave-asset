@@ -63,8 +63,7 @@ func ReadAll(ctx context.Context, drv Driver, relPath string) ([]byte, error) {
 	return io.ReadAll(rc)
 }
 
-// CleanKey 把相对路径校验成对象 key。
-//
+// CleanKey 把相对路径校验成对象 key。//
 // ⚠️ 存储 key **就是** storage_path（R1），所以这里不做任何前缀改写：
 //    加了前缀，托管侧就只能靠驱动反解，「公开域名 + key」的纯拼接立刻失效。
 //
@@ -82,4 +81,24 @@ func CleanKey(relPath string) (string, error) {
 		}
 	}
 	return clean, nil
+}
+
+// AuditFinding 是驱动自检的一条结论（给部署期检查用，**不是契约规则**）。
+type AuditFinding struct {
+	// ID 是检查标识（doctor 直接把它打印成 `PASS/SKIP/FAIL <id>`）。
+	ID string
+	// OK 为真表示通过。
+	OK bool
+	// Skip 为真表示本环境无法判定 —— 必须给出原因，不能假装通过。
+	Skip bool
+	// Detail 是人读的结论（失败时说清该去改什么）。
+	Detail string
+}
+
+// BucketAuditor 是对象存储驱动的**可选能力**：自检桶侧策略。
+//
+// ⚠️ 不进契约、也不做成 Driver 的方法：本地盘没有桶，HTTP 层也不需要它。
+//    只有 `doctor` 用（部署期检查）。
+type BucketAuditor interface {
+	AuditBucket(ctx context.Context) ([]AuditFinding, error)
 }

@@ -230,6 +230,25 @@ func (d *Driver) MediaURL(ctx context.Context, relPath string) (string, time.Dur
 	return out.SignedUrl, maxAge, nil
 }
 
+// AuditBucket 自检桶侧策略（部署期检查用，不是契约能力）。
+//
+// ⚠️ 这里只能 **SKIP**：华为 SDK 没有暴露「读桶防盗链配置」的接口（只有写配置的控制台/API），
+//    所以服务端判不出白名单配没配。跳过时要写清原因并指出该去哪核对 —— 不能假装通过。
+func (d *Driver) AuditBucket(ctx context.Context) ([]storage.AuditFinding, error) {
+	if strings.TrimSpace(d.cfg.PublicBase) == "" {
+		return []storage.AuditFinding{{
+			ID:     "dc-obs-referer",
+			Skip:   true,
+			Detail: "私有桶模式（未设 PUBLIC_BASE）⇒ 不依赖 Referer 白名单",
+		}}, nil
+	}
+	return []storage.AuditFinding{{
+		ID:     "dc-obs-referer",
+		Skip:   true,
+		Detail: "华为 SDK 未暴露防盗链配置的读取 ⇒ 请在控制台「桶 → 基础配置 → 防盗链」人工核对",
+	}}, nil
+}
+
 // contentTypeFor 与 HTTP 层共用同一张表（media.MimeByExt）。
 func contentTypeFor(key string) string {
 	ct, known := media.MimeByExt(path.Ext(key))
