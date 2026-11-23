@@ -82,6 +82,24 @@ ossutil bucket-referer --method put oss://<bucket> \
    图片会**整站裂图**。现代默认是 `strict-origin-when-cross-origin`（跨域只发源），按域名白名单能命中。
 3. **HTTPS 页面引 HTTP 桶不发 Referer** ⇒ 桶必须也走 HTTPS，否则白名单必然误杀。
 
+#### ⚠️ 用 OSS **默认域名**访问图片会被平台强制下载（不是开关，关不掉）
+
+现象：`curl -I` 看到 `x-oss-force-download: true` 与 `Content-Disposition: attachment`，
+连 PNG 也被浏览器下载。
+
+原因（阿里云官方口径）：这是 OSS 对**默认域名 / 传输加速域名**的平台级安全策略 ——
+特定时间点之后创建的桶，用默认域名访问图片与 HTML 时，平台自动加这两个头。
+**它不是桶上的一个开关**，控制台与手机端都找不到可关的地方。
+
+解法只有一条：**绑自定义域名**（`域名管理 → 绑定自定义域名` ＋ 证书托管）。绑好之后
+把 `WEAVE_ASSET_OSS_PUBLIC_BASE` 换成那个域名，302 的目标就换成它，强制下载头随之消失。
+
+⚠️ 绑域名的验收别只看控制台「已绑定」：先用 `curl -I` 打一次，两个症状说明还差一步 —
+
+| 症状 | 含义 |
+| --- | --- |
+| `403 HostForbidden`（`0003-00001404`） | DNS 已指向 OSS，但桶上**没有**绑这个域名（或校验未通过） |
+| `curl: (60) SEC_E_WRONG_PRINCIPAL` | 域名没绑证书 ⇒ HTTPS 用不了（HTTP 能用也不该用） |
 ### 2.3 桶侧：访问权限
 
 公有读（配合 §2.2 的 Referer 白名单）。若因合规必须私有，就把 `WEAVE_ASSET_OSS_PUBLIC_BASE` 留空走签名模式 ——
