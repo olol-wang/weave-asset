@@ -796,16 +796,14 @@ func (h *handler) serveMedia(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = rc.Close() }()
 
 	// 只按 Content-Type 头原样返回字节：不解析、不执行。
-	ct, known := contentTypeFor(rel)
-	if !known {
-		ct = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", ct)
+	// ⚠️ 取值与对象存储驱动**同源**（media.ContentTypeFor）：302 之后由驱动在写入时固化，
+	//    两处必须是同一张表，否则「本地盘部署」与「对象存储部署」给浏览器两套语义。
+	w.Header().Set("Content-Type", media.ContentTypeFor(rel))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// 文档类强制下载：拓扑 B（宿主把 /media/ 代理到自己域名）下，避免用户上传的
 	// PDF / Office 在宿主同源里被内联渲染。图片 / 视频 / 音频保持内联（面板要预览/播放）；
 	// 未识别的扩展名（octet-stream）也不强制下载。
-	if known && model.KindOf(ct) == model.KindDocument {
+	if media.WantsAttachment(rel) {
 		w.Header().Set("Content-Disposition", "attachment")
 	}
 	// ⚠️ 默认可以长期缓存：落盘名是 ULID（R1）⇒ 内容不可变，换内容必然换文件名。
@@ -1151,14 +1149,6 @@ func safeRelPath(rel string) bool {
 	return true
 }
 
-// contentTypeFor 按扩展名给出 Content-Type，并报告该扩展名是否在契约白名单里。
-//
-// ⚠️ 扩展名 → mime 的表只有 media 一处（R1 的同一份知识）；这里曾经另抄一份，
-//    视频 / 音频（v0.4.0）就漏掉了 ⇒ 托管出来的 `Content-Type` 是 octet-stream，
-//    而 `nosniff` 会让 `<video>` / `<audio>` 拒绝播放。
-func contentTypeFor(rel string) (string, bool) {
-	return media.MimeByExt(path.Ext(rel))
-}
 
 // isTooLarge 判断错误是不是请求体超限。
 func isTooLarge(err error) bool {
