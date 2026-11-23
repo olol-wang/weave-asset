@@ -366,7 +366,17 @@ export const pickerStyles = css`
       background: var(--wa-surface);
     }
     .search {
-      flex: 1 1 180px;
+      /*
+       * 换行按 **flex-basis** 算，不按收缩后的宽度算 ⇒ 基准本身就是「顶栏什么时候
+       * 换行」的阈值，必须贴住 min-width(120)，不能凭感觉给大。
+       *
+       * 0.9.0 收尾实测（内联，宿主宽 = 容器宽）：
+       *   · 基准 180 时 561–604 放不下 ——「搜索 180 ＋ 排序 90 ＋ 新建 38 ＋ 上传 90
+       *     ＋ 间距 24」＝422 > 可用的 391 ⇒ 上传掉到第二行（47 → 83）；
+       *   · 改成 120（＝min-width）后这一行只要 362，561 处仍余 29 ⇒ 恒定一行。
+       * 粗指针那一档靠 ≤799 的紧凑顶栏兜住（见那条的说明）。
+       */
+      flex: 1 1 120px;
       min-width: 120px;
       min-height: 30px;
       padding: 0 10px;
@@ -597,6 +607,9 @@ export const pickerStyles = css`
     /* 文件夹块：**打开**与**删除**是两个兄弟按钮（button 不能嵌套 button）。 */
     .folder {
       position: relative;
+      /* 让 .folder__open 能吃掉卡片高度（下面靠它做垂直居中）。 */
+      display: flex;
+      flex-direction: column;
       height: 100%;
       border: 1px solid var(--wa-border);
       border-radius: 8px;
@@ -609,11 +622,18 @@ export const pickerStyles = css`
     }
     .folder__open {
       display: flex;
+      /*
+       * 卡片高度被同一行的图片卡拉到 ~155（.folder 的 height: 100%）。
+       * 内容原来贴顶 ⇒ 127×155 的卡里下面空 45px，看着像没画完；
+       * 居中后上下各 36px。padding 也顺手取对称（原 16 / 12 会让居中偏下 2px）。
+       */
+      flex: 1 1 auto;
       flex-direction: column;
       align-items: center;
+      justify-content: center;
       gap: 6px;
       width: 100%;
-      padding: 16px 8px 12px;
+      padding: 12px 8px;
       border: 0;
       background: transparent;
       color: inherit;
@@ -1461,8 +1481,23 @@ export const pickerStyles = css`
      *    「窄屏怎么没按预期收」）。新增适配规则一律追加到这里。
      * ═══════════════════════════════════════════════════════════ */
 
-    /* ── 容器 ≤ 720px：排序只留下拉 ───────────────────────── */
-    @container shell (max-width: 720px) {
+    /*
+     * ── 容器 ≤ 799px：紧凑顶栏（排序只留下拉、按钮只留图标）──────
+     *
+     * ⚠️ 上限是 **799**（＝800 起恢复标签），不是 720。
+     *
+     * 「标签回来」这一下会把顶栏加宽 101px（排序 108 → 138、新建 42 → 113，
+     * 实测粗指针）；而顶栏换行按 flex-basis 算 ⇒ 一旦放不下就整块掉到第二行。
+     * 粗指针的完整一行需要
+     *   搜索 120 ＋ 排序 138 ＋ 计数 45 ＋ 新建 113 ＋ 上传 94 ＋ 间距 32 ＝ 542，
+     * 对应容器 ≥ 760（可用 = 容器 − 198）。取 800 是因为计数会随位数变宽
+     * （「共 12345 项」比「共 61 项」多 ~33px）：800 处可用 602，满标签 ＋
+     * 5 位计数需要 575 ⇒ 仍余 27px（搜索 159，仍在 min-width 120 之上）。
+     *
+     * 0.9.0 收尾实测：上限 720 时 721–759 这一段顶栏是两行（61 → 107、
+     * 内容区 699 → 653），窗口越宽反而越矮。
+     */
+    @container shell (max-width: 799px) {
       /* 排序：窄容器只留下拉（可访问名称靠 select 的 aria-label） */
       .sort__label {
         display: none;
@@ -1506,20 +1541,15 @@ export const pickerStyles = css`
     }
 
     /*
-     * ── 容器 561–720px：带文字侧栏与顶栏共存的折中 ─────────
+     * ── 容器 561–799px：顶栏按钮只留图标 ───────────────────
      *
-     * 侧栏恢复成 176px 之后，顶栏可用宽度比图标轨少了 124px。
-     * 实测（2026-11-22，模态宽 616）：换行按**基础宽度**算，不按 grow 之后算 ——
-     *   搜索 180（flex-basis）＋ 排序 112（max-width）＋ 新建 37 ＋ 上传 93 ＋ 间距 24
-     *   ＝ 446，比可用的 439 只多 7px ⇒ 上传被挤到第二行，那一行只有它一个按钮。
-     * ⇒ 把搜索的 flex-basis 压到 130（它仍会长满剩余空间），一行需要 396。
+     * 带文字的「新建文件夹」要 113px（粗指针）；这一段放不下它就换行。
+     * 搜索的换行基准已收在 .search 的基础规则里（120 = 它的 min-width），
+     * 这里只负责收掉按钮文字；上限与紧凑档一致（见上面那条）。
      */
-    @container shell (min-width: 561px) and (max-width: 720px) {
+    @container shell (min-width: 561px) and (max-width: 799px) {
       .topbar .btn__label {
         display: none;
-      }
-      .search {
-        flex: 1 1 130px;
       }
     }
     /*
@@ -1539,23 +1569,16 @@ export const pickerStyles = css`
       }
     }
     /*
-     * 605–661 是唯一「必须一行且放不下计数」的窄段：
-     *   搜索 130 ＋ 排序 112 ＋ 新建 37 ＋ 上传 93 ＋ 间距 24 ＝ 396 ⇒ 刚好；
-     *   带上计数（56）就要 452，可用只有 ~405–460 ⇒ 会把上传挤下去。
-     * 561–604 走的是两行（下面那条），第二行富裕，计数照常显示。
+     * 561–661：顶栏必须一行，但这一段的宽度放不下计数。
+     *
+     * 561 的顶栏可用 391：搜索 120（= min-width）＋ 排序 90 ＋ 新建 38 ＋ 上传 90
+     *   ＋ 间距 24 ＝ 362 ⇒ 一行还余 29；
+     * 带上计数（45 ＋ 间距 8）＝ 415 ⇒ 超 24，上传掉到第二行（47 → 83）。
+     * 662 起可用 ≥492，带上计数仍余 ~77，照常显示。
      */
-    @container shell (min-width: 605px) and (max-width: 661px) {
+    @container shell (min-width: 561px) and (max-width: 661px) {
       .count {
         display: none;
-      }
-    }
-    /*
-     * 561–604 这一段连「排序 ＋ 新建 ＋ 上传」都塞不进同一行 ⇒ 让搜索独占一行，
-     * 剩下三个按钮均分为第二行（与 ≤480 的手机口径一致），别留下一个孤零零的换行。
-     */
-    @container shell (min-width: 561px) and (max-width: 604px) {
-      .search {
-        flex: 1 1 100%;
       }
     }
 

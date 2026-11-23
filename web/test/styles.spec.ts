@@ -302,3 +302,84 @@ describe('样式表：预览层只让图片让位', () => {
     expect(stage[stage.length - 1].body.replace(/\s+/g, ' ')).toContain('flex: 0 1 auto')
   })
 })
+
+/**
+ * ⑥ 顶栏在容器 ≥ 521 时必须是一行（0.9.0 收尾）。
+ *
+ * 顶栏是 `flex-wrap: wrap`，而**换行按 flex-basis 算，不按收缩后的宽度算** ⇒
+ * 基准本身就是「什么时候换行」的阈值。实测（内联，宿主宽 = 容器宽）：
+ *   · 561–604 被「搜索 flex: 1 1 100%」整段钉成两行；基准 180 同样放不下
+ *     （422 > 可用 391）⇒ 上传掉到第二行，顶栏 47 → 83；
+ *   · 721 起标签回来会加宽 101px（排序 108 → 138、新建 42 → 113，粗指针）⇒
+ *     紧凑档只到 720 时 721–759 又是两行（61 → 107、内容区 699 → 653）。
+ * 修法是基准 120（= min-width）、删掉整行规则、紧凑档盖到 799、计数从 561 起隐藏；
+ * 之后 521–1024 逐像素扫恒为一行（顶栏 scrollWidth == clientWidth）。
+ */
+describe('样式表：顶栏单行（容器 ≥ 521）', () => {
+  it('.search 的换行基准不大于 min-width', () => {
+    const rules = topLevelRules(stripComments(readStyles()))
+    const search = rules.find((r) => r.selectors.includes('.search'))
+    expect(search, '样式表里应当有 .search 的基础规则').toBeTruthy()
+
+    const basis = /flex:\s*1\s+1\s+(\d+)px/.exec(search!.body)
+    expect(basis, '.search 少了 flex: 1 1 <n>px').toBeTruthy()
+    const minWidth = /min-width:\s*(\d+)px/.exec(search!.body)
+    expect(minWidth, '.search 少了 min-width').toBeTruthy()
+
+    expect(
+      Number(basis![1]),
+      '.search 的换行基准大于 min-width —— 宽一点的容器里会按基准提前换行（561–604 顶栏变两行）',
+    ).toBeLessThanOrEqual(Number(minWidth![1]))
+  })
+
+  it('不许再把搜索强制成整行（561–604）', () => {
+    const css = stripComments(readStyles())
+    expect(css, '这段会把 561–604 整段钉成两行').not.toContain(
+      'min-width: 561px) and (max-width: 604px',
+    )
+  })
+
+  it('计数隐藏档从 561 起（不是 605）', () => {
+    const css = stripComments(readStyles())
+    expect(css, '561–661 这一段放不下计数').toContain('min-width: 561px) and (max-width: 661px')
+    expect(css, '旧的 605 起点会让 561–604 多一行').not.toContain(
+      'min-width: 605px) and (max-width: 661px',
+    )
+  })
+
+  it('紧凑档上限 ≥ 780（计数位数变多也放得下）', () => {
+    const css = stripComments(readStyles())
+    const bands = [
+      ...css.matchAll(/container shell \(min-width: 561px\) and \(max-width: (\d+)px\)/g),
+    ].map((m) => Number(m[1]))
+    expect(
+      bands.some((n) => n >= 780),
+      `紧凑档结束得太早（${bands.join(' / ')}）：标签回来那一刻顶栏会多一行 —— 满标签 ＋ 4 位计数要 563px，容器 740 只有 542`,
+    ).toBe(true)
+  })
+})
+
+/**
+ * ⑦ 文件夹卡的内容垂直居中（0.9.0 收尾）。
+ *
+ * `.folder` 的 height: 100% 让卡片被同一行的图片卡拉到同样高（127×155 实测），
+ * 但内容原来贴顶 ⇒ 卡里下面空 45px，看起来像没画完。修法是 .folder 变 flex 列、
+ * .folder__open 吃满并 justify-content: center。
+ */
+describe('样式表：文件夹卡内容居中', () => {
+  it('.folder 是 flex 列，.folder__open 吃满并居中', () => {
+    const rules = topLevelRules(stripComments(readStyles()))
+
+    const folder = rules.find((r) => r.selectors.includes('.folder'))
+    expect(folder, '样式表里应当有 .folder 的基础规则').toBeTruthy()
+    const folderBody = folder!.body.replace(/\s+/g, ' ')
+    expect(folderBody, '.folder 不是 flex 列，子项的 flex 声明不起作用').toContain('display: flex')
+    expect(folderBody).toContain('flex-direction: column')
+
+    const open = rules.find((r) => r.selectors.includes('.folder__open'))
+    expect(open, '样式表里应当有 .folder__open 的规则').toBeTruthy()
+    const openBody = open!.body.replace(/\s+/g, ' ')
+    expect(openBody, '内容不吃满卡片高度就没法居中').toContain('flex: 1 1 auto')
+    expect(openBody, '内容贴顶会让卡下面空 45px').toContain('justify-content: center')
+  })
+})
