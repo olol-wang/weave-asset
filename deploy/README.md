@@ -43,6 +43,9 @@ docker compose up -d --force-recreate
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -trimpath -ldflags="-s -w" -o deploy/weave-asset ./cmd/weave-asset
 
+# 打包成镜像（compose 不负责构建，只认现成镜像）
+docker build -f deploy/Dockerfile.prebuilt -t weave-asset:local deploy/
+
 # 把二进制 + Dockerfile.prebuilt + compose 传上去
 scp deploy/weave-asset deploy/Dockerfile.prebuilt deploy/docker-compose.yml root@<host>:/opt/weave-asset/
 ```
@@ -50,7 +53,7 @@ scp deploy/weave-asset deploy/Dockerfile.prebuilt deploy/docker-compose.yml root
 ### B. 标准多阶段构建（机器上有 Docker 就能编）
 
 ```bash
-docker build -f server/Dockerfile -t weave-asset:0.4.0 server/
+docker build -f server/Dockerfile -t weave-asset:local server/
 ```
 
 ## 3. 起服务

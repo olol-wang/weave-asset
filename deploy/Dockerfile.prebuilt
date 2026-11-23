@@ -2,7 +2,7 @@
 #
 # 适合**低配构建机**（2 核 2G 的机器不必装 Go 工具链、不必在容器里编译）：
 #   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o deploy/weave-asset ./cmd/weave-asset
-#   docker build -f deploy/Dockerfile.prebuilt -t weave-asset:0.3.0 deploy/
+#   docker build -f deploy/Dockerfile.prebuilt -t weave-asset:local deploy/
 #
 # 构建上下文是 **`deploy/` 目录**（要带上 weave-asset 二进制）。
 

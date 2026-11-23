@@ -26,7 +26,7 @@
 | Vue 项目 | `npm i @juzee/weave-asset-picker`（面板与内核、与后端都解耦） |
 | 其它语言 | 读 `spec/openapi.yaml` 实现，**并用 `spec/testdata/cases.json` 自证一致** |
 
-账号与路径**已定**：`gitee.com/juzee_admin/weave-asset`（见 `spec/README.md` §6）。
+账号与路径**已定**：`gitee.com/juzee_admin/weave-asset`（npm 包名与 Go module path 写在 `spec/README.md` 顶部的状态块里）。
 
 ## 与 weave-editor 的关系
 
@@ -38,7 +38,8 @@
 
 - **规格来源**：本仓 `spec/` 的规则是从 `cms-kny` 已上线的媒体库实现里**原样搬出来的**（不是新设计）。
 - **第一个消费方**：cms-kny 保留存量媒体不动，新接入走本库。
-- ⚠️ 抽取时行为必须**字节级一致** —— cms-kny 现有的 `admin_media_test.go` 继续全绿，是「没改坏」的硬证据。
+- ⚠️ 「与 cms-kny **字节级一致**」**已被证伪、不再是验收口径**（cms-kny 对 JPEG/PNG/GIF 是重编码，本库按 R7 保字节）。
+  现在的口径是**差异逐条登记**在 `spec/provenance.md`，且 cms-kny 现有测试继续全绿。
 
 ## 目录
 
@@ -57,22 +58,18 @@ weave-asset/
 │     ├─ cases.json          契约测试向量（带 covers / decider）
 │     ├─ *.png|jpg|pdf|svg|doc  样本文件
 │     └─ tools/              样本生成器 + 验证器（Go）
-├─ web/                      选择器面板（自定义元素 · lit 3）→ 未来的 npm 包
+├─ web/                      选择器面板（lit 3 自定义元素）→ npm 包 @juzee/weave-asset-picker
 ├─ server/                   Go 参考实现 / 可独立跑成服务
 └─ AGENTS.md
 ```
 
 ## 路线
 
-| 阶段 | 内容 | 状态 |
-| --- | --- | --- |
-| **S0** | `spec/` 契约包 | ✅ v0.9.0 |
-| **S1** | Go 实现（对照 spec 写，跑 testdata 自证） | ✅ 55/55 ＋ 37 变异全证伪；已上 ECS 真机（旧二进制） |
-| **S2** | 选择器面板 | ✅ 已落地并**发布 npm**（`@juzee/weave-asset-picker@0.5.0`；131 断言 ＋ 真后端联调 ＋ 真浏览器验收） |
-| **S3** | weave-editor 加 `pickAsset` prop（另一个仓） | ✅ 内核接缝已推送；`/asset-picker` 演示页真机选图插入跑通 |
-| **S4** | cms-kny 接入（第一个消费方） | ⬜ |
-| **S5** | 素材管理器（spec 0.5.0 ＋ 面板 0.5.0） | ✅ 已发布 npm（文件夹 / 页码分页 / 双上传 / 管理动作 / 焦点陷阱） |
-| **S8** | 架构评审收口（spec 0.6.1） | ✅ 目录前缀读写共用一处判定 / 媒体流式托管 / 弹层层序显式化 / 派生图队列停机不丢 |
+**S0** `spec/` 契约包 ✅（v0.9.0）· **S1** Go 实现 ✅（55/55 ＋ 37 变异全证伪；已上 ECS 真机·旧二进制）·
+**S2** 选择器面板 ✅（npm 0.5.0 ＋ 真浏览器验收）· **S3** weave-editor 加 `pickAsset` prop ✅（另一个仓）·
+**S4** cms-kny 接入 **⬜ 唯一未完成项**。
+
+S5–S21 每一轮做了什么、拿什么证据验收，见 `docs/requirements.md` §10 的账本 —— 那里是唯一权威列表，这里不再抄一份。
 
 ## 样本从哪来
 
@@ -81,7 +78,7 @@ weave-asset/
 ```bash
 cd spec/testdata/tools
 go run ./gen   ../          # 生成样本（可复现：重跑哈希不变）
-go run ./verify ../        # 验样本本身具备期望性质（20 条断言）
+go run ./verify ../        # 验样本本身具备期望性质（逐条断言，全部通过才退出 0）
 ```
 
 ⚠️ `verify` 不是装饰 —— 它保证「造出来的文件确实能区分各条规则」

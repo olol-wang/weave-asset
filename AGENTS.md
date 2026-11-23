@@ -15,7 +15,8 @@
 | **新接手、不知道这库要解决什么问题** | `docs/requirements.md`（需求分析：目标 / 范围 / 验收 / 决策 / 未决项） |
 | 写任何语言的实现 | `spec/rules.md`（校验与存储口径，R1–R17） |
 | 写 HTTP 层 | `spec/openapi.yaml` ＋ `spec/errors.md` |
-| 写前端面板 | `spec/openapi.yaml` ＋ `spec/errors.md`（面板只依赖这两份） |
+| 自己写一个面板（别的语言 / 框架） | `spec/openapi.yaml` ＋ `spec/errors.md`（面板只依赖这两份） |
+| 改本仓面板 / 发版 | `web/README.md`（属性·方法·事件、界面能力、产物体积、发布记录与发布前检查） |
 | 改派生图行为 | `spec/derivatives.md` |
 | 接鉴权 / 部署 | `spec/auth.md` |
 | 知道整体怎么用、版本怎么管 | `spec/README.md` |
@@ -24,8 +25,9 @@
 
 1. **spec 是真相源** —— 实现与 spec 冲突时，**先改 spec（升版本）＋ 补契约测试向量**，不要改实现去迁就。
 2. **契约测试向量必须跑** —— `spec/testdata/cases.json`；**每个用例在干净环境（空库 + 空存储）里独立跑**。
-3. **反向控制** —— 删掉某条规则后，**恰好**只有以它为 `decider` 的用例会红。
-   若删掉某条规则却没有用例变红 ⇒ 那条规则**从未被证伪** ⇒ 探针失效，必须补。
+3. **反向控制** —— 每条规则至少有一条以它为 `decider` 的用例；关掉该规则后**它自己的探针必须变红**。
+   没有用例变红 ⇒ 这条规则**从未被证伪** ⇒ 探针失效，必须补。别的用例连带变红属**结构性耦合**
+   （例：R4 白名单是所有接受路径的必经关卡），不是探针失效 —— 判定口径见 `spec/rules.md` 末节。
 4. **不得私自加规则** —— 新规则 = 改 spec ＋ 加向量。
 5. **不得私自改档位 / 派生图命名** —— 它们已写进已发布内容，改动属 major 变更（`spec/README.md` §5）。
 
@@ -34,7 +36,7 @@
 | 命令 | 说明 |
 | --- | --- |
 | `cd spec/testdata/tools && go run ./gen ../` | 生成契约测试样本（可复现：重跑哈希不变） |
-| `cd spec/testdata/tools && go run ./verify ../` | 验样本本身具备期望性质（20 条断言） |
+| `cd spec/testdata/tools && go run ./verify ../` | 验样本本身具备期望性质（逐条断言；任何一条不成立即以非零码退出） |
 | `go -C server build ./...` / `vet ./...` / `test ./...` | Go 实现自检 |
 | `go -C server run ./cmd/contract` | 跑契约向量（55 用例；`-mutations` 跑 37 变异反向控制） |
 | `go -C server run ./cmd/weave-asset doctor` | 部署期自检（R10 三条；Windows 上 `dc-file-mode` 显式 SKIP） |

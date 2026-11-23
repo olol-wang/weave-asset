@@ -5,17 +5,19 @@
 #
 # 用法：
 #   cp .env.example .env && 填好 WEAVE_ASSET_SECRET
-#   docker build -f ../server/Dockerfile -t weave-asset:0.3.0 ../server/   # 或用 Dockerfile.prebuilt
+#   docker build -f ../server/Dockerfile -t weave-asset:local ../server/   # 或用 Dockerfile.prebuilt
 #   docker compose up -d
 #   docker compose exec weave-asset /app/weave-asset doctor   # 部署期自检
 
 services:
   weave-asset:
     # ⚠️ compose **不负责构建** —— 镜像由下面两条路径之一产出（标签一致）：
-    #   A) docker build -f server/Dockerfile          -t weave-asset:0.3.0 server/
+    #    标签固定写 `local`、不跟版本号 —— 同一个版本号写在两处必然漂
+    #    （曾经 deploy/README 写 0.4.0、这里写 0.3.0，照文档做就找不到镜像）。
+    #   A) docker build -f server/Dockerfile          -t weave-asset:local server/
     #   B) CGO_ENABLED=0 GOOS=linux go build -o deploy/weave-asset ./cmd/weave-asset
-    #      docker build -f deploy/Dockerfile.prebuilt -t weave-asset:0.3.0 deploy/
-    image: weave-asset:0.3.0
+    #      docker build -f deploy/Dockerfile.prebuilt -t weave-asset:local deploy/
+    image: weave-asset:local
     container_name: weave-asset
     restart: unless-stopped
     env_file:

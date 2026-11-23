@@ -17,6 +17,7 @@
 > - `0.8.2` **不再单独在 spec 里出现**（它没有契约改动，已并入本版记录）。
 > - 反向控制：没有新增规则 ⇒ 不新增向量；样本未改动 ⇒ 重跑 `gen` / `verify` 的产物应逐字节不变。
 > - 顺带修 `openapi.yaml` 的 `info.version`：它一直停在 `0.8.0`，v0.8.1 改了 `PATCH` 描述却漏升。
+> - 同批订正两处过期清单：§6 第 1 项（包名 / 仓库早已确定，0.5.0 就发布过）、§7 目录（样本扩展名与实际不符，且漏了 `tools/`）。
 
 > **v0.8.1 变更（patch）**：措辞澄清，**不改行为**。
 >
@@ -223,7 +224,7 @@
 
 | # | 未决 | 现状 | 影响 |
 | --- | --- | --- | --- |
-| 1 | 仓库名 / 路径 / npm 包名 / Go module path | ✅ **Go module path 已定**：`gitee.com/juzee_admin/weave-asset/server`；npm 包名与仓库地址待定 | 只影响发布，不影响规则 |
+| 1 | 仓库名 / 路径 / npm 包名 / Go module path | ✅ **全部已定**：仓库 `gitee.com/juzee_admin/weave-asset`、npm 包 `@juzee/weave-asset-picker`、Go module path `gitee.com/juzee_admin/weave-asset/server` | 只影响发布，不影响规则 |
 | 2 | 派生图生成时机 | ✅ **已定**：默认 **`async`**（v0.2.0 改；理由见 `derivatives.md` §4） | 2C2G 机器上上传不再被三档派生图拖住 |
 | 3 | 存储选型 | ✅ **已定**：v1 只做 `localdisk`，接口留 `s3` 口子（Store / Driver 两个接口） | 影响部署形态（自建 MinIO vs 阿里云 OSS） |
 | 4 | 对象存储是否需要「不可变 key」 | ✅ R1 已定：ULID 命名 ⇒ 天然不可变 | — |
@@ -249,5 +250,6 @@ spec/
 └─ testdata/
    ├─ README.md    ← 用例格式 ＋ 断言词汇表（换语言实现读这一份）
    ├─ cases.json    ← 契约测试向量（带 covers / decider）
-   └─ *.png|jpg|svg|pdf|doc  ← 样本文件
+   ├─ tools/       ← 样本生成器（gen）与验证器（verify）
+   └─ *.png|jpg|webp|mp4|mp3|ogg|wav|webm|pdf|svg|bin  ← 样本文件
 ```
