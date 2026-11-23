@@ -1,4 +1,4 @@
-// Package storage 定义存储驱动接口与本地磁盘实现。
+// Package storage 定义存储驱动接口、本地磁盘实现，以及与对象存储驱动共享的 key 规则与部署期自检类型。
 //
 // 契约只要求「不绑对象存储」：业务代码只认 Driver 接口。
 package storage
@@ -83,7 +83,7 @@ func CleanKey(relPath string) (string, error) {
 	return clean, nil
 }
 
-// AuditFinding 是驱动自检的一条结论（给部署期检查用，**不是契约规则**）。
+// AuditFinding 是部署期检查的一条结论（驱动自检与 doctor 共用，**不是契约规则**）。
 type AuditFinding struct {
 	// ID 是检查标识（doctor 直接把它打印成 `PASS/SKIP/FAIL <id>`）。
 	ID string

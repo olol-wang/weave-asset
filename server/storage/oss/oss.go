@@ -30,45 +30,20 @@ import (
 	"gitee.com/juzee_admin/weave-asset/server/storage"
 )
 
-// Config 是 OSS 驱动的配置。
-type Config struct {
-	// Endpoint 形如 `https://oss-cn-hangzhou.aliyuncs.com`。
-	Endpoint string
-	// Bucket 是桶名。
-	Bucket string
-	// AccessKeyID / AccessKeySecret 是访问凭据。
-	AccessKeyID     string
-	AccessKeySecret string
-	// CacheControl 在**写入对象时**固化。
-	//
-	// ⚠️ 302 之后服务不再经手字节 ⇒ 响应头只能在 Put 时定下来（ADR-0007）。
-	// 必须与 HTTP 层的媒体缓存策略同源，否则「直接读」与「跳转后读」两套缓存语义。
-	CacheControl string
-	// SignTTL 是签名地址的有效期；0 ⇒ 5 分钟。
-	SignTTL time.Duration
-	// PublicBase 非空 ⇒ **不签名**，直接拼「公开域名 + key」。
-	//
-	// ⚠️ 只适用于**桶公开读**的部署：URL 一旦外流就永久有效。默认空（走签名）。
-	PublicBase string
-}
+// Config 是 OSS 驱动的配置（字段集合与华为 OBS 完全相同，见 storage.ObjectConfig）。
+type Config = storage.ObjectConfig
 
 // Driver 是 OSS 存储驱动。
 type Driver struct {
 	bucket *sdkoss.Bucket
-	cfg    Config
-	// signTTL 是生效的签名有效期（Config.SignTTL 或默认值）。
-	signTTL time.Duration
+	// cfg 里的 SignTTL 已归一化为生效值（构造时补默认）。
+	cfg Config
 }
 
 // New 按配置造一个 OSS 驱动。
 func New(cfg Config) (*Driver, error) {
-	switch {
-	case strings.TrimSpace(cfg.Endpoint) == "":
-		return nil, errors.New("oss: 缺 endpoint")
-	case strings.TrimSpace(cfg.Bucket) == "":
-		return nil, errors.New("oss: 缺 bucket")
-	case cfg.AccessKeyID == "" || cfg.AccessKeySecret == "":
-		return nil, errors.New("oss: 缺 AccessKey")
+	if err := storage.ValidateObjectConfig("oss", cfg.Endpoint, cfg.Bucket, cfg.AccessKeyID, cfg.AccessKeySecret); err != nil {
+		return nil, err
 	}
 	client, err := sdkoss.New(strings.TrimSpace(cfg.Endpoint), cfg.AccessKeyID, cfg.AccessKeySecret)
 	if err != nil {
@@ -78,19 +53,16 @@ func New(cfg Config) (*Driver, error) {
 	if err != nil {
 		return nil, fmt.Errorf("oss: 取桶 %s: %w", cfg.Bucket, err)
 	}
-	return NewWithBucket(bucket, cfg), nil
+	return newWithBucket(bucket, cfg), nil
 }
 
-// NewWithBucket 用已经建好的 bucket 造驱动。
+// newWithBucket 用已经建好的 bucket 造驱动。
 //
 // 存在的理由：单测要指向本地 stub 服务端（`oss.UseCname`），而生产要按 endpoint 拼域名
 // —— 把「怎么连」留给调用方，驱动只管「怎么读写」。
-func NewWithBucket(bucket *sdkoss.Bucket, cfg Config) *Driver {
-	ttl := cfg.SignTTL
-	if ttl <= 0 {
-		ttl = storage.DefaultSignTTL
-	}
-	return &Driver{bucket: bucket, cfg: cfg, signTTL: ttl}
+func newWithBucket(bucket *sdkoss.Bucket, cfg Config) *Driver {
+	cfg.SignTTL = storage.SignTTLOrDefault(cfg.SignTTL)
+	return &Driver{bucket: bucket, cfg: cfg}
 }
 
 // 编译期断言：驱动必须满足契约接口。
@@ -98,7 +70,6 @@ var _ storage.Driver = (*Driver)(nil)
 
 // 编译期断言：对象存储必须提供「直取地址」这项可选能力（302 托管的前提）。
 var _ storage.Redirector = (*Driver)(nil)
-
 
 // Put 写入对象，并把三个响应头固化在对象上。
 //
@@ -137,7 +108,7 @@ func (d *Driver) Open(ctx context.Context, relPath string) (io.ReadSeekCloser, f
 	if err != nil {
 		return nil, nil, err
 	}
-	info, err := d.Stat(ctx, relPath)
+	info, err := d.statKey(ctx, key)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -170,6 +141,11 @@ func (d *Driver) Stat(ctx context.Context, relPath string) (fs.FileInfo, error) 
 	if err != nil {
 		return nil, err
 	}
+	return d.statKey(ctx, key)
+}
+
+// statKey 是 Stat 与 Open 共用的一次 HEAD（key 已经过 CleanKey）。
+func (d *Driver) statKey(ctx context.Context, key string) (fs.FileInfo, error) {
 	header, err := d.bucket.GetObjectMeta(key, sdkoss.WithContext(ctx))
 	if err != nil {
 		return nil, mapErr(err)
@@ -179,7 +155,7 @@ func (d *Driver) Stat(ctx context.Context, relPath string) (fs.FileInfo, error) 
 
 // List 列出前缀下的所有对象（自动翻页）。
 func (d *Driver) List(ctx context.Context, prefix string) ([]string, error) {
-	clean := strings.Trim(strings.ReplaceAll(prefix, "\\", "/"), "/")
+	clean := storage.CleanPrefix(prefix)
 	var out []string
 	token := ""
 	for {
@@ -216,19 +192,14 @@ func (d *Driver) MediaURL(ctx context.Context, relPath string) (string, time.Dur
 	if err != nil {
 		return "", 0, err
 	}
-	if base := strings.TrimRight(strings.TrimSpace(d.cfg.PublicBase), "/"); base != "" {
-		return base + "/" + key, 0, nil
+	if target, ok := storage.PublicObjectURL(d.cfg.PublicBase, key); ok {
+		return target, 0, nil
 	}
-	signed, err := d.bucket.SignURL(key, sdkoss.HTTPGet, int64(d.signTTL/time.Second), sdkoss.WithContext(ctx))
+	signed, err := d.bucket.SignURL(key, sdkoss.HTTPGet, int64(d.cfg.SignTTL/time.Second), sdkoss.WithContext(ctx))
 	if err != nil {
 		return "", 0, fmt.Errorf("oss: 签名 %s: %w", key, err)
 	}
-	// 留一分钟余量：刚好等于有效期时，浏览器缓存命中与签名过期会撞在同一秒。
-	maxAge := d.signTTL - time.Minute
-	if maxAge < 0 {
-		maxAge = 0
-	}
-	return signed, maxAge, nil
+	return signed, storage.SignedURLCacheAge(d.cfg.SignTTL), nil
 }
 
 // AuditBucket 自检桶侧策略（部署期检查用，不是契约能力）。
@@ -299,8 +270,6 @@ func (d *Driver) auditReferer(ctx context.Context) storage.AuditFinding {
 	}
 	return storage.AuditFinding{ID: id, OK: true, Detail: detail}
 }
-
-
 
 // infoFromHeader 把 HEAD 的响应头翻成 fs.FileInfo。
 //

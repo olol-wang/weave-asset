@@ -3,7 +3,7 @@
 // 用法：
 //
 //	weave-asset serve     启动 HTTP 服务
-//	weave-asset doctor    跑 R10 的部署期检查（文件权限 / 目录 404 / 禁脚本执行）
+//	weave-asset doctor    跑部署期检查（本地盘三条 R10 ＋ 配置的存储驱动与桶侧策略）
 //
 // 配置优先读环境变量，其次读命令行参数：
 //
@@ -20,7 +20,7 @@
 //	                         若在网关给 /media/ 加鉴权，必须改成 private, no-store）
 //	WEAVE_ASSET_TRUST_PROXY  1/true ⇒ 访问日志用 X-Real-IP 作调用方地址。
 //	                         ⚠️ 只在确实部署在 nginx 之后才打开（该头可伪造）
-//	WEAVE_ASSET_STORAGE      存储驱动：local（默认）或 oss。⚠️ **单活**：同一时刻只有一个
+//	WEAVE_ASSET_STORAGE      存储驱动：local（默认）/ oss / obs。⚠️ **单活**：同一时刻只有一个
 //	                         驱动在服务；换驱动 = 先搬完存量再改这一行（ADR-0007）
 //	WEAVE_ASSET_OSS_ENDPOINT / _BUCKET / _ACCESS_KEY_ID / _ACCESS_KEY_SECRET
 //	                         OSS 驱动的连接与凭据
@@ -48,6 +48,7 @@ import (
 	"gitee.com/juzee_admin/weave-asset/server/auth"
 	"gitee.com/juzee_admin/weave-asset/server/httpapi"
 	"gitee.com/juzee_admin/weave-asset/server/media"
+	"gitee.com/juzee_admin/weave-asset/server/storage"
 )
 
 // config 是服务配置。
@@ -69,30 +70,14 @@ type config struct {
 	// ⚠️ 媒体默认公开（auth.md §5）。若在 CDN / 网关给 /media/ 加鉴权，
 	//    必须改成 `private, no-store`（或在网关覆写）。
 	MediaCacheControl string
-	// Storage 是存储驱动：local（默认）或 oss。
+	// Storage 是存储驱动：local（默认）/ oss / obs。
 	//
 	// ⚠️ **单活**：同一时刻只有一个驱动在服务（ADR-0007）。换驱动 = 搬完存量再改这一行；
 	// 没有「新上传写新驱动、旧资产留旧驱动」那种并存形态。
 	Storage string
-	// OSSEndpoint / OSSBucket / OSSAccessKeyID / OSSAccessKeySecret 是 OSS 驱动的连接参数。
-	OSSEndpoint        string
-	OSSBucket          string
-	OSSAccessKeyID     string
-	OSSAccessKeySecret string
-	// OSSPublicBase 是媒体的公开地址前缀（桶域名或 CDN 域名）。
-	//
-	// 非空 ⇒ /media/ 回 302 到「base + key」，**地址稳定** ⇒ 浏览器与 CDN 都能缓存。
-	// 空 ⇒ 私有桶模式：每次请求现签一个短时地址，地址不可缓存（每张图首请求都回源一次）。
-	OSSPublicBase string
-	// OSSSignTTL 是私有桶模式下的签名有效期；只在 OSSPublicBase 为空时生效。
-	OSSSignTTL time.Duration
-	// OBS 驱动的连接参数（华为的六项与阿里同形，命名对应）。
-	OBSEndpoint        string
-	OBSBucket          string
-	OBSAccessKeyID     string
-	OBSAccessKeySecret string
-	OBSPublicBase      string
-	OBSSignTTL         time.Duration
+	// OSS / OBS 是两家对象存储驱动的连接与托管参数（字段集合完全相同）。
+	OSS storage.ObjectConfig
+	OBS storage.ObjectConfig
 	// TrustProxy 为 true 时访问日志用 X-Real-IP 作为调用方地址。
 	//
 	// ⚠️ 只在确实部署在反向代理（nginx 的 proxy_set_header X-Real-IP）之后才打开：
@@ -135,16 +120,13 @@ func loadConfig() (config, error) {
 		MediaCacheControl: os.Getenv("WEAVE_ASSET_MEDIA_CACHE_CONTROL"),
 		TrustProxy:        envBool("WEAVE_ASSET_TRUST_PROXY"),
 		Storage:           env("WEAVE_ASSET_STORAGE", "local"),
-		OSSEndpoint:        os.Getenv("WEAVE_ASSET_OSS_ENDPOINT"),
-		OSSBucket:          os.Getenv("WEAVE_ASSET_OSS_BUCKET"),
-		OSSAccessKeyID:     os.Getenv("WEAVE_ASSET_OSS_ACCESS_KEY_ID"),
-		OSSAccessKeySecret: os.Getenv("WEAVE_ASSET_OSS_ACCESS_KEY_SECRET"),
-		OSSPublicBase:      os.Getenv("WEAVE_ASSET_OSS_PUBLIC_BASE"),
-		OBSEndpoint:        os.Getenv("WEAVE_ASSET_OBS_ENDPOINT"),
-		OBSBucket:          os.Getenv("WEAVE_ASSET_OBS_BUCKET"),
-		OBSAccessKeyID:     os.Getenv("WEAVE_ASSET_OBS_ACCESS_KEY_ID"),
-		OBSAccessKeySecret: os.Getenv("WEAVE_ASSET_OBS_ACCESS_KEY_SECRET"),
-		OBSPublicBase:      os.Getenv("WEAVE_ASSET_OBS_PUBLIC_BASE"),
+	}
+	var err error
+	if cfg.OSS, err = objectConfigFromEnv("WEAVE_ASSET_OSS"); err != nil {
+		return cfg, err
+	}
+	if cfg.OBS, err = objectConfigFromEnv("WEAVE_ASSET_OBS"); err != nil {
+		return cfg, err
 	}
 	if v := os.Getenv("WEAVE_ASSET_MAX_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -153,22 +135,29 @@ func loadConfig() (config, error) {
 		}
 		cfg.MaxBytes = n
 	}
-	if v := os.Getenv("WEAVE_ASSET_OSS_SIGN_TTL"); v != "" {
-		d, derr := time.ParseDuration(v)
-		if derr != nil {
-			return cfg, fmt.Errorf("WEAVE_ASSET_OSS_SIGN_TTL 不是时长（如 5m）: %w", derr)
-		}
-		cfg.OSSSignTTL = d
-	}
-	if v := os.Getenv("WEAVE_ASSET_OBS_SIGN_TTL"); v != "" {
-		d, derr := time.ParseDuration(v)
-		if derr != nil {
-			return cfg, fmt.Errorf("WEAVE_ASSET_OBS_SIGN_TTL 不是时长（如 5m）: %w", derr)
-		}
-		cfg.OBSSignTTL = d
-	}
 	// 逗号分隔的来源列表，例如 `https://cms.example.com,http://localhost:5173`。
 	cfg.CORSOrigins = splitList(os.Getenv("WEAVE_ASSET_CORS_ORIGINS"))
+	return cfg, nil
+}
+
+// objectConfigFromEnv 读某家对象存储的六项配置（prefix 形如 `WEAVE_ASSET_OSS`）。
+//
+// ⚠️ 两家共用这一份读取逻辑：字段集合由 storage.ObjectConfig 收口，环境变量只差前缀。
+func objectConfigFromEnv(prefix string) (storage.ObjectConfig, error) {
+	cfg := storage.ObjectConfig{
+		Endpoint:        os.Getenv(prefix + "_ENDPOINT"),
+		Bucket:          os.Getenv(prefix + "_BUCKET"),
+		AccessKeyID:     os.Getenv(prefix + "_ACCESS_KEY_ID"),
+		AccessKeySecret: os.Getenv(prefix + "_ACCESS_KEY_SECRET"),
+		PublicBase:      os.Getenv(prefix + "_PUBLIC_BASE"),
+	}
+	if v := os.Getenv(prefix + "_SIGN_TTL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return cfg, fmt.Errorf("%s_SIGN_TTL 不是时长（如 5m）: %w", prefix, err)
+		}
+		cfg.SignTTL = d
+	}
 	return cfg, nil
 }
 

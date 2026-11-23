@@ -8,13 +8,11 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	sdkobs "github.com/huaweicloud/huaweicloud-sdk-go-obs/obs"
 
-	"gitee.com/juzee_admin/weave-asset/server/storage"
 	"gitee.com/juzee_admin/weave-asset/server/storage/drivertest"
 )
 
@@ -22,42 +20,24 @@ const testBucket = "test-bucket"
 
 const testCacheControl = "public, max-age=31536000, immutable"
 
-// stubOBS 是一个最小的 OBS 端点：只实现驱动用到的五个动词。
+// stubOBS 是一个最小的 OBS 端点。对象级动词（PUT / HEAD / Range-GET / DELETE）
+// 交给 drivertest.ObjectStub（与 OSS 共用同一份假语义），这里只补 OBS 自己的路由与桶级 XML。
 //
 // ⚠️ 它不校验签名 —— 要验的是**驱动怎么用 SDK**（头部固化、Range 取值、404 映射），
 //    不是华为的鉴权实现。真桶由 TestIntegration 覆盖（不设环境变量则 SKIP）。
 type stubOBS struct {
-	mu      sync.Mutex
-	objects map[string][]byte
-	headers map[string]http.Header
-	reqs    []*http.Request
-
+	*drivertest.ObjectStub
 	// publicRead 决定 GetBucketAcl 里是否有 AllUsers+READ 那条授权。
 	publicRead bool
 }
 
 func newStubOBS() *stubOBS {
-	return &stubOBS{objects: map[string][]byte{}, headers: map[string]http.Header{}}
-}
-
-func (s *stubOBS) key(p string) string {
-	p = strings.TrimPrefix(p, "/")
-	return strings.TrimPrefix(p, testBucket+"/")
-}
-
-func (s *stubOBS) headerOf(rel string) http.Header {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.headers[rel].Clone()
+	return &stubOBS{ObjectStub: drivertest.NewObjectStub()}
 }
 
 func (s *stubOBS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	s.reqs = append(s.reqs, r.Clone(context.Background()))
-	key := s.key(r.URL.Path)
-	body, has := s.objects[key]
-	meta := s.headers[key]
-	s.mu.Unlock()
+	s.Record(r)
+	key := s.Key(testBucket, r.URL.Path)
 
 	// 列举：SDK 会带 prefix / max-keys / marker 这些查询参数。
 	if r.Method == http.MethodGet && r.URL.Query().Has("acl") {
@@ -70,50 +50,16 @@ func (s *stubOBS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
-	case !has && r.Method != http.MethodPut && r.Method != http.MethodDelete:
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`<?xml version="1.0"?><Error><Code>NoSuchKey</Code><Message>no</Message></Error>`))
+	case !s.Has(key) && r.Method != http.MethodPut && r.Method != http.MethodDelete:
+		s.NotFound(w)
 	case r.Method == http.MethodPut:
-		data, _ := io.ReadAll(r.Body)
-		s.mu.Lock()
-		s.objects[key] = data
-		s.headers[key] = r.Header.Clone()
-		s.mu.Unlock()
-		w.Header().Set("ETag", `"stub"`)
-		w.WriteHeader(http.StatusOK)
+		s.Put(w, r, key)
 	case r.Method == http.MethodHead || r.Method == http.MethodGet && r.URL.Query().Get("metadata") != "":
-		for _, h := range []string{"Content-Type", "Cache-Control", "Content-Disposition"} {
-			if v := meta.Get(h); v != "" {
-				w.Header().Set(h, v)
-			}
-		}
-		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-		w.Header().Set("Last-Modified", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).Format(http.TimeFormat))
-		w.Header().Set("ETag", `"stub"`)
-		w.WriteHeader(http.StatusOK)
+		s.Head(w, key)
 	case r.Method == http.MethodGet:
-		start := int64(0)
-		if raw := r.Header.Get("Range"); strings.HasPrefix(raw, "bytes=") {
-			spec := strings.TrimSuffix(strings.TrimPrefix(raw, "bytes="), "-")
-			if n, err := strconv.ParseInt(spec, 10, 64); err == nil {
-				start = n
-			}
-		}
-		if start >= int64(len(body)) {
-			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
-			return
-		}
-		part := body[start:]
-		w.Header().Set("Content-Length", strconv.Itoa(len(part)))
-		if start > 0 {
-			w.WriteHeader(http.StatusPartialContent)
-		}
-		_, _ = w.Write(part)
+		s.Get(w, r, key)
 	case r.Method == http.MethodDelete:
-		s.mu.Lock()
-		delete(s.objects, key)
-		s.mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
+		s.Delete(w, key)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
@@ -121,11 +67,8 @@ func (s *stubOBS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // serveBucketAcl 返回桶 ACL：publicRead 为真时带 AllUsers+READ 授权。
 func (s *stubOBS) serveBucketAcl(w http.ResponseWriter) {
-	s.mu.Lock()
-	public := s.publicRead
-	s.mu.Unlock()
 	grant := ""
-	if public {
+	if s.publicRead {
 		grant = "<Grant><Grantee type=\"Group\"><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant>"
 	}
 	body := `<?xml version="1.0" encoding="UTF-8"?><AccessControlPolicy><AccessControlList>` + grant + `</AccessControlList></AccessControlPolicy>`
@@ -136,18 +79,10 @@ func (s *stubOBS) serveBucketAcl(w http.ResponseWriter) {
 
 func (s *stubOBS) serveList(w http.ResponseWriter, r *http.Request) {
 	prefix := r.URL.Query().Get("prefix")
-	s.mu.Lock()
-	var keys []string
-	for k := range s.objects {
-		if strings.HasPrefix(k, prefix) {
-			keys = append(keys, k)
-		}
-	}
-	s.mu.Unlock()
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>`)
 	b.WriteString("<Name>" + testBucket + "</Name><Prefix>" + prefix + "</Prefix><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>")
-	for _, k := range keys {
+	for _, k := range s.Keys(prefix) {
 		b.WriteString("<Contents><Key>" + k + "</Key><Size>1</Size><LastModified>2026-11-01T00:00:00.000Z</LastModified><StorageClass>STANDARD</StorageClass></Contents>")
 	}
 	b.WriteString(`</ListBucketResult>`)
@@ -156,24 +91,13 @@ func (s *stubOBS) serveList(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(b.String()))
 }
 
-func (s *stubOBS) lastGet() *http.Request {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := len(s.reqs) - 1; i >= 0; i-- {
-		if s.reqs[i].Method == http.MethodGet {
-			return s.reqs[i]
-		}
-	}
-	return nil
-}
-
-// newHarness 指向 stub 端点，并把两项观察点交给一致性套件。
-//
-// ⚠️ 用 WithPathStyle：请求落到 `127.0.0.1:PORT/<bucket>/<key>`，
-//    否则 SDK 会拼 `bucket.127.0.0.1` —— 那个域名解析不了。
-func newHarness(t *testing.T, cfg Config) drivertest.Harness {
+// newStubDriver 起 stub 端点并造驱动；tweak 在起服务前改桶侧配置（ACL）。
+func newStubDriver(t *testing.T, cfg Config, tweak func(*stubOBS)) (*Driver, *stubOBS) {
 	t.Helper()
 	stub := newStubOBS()
+	if tweak != nil {
+		tweak(stub)
+	}
 	ts := httptest.NewServer(stub)
 	t.Cleanup(ts.Close)
 	client, err := sdkobs.New("id", "secret", ts.URL, sdkobs.WithPathStyle(true))
@@ -182,28 +106,23 @@ func newHarness(t *testing.T, cfg Config) drivertest.Harness {
 	}
 	cfg.Bucket = testBucket
 	cfg.CacheControl = testCacheControl
+	return newWithClient(client, cfg), stub
+}
+
+// newHarness 指向 stub 端点，并把可选能力的观察点（固化头 / Range / 直取地址）交给一致性套件。
+//
+// ⚠️ 用 WithPathStyle：请求落到 `127.0.0.1:PORT/<bucket>/<key>`，
+//    否则 SDK 会拼 `bucket.127.0.0.1` —— 那个域名解析不了。
+func newHarness(t *testing.T, cfg Config) drivertest.Harness {
+	t.Helper()
+	drv, stub := newStubDriver(t, cfg, nil)
 	return drivertest.Harness{
-		Driver:  NewWithClient(client, cfg),
-		Headers: stub.headerOf,
+		Driver:    drv,
+		Headers:   stub.HeaderOf,
+		LastRange: stub.LastGetRange,
 		WantURL: func(t *testing.T, rel, url string, maxAge int) {
 			t.Helper()
-			if cfg.PublicBase != "" {
-				if want := strings.TrimRight(cfg.PublicBase, "/") + "/" + rel; url != want {
-					t.Fatalf("url = %q，期望 %q", url, want)
-				}
-				if maxAge != 0 {
-					t.Fatalf("maxAge = %d，期望 0（公开域名不需要短缓存）", maxAge)
-				}
-				return
-			}
-			// 私有桶：签名地址（华为的签名参数名与阿里不同，判据是「不是裸路径」）。
-			if !strings.Contains(url, "AccessKeyId=") && !strings.Contains(url, "Signature=") {
-				t.Fatalf("私有桶模式应给出签名地址，实际 %q", url)
-			}
-			const ttl = 600
-			if maxAge <= 0 || maxAge >= ttl {
-				t.Fatalf("maxAge = %d，期望 (0, %d)", maxAge, ttl)
-			}
+			drivertest.ExpectMediaURL(t, cfg.PublicBase, rel, url, maxAge, cfg.SignTTL, "AccessKeyId=", "Signature=")
 		},
 	}
 }
@@ -220,42 +139,6 @@ func TestContractSignedURL(t *testing.T) {
 	drivertest.Run(t, func(t *testing.T) drivertest.Harness {
 		return newHarness(t, Config{SignTTL: 10 * time.Minute})
 	})
-}
-
-// TestOpenSeekIssuesRangeRequest 是 OBS 专属判据：Seek 只能靠重新发一条 Range 请求。
-func TestOpenSeekIssuesRangeRequest(t *testing.T) {
-	stub := newStubOBS()
-	ts := httptest.NewServer(stub)
-	t.Cleanup(ts.Close)
-	client, err := sdkobs.New("id", "secret", ts.URL, sdkobs.WithPathStyle(true))
-	if err != nil {
-		t.Fatalf("建客户端: %v", err)
-	}
-	drv := NewWithClient(client, Config{Bucket: testBucket, CacheControl: testCacheControl})
-	ctx := context.Background()
-	const rel = "2026/11/01J8ZQ3K7YB2M4N6P8R0T2V4X6.png"
-	if err := drv.Put(ctx, rel, []byte("0123456789")); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	rc, _, err := drv.Open(ctx, rel)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer func() { _ = rc.Close() }()
-	if _, err := rc.Seek(7, io.SeekStart); err != nil {
-		t.Fatalf("Seek: %v", err)
-	}
-	buf := make([]byte, 3)
-	if _, err := io.ReadFull(rc, buf); err != nil {
-		t.Fatalf("ReadFull: %v", err)
-	}
-	req := stub.lastGet()
-	if req == nil {
-		t.Fatal("没发出 GET")
-	}
-	if got := req.Header.Get("Range"); got != "bytes=7-" {
-		t.Fatalf("Range = %q，期望 bytes=7-", got)
-	}
 }
 
 // TestIntegration 打真实桶。不设端点则 SKIP（不假装通过）。
@@ -295,6 +178,7 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("读回不一致: size=%d err=%v", info.Size(), err)
 	}
 }
+
 // TestAuditBucketACL 守「桶 ACL 与托管口径自洽」这条判据：
 // 配了 PUBLIC_BASE 却是私有桶 ⇒ 302 之后浏览器拿 403，而服务端日志里看不见。
 func TestAuditBucketACL(t *testing.T) {
@@ -310,36 +194,20 @@ func TestAuditBucketACL(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			stub := newStubOBS()
-			stub.publicRead = tc.publicRead
-			ts := httptest.NewServer(stub)
-			t.Cleanup(ts.Close)
-			client, err := sdkobs.New("id", "secret", ts.URL, sdkobs.WithPathStyle(true))
-			if err != nil {
-				t.Fatalf("建客户端: %v", err)
-			}
-			drv := NewWithClient(client, Config{Bucket: testBucket, PublicBase: tc.publicBase})
+			drv, _ := newStubDriver(t, Config{PublicBase: tc.publicBase}, func(s *stubOBS) {
+				s.publicRead = tc.publicRead
+			})
 			findings, err := drv.AuditBucket(context.Background())
 			if err != nil {
 				t.Fatalf("AuditBucket: %v", err)
 			}
-			var acl storage.AuditFinding
-			for _, f := range findings {
-				if f.ID == "dc-bucket-acl" {
-					acl = f
-				}
-			}
-			if acl.ID == "" {
-				t.Fatalf("自检结果里没有 dc-bucket-acl：%+v", findings)
-			}
+			acl := drivertest.FindingOf(t, findings, "dc-bucket-acl")
 			if acl.OK != tc.wantOK {
 				t.Fatalf("OK = %v，期望 %v（detail=%s）", acl.OK, tc.wantOK, acl.Detail)
 			}
 			// 防盗链这条华为恒 SKIP（SDK 无读接口），不能是 OK。
-			for _, f := range findings {
-				if f.ID == "dc-bucket-referer" && !f.Skip {
-					t.Fatalf("华为侧防盗链应 SKIP，实际 %+v", f)
-				}
+			if f := drivertest.FindingOf(t, findings, "dc-bucket-referer"); !f.Skip {
+				t.Fatalf("华为侧防盗链应 SKIP，实际 %+v", f)
 			}
 		})
 	}

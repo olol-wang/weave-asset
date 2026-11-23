@@ -62,8 +62,8 @@ func TestCheckNoScriptExecRejectsFakeGreen(t *testing.T) {
 			defer ts.Close()
 
 			res := checkNoScriptExec(context.Background(), drv, ts.URL)
-			if res.ok != tc.wantOK {
-				t.Fatalf("ok = %v，期望 %v（detail=%s）", res.ok, tc.wantOK, res.detail)
+			if res.OK != tc.wantOK {
+				t.Fatalf("ok = %v，期望 %v（detail=%s）", res.OK, tc.wantOK, res.Detail)
 			}
 		})
 	}

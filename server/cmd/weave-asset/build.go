@@ -49,38 +49,27 @@ func build(ctx context.Context, cfg config) (*media.Service, func(), error) {
 //    那样派生图写回、删除、补扫都得先查资产属于哪个驱动，改动面远大于「加一列」；
 //    换驱动 = 搬完存量再改这一行。
 func newDriver(cfg config) (storage.Driver, error) {
-	switch strings.ToLower(strings.TrimSpace(cfg.Storage)) {
-	case "", "local", "localdisk":
+	if isLocalStorage(cfg.Storage) {
 		drv, err := storage.NewLocalDisk(cfg.MediaRoot)
 		if err != nil {
 			return nil, fmt.Errorf("建存储根: %w", err)
 		}
 		return drv, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Storage)) {
 	case "oss":
 		// 与 HTTP 层同源：302 之后服务不再发字节，缓存头只能在写入时固化。
-		drv, err := ossstorage.New(ossstorage.Config{
-			Endpoint:        cfg.OSSEndpoint,
-			Bucket:          cfg.OSSBucket,
-			AccessKeyID:     cfg.OSSAccessKeyID,
-			AccessKeySecret: cfg.OSSAccessKeySecret,
-			CacheControl:    mediaCacheControl(cfg),
-			SignTTL:         cfg.OSSSignTTL,
-			PublicBase:      cfg.OSSPublicBase,
-		})
+		obj := cfg.OSS
+		obj.CacheControl = mediaCacheControl(cfg)
+		drv, err := ossstorage.New(obj)
 		if err != nil {
 			return nil, fmt.Errorf("建 OSS 驱动: %w", err)
 		}
 		return drv, nil
 	case "obs":
-		drv, err := obsstorage.New(obsstorage.Config{
-			Endpoint:        cfg.OBSEndpoint,
-			Bucket:          cfg.OBSBucket,
-			AccessKeyID:     cfg.OBSAccessKeyID,
-			AccessKeySecret: cfg.OBSAccessKeySecret,
-			CacheControl:    mediaCacheControl(cfg),
-			SignTTL:         cfg.OBSSignTTL,
-			PublicBase:      cfg.OBSPublicBase,
-		})
+		obj := cfg.OBS
+		obj.CacheControl = mediaCacheControl(cfg)
+		drv, err := obsstorage.New(obj)
 		if err != nil {
 			return nil, fmt.Errorf("建 OBS 驱动: %w", err)
 		}
@@ -88,6 +77,18 @@ func newDriver(cfg config) (storage.Driver, error) {
 	default:
 		return nil, fmt.Errorf("未知 WEAVE_ASSET_STORAGE=%q（可用：local / oss / obs）", cfg.Storage)
 	}
+}
+
+// isLocalStorage 判断驱动名是不是本地盘（""、local、localdisk 都是默认值）。
+//
+// ⚠️ 与 newDriver 共用：doctor 靠它在**构造驱动之前**跳过本地盘 —— NewLocalDisk 会把
+// storage 根建出来，而部署期检查不该碰生产存储根。
+func isLocalStorage(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "local", "localdisk":
+		return true
+	}
+	return false
 }
 
 // mediaCacheControl 是对象存储要固化到对象上的缓存策略。

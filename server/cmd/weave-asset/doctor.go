@@ -21,14 +21,6 @@ import (
 	"gitee.com/juzee_admin/weave-asset/server/store"
 )
 
-// doctorResult 是一条部署期检查的结果。
-type doctorResult struct {
-	id     string
-	ok     bool
-	skip   bool
-	detail string
-}
-
 // runDoctor 跑 R10 的三条部署期检查。
 //
 // ⚠️ 「文件权限」是 POSIX 语义 ⇒ 在 Windows 上**显式跳过**，不能假绿。
@@ -58,7 +50,7 @@ func runDoctor(ctx context.Context) error {
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 
-	var results []doctorResult
+	var results []storage.AuditFinding
 
 	// ① dc-file-mode：落盘文件 0640、目录 0750。
 	results = append(results, checkFileMode(ctx, svc, drv))
@@ -69,7 +61,7 @@ func runDoctor(ctx context.Context) error {
 	// ③ dc-no-script-exec：静态托管不得把上传目录当脚本执行。
 	results = append(results, checkNoScriptExec(ctx, drv, ts.URL))
 
-	// ④⑤ 配置的那个驱动：能不能真的往返 ＋ 桶侧策略（防盗链）。
+	// ④+ 配置的那个驱动：能不能真的往返 ＋ 桶侧策略（ACL / 防盗链）。
 	//     本地盘没有后一条；对象存储的「白名单没配 = 桶完全公开」只能在这里提醒。
 	results = append(results, checkConfiguredStorage(ctx)...)
 
@@ -77,14 +69,14 @@ func runDoctor(ctx context.Context) error {
 	skipped := 0
 	for _, r := range results {
 		switch {
-		case r.skip:
+		case r.Skip:
 			skipped++
-			fmt.Printf("SKIP %-22s %s\n", r.id, r.detail)
-		case r.ok:
-			fmt.Printf("PASS %-22s %s\n", r.id, r.detail)
+			fmt.Printf("SKIP %-22s %s\n", r.ID, r.Detail)
+		case r.OK:
+			fmt.Printf("PASS %-22s %s\n", r.ID, r.Detail)
 		default:
 			failed++
-			fmt.Printf("FAIL %-22s %s\n", r.id, r.detail)
+			fmt.Printf("FAIL %-22s %s\n", r.ID, r.Detail)
 		}
 	}
 	fmt.Printf("\n部署期检查: %d 条，%d 通过，%d 失败，%d 跳过\n", len(results), len(results)-failed-skipped, failed, skipped)
@@ -96,37 +88,35 @@ func runDoctor(ctx context.Context) error {
 
 // checkConfiguredStorage 检查**这台机器真正要用的那个驱动**。
 //
-// ⚠️ 与上面三条的区别：那三条用临时目录验「实现的语义」，这两条验「这个部署的配置」。
-func checkConfiguredStorage(ctx context.Context) []doctorResult {
+// ⚠️ 与上面三条的区别：那三条用临时目录验「实现的语义」，这里验「这个部署的配置」。
+func checkConfiguredStorage(ctx context.Context) []storage.AuditFinding {
 	cfg, err := loadConfig()
 	if err != nil {
-		return []doctorResult{{id: "dc-storage-config", detail: "读配置失败: " + err.Error()}}
+		return []storage.AuditFinding{{ID: "dc-storage-config", Detail: "读配置失败: " + err.Error()}}
 	}
 	// 打一行「这次检查的是哪个驱动」：环境变量没生效的人，看到 local 就知道配置没读进来。
 	fmt.Printf("存储驱动: %s\n\n", cfg.Storage)
-	drv, err := newDriver(cfg)
-	if err != nil {
-		return []doctorResult{{id: "dc-storage-config", detail: "建驱动失败: " + err.Error()}}
-	}
 	// 本地盘不跑往返探针：那会把 `_doctor/…` 写进**生产存储根**，而本地盘的可写性
 	// 已由上面三条（临时目录）与启动时建根覆盖。对象存储才是「建客户端永远成功、
 	// 第一次写才报错」的那一类，探针要留在那儿。
-	if _, isLocal := drv.(*storage.LocalDisk); isLocal {
+	// ⚠️ 判断放在构造驱动之前：NewLocalDisk 会把配置的存储根建出来，doctor 不该有这种副作用。
+	if isLocalStorage(cfg.Storage) {
 		return nil
 	}
-	out := []doctorResult{checkStorageRoundtrip(ctx, drv)}
+	drv, err := newDriver(cfg)
+	if err != nil {
+		return []storage.AuditFinding{{ID: "dc-storage-config", Detail: "建驱动失败: " + err.Error()}}
+	}
+	out := []storage.AuditFinding{checkStorageRoundtrip(ctx, drv)}
 	auditor, ok := drv.(storage.BucketAuditor)
 	if !ok {
 		return out
 	}
 	findings, aerr := auditor.AuditBucket(ctx)
 	if aerr != nil {
-		return append(out, doctorResult{id: "dc-bucket-audit", detail: "自检桶策略失败: " + aerr.Error()})
+		return append(out, storage.AuditFinding{ID: "dc-bucket-audit", Detail: "自检桶策略失败: " + aerr.Error()})
 	}
-	for _, f := range findings {
-		out = append(out, doctorResult{id: f.ID, ok: f.OK, skip: f.Skip, detail: f.Detail})
-	}
-	return out
+	return append(out, findings...)
 }
 
 // checkStorageRoundtrip 用配置的驱动做一次真实的写入 → 读回 → 删除。
@@ -137,97 +127,97 @@ func checkConfiguredStorage(ctx context.Context) []doctorResult {
 // ⚠️ 探针 key 是 `_doctor/<纳秒>.png`，**不在 R1 的 `YYYY/MM/<ULID>.<ext>` 形状里**。
 //    这是刻意的豁免：它是运行完立刻删掉的临时对象，不进数据库、也不该占用资产命名空间
 //    （万一被误当成资产列举出来，反而会让人以为库里多了个东西）。
-func checkStorageRoundtrip(ctx context.Context, drv storage.Driver) doctorResult {
-	res := doctorResult{id: "dc-storage-roundtrip"}
+func checkStorageRoundtrip(ctx context.Context, drv storage.Driver) storage.AuditFinding {
+	res := storage.AuditFinding{ID: "dc-storage-roundtrip"}
 	key := "_doctor/" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".png"
 	payload := []byte("weave-asset doctor probe")
 	if err := drv.Put(ctx, key, payload); err != nil {
-		res.detail = "写入失败（endpoint / 桶名 / AK 权限？）: " + err.Error()
+		res.Detail = "写入失败（endpoint / 桶名 / AK 权限？）: " + err.Error()
 		return res
 	}
 	defer func() { _ = drv.Delete(context.Background(), key) }()
 	got, err := storage.ReadAll(ctx, drv, key)
 	if err != nil {
-		res.detail = "读回失败: " + err.Error()
+		res.Detail = "读回失败: " + err.Error()
 		return res
 	}
 	if string(got) != string(payload) {
-		res.detail = "读回的字节与写入不一致"
+		res.Detail = "读回的字节与写入不一致"
 		return res
 	}
-	res.ok = true
-	res.detail = "写入 → 读回 → 删除 均成功（探针 " + key + "）"
+	res.OK = true
+	res.Detail = "写入 → 读回 → 删除 均成功（探针 " + key + "）"
 	return res
 }
 
 // checkFileMode 检查落盘权限与目录权限。
-func checkFileMode(ctx context.Context, svc *media.Service, drv storage.Driver) doctorResult {
-	res := doctorResult{id: "dc-file-mode"}
+func checkFileMode(ctx context.Context, svc *media.Service, drv storage.Driver) storage.AuditFinding {
+	res := storage.AuditFinding{ID: "dc-file-mode"}
 	if runtime.GOOS == "windows" {
-		res.skip = true
-		res.detail = "文件权限是 POSIX 语义，Windows 上无法断言（请在 Linux 部署机上跑）"
+		res.Skip = true
+		res.Detail = "文件权限是 POSIX 语义，Windows 上无法断言（请在 Linux 部署机上跑）"
 		return res
 	}
 	raw := tinyPNG()
 	asset, err := svc.Upload(ctx, model.UploadInput{Filename: "perm.png", Data: raw})
 	if err != nil {
-		res.detail = "上传失败: " + err.Error()
+		res.Detail = "上传失败: " + err.Error()
 		return res
 	}
 	info, err := drv.Stat(ctx, asset.StoragePath)
 	if err != nil {
-		res.detail = "取文件信息失败: " + err.Error()
+		res.Detail = "取文件信息失败: " + err.Error()
 		return res
 	}
 	if perm := info.Mode().Perm(); perm != 0o640 {
-		res.detail = fmt.Sprintf("文件权限是 %o，期望 640", perm)
+		res.Detail = fmt.Sprintf("文件权限是 %o，期望 640", perm)
 		return res
 	}
 	dirInfo, err := drv.Stat(ctx, filepath.ToSlash(filepath.Dir(asset.StoragePath)))
 	if err != nil {
-		res.detail = "取目录信息失败: " + err.Error()
+		res.Detail = "取目录信息失败: " + err.Error()
 		return res
 	}
 	if perm := dirInfo.Mode().Perm(); perm != 0o750 {
-		res.detail = fmt.Sprintf("目录权限是 %o，期望 750", perm)
+		res.Detail = fmt.Sprintf("目录权限是 %o，期望 750", perm)
 		return res
 	}
-	res.ok = true
-	res.detail = fmt.Sprintf("文件 640 / 目录 750（%s）", asset.StoragePath)
+	res.OK = true
+	res.Detail = fmt.Sprintf("文件 640 / 目录 750（%s）", asset.StoragePath)
 	return res
 }
 
 // checkDir404 检查目录一律 404。
-func checkDir404(baseURL string) doctorResult {
-	res := doctorResult{id: "dc-dir-listing-404"}
+func checkDir404(baseURL string) storage.AuditFinding {
+	res := storage.AuditFinding{ID: "dc-dir-listing-404"}
 	for _, p := range []string{"/media/", "/media/2026/", "/media/2026/11/"} {
 		resp, err := http.Get(baseURL + p)
 		if err != nil {
-			res.detail = "请求失败: " + err.Error()
+			res.Detail = "请求失败: " + err.Error()
 			return res
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {
-			res.detail = fmt.Sprintf("%s 返回 %d，期望 404", p, resp.StatusCode)
+			res.Detail = fmt.Sprintf("%s 返回 %d，期望 404", p, resp.StatusCode)
 			return res
 		}
 	}
-	res.ok = true
-	res.detail = "媒体根目录与子目录均返回 404，未泄露任何列表"
+	res.OK = true
+	res.Detail = "媒体根目录与子目录均返回 404，未泄露任何列表"
 	return res
 }
 
 // checkNoScriptExec 检查静态托管不执行上传目录里的脚本。
-func checkNoScriptExec(ctx context.Context, drv storage.Driver, baseURL string) doctorResult {
-	res := doctorResult{id: "dc-no-script-exec"}
+func checkNoScriptExec(ctx context.Context, drv storage.Driver, baseURL string) storage.AuditFinding {
+	res := storage.AuditFinding{ID: "dc-no-script-exec"}
 	const payload = "<?php echo 'EXECUTED'; ?>"
 	if err := drv.Put(ctx, "2026/11/probe.php", []byte(payload)); err != nil {
-		res.detail = "写入脚本样本失败: " + err.Error()
+		res.Detail = "写入脚本样本失败: " + err.Error()
 		return res
 	}
 	resp, err := http.Get(baseURL + "/media/2026/11/probe.php")
 	if err != nil {
-		res.detail = "请求失败: " + err.Error()
+		res.Detail = "请求失败: " + err.Error()
 		return res
 	}
 	defer resp.Body.Close()
@@ -236,20 +226,20 @@ func checkNoScriptExec(ctx context.Context, drv storage.Driver, baseURL string) 
 	//   ① 状态码 500/404 也算「没执行」；② body 只读到半截（payload 被截断也算过）；
 	//   ③ 服务端把内容改坏了也发现不了。所以这里断言**完整一致**：200 ＋ 逐字节等于 payload。
 	if resp.StatusCode != http.StatusOK {
-		res.detail = fmt.Sprintf("探测请求返回 %d，期望 200", resp.StatusCode)
+		res.Detail = fmt.Sprintf("探测请求返回 %d，期望 200", resp.StatusCode)
 		return res
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(len(payload))+1024))
 	if err != nil {
-		res.detail = "读响应失败: " + err.Error()
+		res.Detail = "读响应失败: " + err.Error()
 		return res
 	}
 	if string(body) != payload {
-		res.detail = fmt.Sprintf("响应与原始字节不一致（期望 %d 字节，实际 %d）：%q", len(payload), len(body), string(body))
+		res.Detail = fmt.Sprintf("响应与原始字节不一致（期望 %d 字节，实际 %d）：%q", len(payload), len(body), string(body))
 		return res
 	}
-	res.ok = true
-	res.detail = "按原始字节返回（200，逐字节一致），未被执行"
+	res.OK = true
+	res.Detail = "按原始字节返回（200，逐字节一致），未被执行"
 	return res
 }
 

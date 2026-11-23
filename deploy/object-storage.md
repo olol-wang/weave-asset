@@ -121,7 +121,7 @@ ossutil bucket-referer --method put oss://<bucket> \
     },
     {
       "Effect": "Allow",
-      "Action": ["oss:ListObjects", "oss:GetBucketReferer"],
+      "Action": ["oss:ListObjects", "oss:GetBucketInfo", "oss:GetBucketReferer"],
       "Resource": ["acs:oss:*:*:<bucket>"]
     }
   ]
@@ -129,10 +129,10 @@ ossutil bucket-referer --method put oss://<bucket> \
 ```
 
 - `oss:GetObject` 同时覆盖 HEAD（驱动的 `Stat` 与托管的 404 判定都走它）。
-- `oss:ListObjects` 是列举；`oss:GetBucketReferer` 只给 `doctor` 读防盗链用 —— **只读**。
+- `oss:ListObjects` 是列举；`oss:GetBucketInfo` / `oss:GetBucketReferer` 只给 `doctor` 读桶 ACL 与防盗链用 —— **只读**。
 - ⚠️ **不要给** `oss:PutBucketReferer` / `oss:PutBucketAcl` 这类写桶配置的权限：改桶策略应该是人的动作，
   服务被攻破时不该顺手把桶翻成公开。
-- ⚠️ **不要给** `oss:*`。上面五条就是这个库的全部需要。
+- ⚠️ **不要给** `oss:*`。上面六条就是这个库的全部需要。
 - 建议先不加 IP 条件（冒烟测试要从本机跑），**冒烟通过后再**把源 IP 收窄到 ECS 公网地址。
 ## 3. 上 CDN（可选，第二阶段）
 

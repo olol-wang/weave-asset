@@ -29,55 +29,33 @@ import (
 	"gitee.com/juzee_admin/weave-asset/server/storage"
 )
 
-// Config 是 OBS 驱动的配置（与阿里驱动的 Config 同形状，命名保持一致）。
-type Config struct {
-	// Endpoint 形如 `https://obs.cn-north-4.myhuaweicloud.com`。
-	Endpoint string
-	// Bucket 是桶名。
-	Bucket string
-	// AccessKeyID / AccessKeySecret 是访问凭据。
-	AccessKeyID     string
-	AccessKeySecret string
-	// CacheControl 在**写入对象时**固化（302 之后服务不再经手字节）。
-	CacheControl string
-	// SignTTL 是签名地址的有效期；0 ⇒ 5 分钟。
-	SignTTL time.Duration
-	// PublicBase 非空 ⇒ **不签名**，直接拼「公开域名 + key」（桶公开读的部署）。
-	PublicBase string
-}
+// Config 是 OBS 驱动的配置（字段集合与阿里 OSS 完全相同，见 storage.ObjectConfig）。
+type Config = storage.ObjectConfig
 
 // Driver 是 OBS 存储驱动。
 type Driver struct {
-	client  *sdkobs.ObsClient
-	bucket  string
-	cfg     Config
-	signTTL time.Duration
+	client *sdkobs.ObsClient
+	bucket string
+	// cfg 里的 SignTTL 已归一化为生效值（构造时补默认）。
+	cfg Config
 }
 
 // New 按配置造一个 OBS 驱动。
 func New(cfg Config) (*Driver, error) {
-	switch {
-	case strings.TrimSpace(cfg.Endpoint) == "":
-		return nil, errors.New("obs: 缺 endpoint")
-	case strings.TrimSpace(cfg.Bucket) == "":
-		return nil, errors.New("obs: 缺 bucket")
-	case cfg.AccessKeyID == "" || cfg.AccessKeySecret == "":
-		return nil, errors.New("obs: 缺 AccessKey")
+	if err := storage.ValidateObjectConfig("obs", cfg.Endpoint, cfg.Bucket, cfg.AccessKeyID, cfg.AccessKeySecret); err != nil {
+		return nil, err
 	}
 	client, err := sdkobs.New(cfg.AccessKeyID, cfg.AccessKeySecret, strings.TrimSpace(cfg.Endpoint))
 	if err != nil {
 		return nil, fmt.Errorf("obs: 建客户端: %w", err)
 	}
-	return NewWithClient(client, cfg), nil
+	return newWithClient(client, cfg), nil
 }
 
-// NewWithClient 用已经建好的客户端造驱动（单测要指向本地 stub 端点）。
-func NewWithClient(client *sdkobs.ObsClient, cfg Config) *Driver {
-	ttl := cfg.SignTTL
-	if ttl <= 0 {
-		ttl = storage.DefaultSignTTL
-	}
-	return &Driver{client: client, bucket: cfg.Bucket, cfg: cfg, signTTL: ttl}
+// newWithClient 用已经建好的客户端造驱动（单测要指向本地 stub 端点）。
+func newWithClient(client *sdkobs.ObsClient, cfg Config) *Driver {
+	cfg.SignTTL = storage.SignTTLOrDefault(cfg.SignTTL)
+	return &Driver{client: client, bucket: cfg.Bucket, cfg: cfg}
 }
 
 var _ storage.Driver = (*Driver)(nil)
@@ -117,27 +95,27 @@ func (d *Driver) Put(ctx context.Context, relPath string, data []byte) error {
 // ⚠️ 与阿里驱动同样：对象存储没有可寻址文件，`Seek` 只能重新发一条 Range 请求。
 //    这在请求路径上并不发生（媒体走 302），只有补扫 / 复算 / 派生图重跑会用到。
 func (d *Driver) Open(ctx context.Context, relPath string) (io.ReadSeekCloser, fs.FileInfo, error) {
-	info, err := d.Stat(ctx, relPath)
-	if err != nil {
-		return nil, nil, err
-	}
 	key, err := storage.CleanKey(relPath)
 	if err != nil {
 		return nil, nil, err
 	}
+	info, err := d.statKey(ctx, key)
+	if err != nil {
+		return nil, nil, err
+	}
 	return storage.NewObjectStream(info.Size(), func(off int64) (io.ReadCloser, error) {
-			input := &sdkobs.GetObjectInput{
-				GetObjectMetadataInput: sdkobs.GetObjectMetadataInput{Bucket: d.bucket, Key: key},
-			}
-			if off > 0 {
-				// 与 HTTP 的 Range 同形：`bytes=<off>-` 表示从 off 读到结尾。
-				input.Range = "bytes=" + strconv.FormatInt(off, 10) + "-"
-			}
-			out, err := d.client.GetObject(input)
-			if err != nil {
-				return nil, mapErr(err)
-			}
-			return out.Body, nil
+		input := &sdkobs.GetObjectInput{
+			GetObjectMetadataInput: sdkobs.GetObjectMetadataInput{Bucket: d.bucket, Key: key},
+		}
+		if off > 0 {
+			// 与 HTTP 的 Range 同形：`bytes=<off>-` 表示从 off 读到结尾。
+			input.Range = "bytes=" + strconv.FormatInt(off, 10) + "-"
+		}
+		out, err := d.client.GetObject(input)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return out.Body, nil
 	}), info, nil
 }
 
@@ -162,6 +140,11 @@ func (d *Driver) Stat(ctx context.Context, relPath string) (fs.FileInfo, error) 
 	if err != nil {
 		return nil, err
 	}
+	return d.statKey(ctx, key)
+}
+
+// statKey 是 Stat 与 Open 共用的一次 HEAD（key 已经过 CleanKey）。
+func (d *Driver) statKey(ctx context.Context, key string) (fs.FileInfo, error) {
 	out, err := d.client.GetObjectMetadata(&sdkobs.GetObjectMetadataInput{Bucket: d.bucket, Key: key})
 	if err != nil {
 		return nil, mapErr(err)
@@ -171,7 +154,7 @@ func (d *Driver) Stat(ctx context.Context, relPath string) (fs.FileInfo, error) 
 
 // List 列出前缀下的所有对象（自动翻页）。
 func (d *Driver) List(ctx context.Context, prefix string) ([]string, error) {
-	clean := strings.Trim(strings.ReplaceAll(prefix, "\\", "/"), "/")
+	clean := storage.CleanPrefix(prefix)
 	marker := ""
 	var out []string
 	for {
@@ -203,24 +186,19 @@ func (d *Driver) MediaURL(ctx context.Context, relPath string) (string, time.Dur
 	if err != nil {
 		return "", 0, err
 	}
-	if base := strings.TrimRight(strings.TrimSpace(d.cfg.PublicBase), "/"); base != "" {
-		return base + "/" + key, 0, nil
+	if target, ok := storage.PublicObjectURL(d.cfg.PublicBase, key); ok {
+		return target, 0, nil
 	}
 	out, err := d.client.CreateSignedUrl(&sdkobs.CreateSignedUrlInput{
 		Method:  sdkobs.HTTP_GET,
 		Bucket:  d.bucket,
 		Key:     key,
-		Expires: int(d.signTTL / time.Second),
+		Expires: int(d.cfg.SignTTL / time.Second),
 	})
 	if err != nil {
 		return "", 0, fmt.Errorf("obs: 签名 %s: %w", key, err)
 	}
-	// 留一分钟余量：刚好等于有效期时，浏览器缓存命中与签名过期会撞在同一秒。
-	maxAge := d.signTTL - time.Minute
-	if maxAge < 0 {
-		maxAge = 0
-	}
-	return out.SignedUrl, maxAge, nil
+	return out.SignedUrl, storage.SignedURLCacheAge(d.cfg.SignTTL), nil
 }
 
 // AuditBucket 自检桶侧策略（部署期检查用，不是契约能力）。
