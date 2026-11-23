@@ -200,7 +200,7 @@ pnpm build       # ESM + IIFE + d.ts
 ⚠️ `0.6.0` / `0.6.1` / `0.7.0` / `0.8.0` **都还没发**：registry 上的 `latest` 仍是 0.5.0。
 
 **0.8.0（代码就绪，未发布）**：契约同步到 **spec 0.8.0**（`upload-url` 语义澄清 ＋ 令牌 TTL 上限），
-外加三处面板自身的无障碍 / 性能修复（审计 F-16 / F-17 / F-24）：
+外加面板自身的无障碍 / 性能修复（审计 F-16 / F-17 / F-24）：
 
 - **选中态对读屏可见**：网格从 `role=list` + `<button>` 改成 **`role=grid` + `gridcell`**
   （`aria-selected` / `aria-multiselectable` 只对这类角色生效）；`gridcell` 的

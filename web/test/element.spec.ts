@@ -1517,7 +1517,8 @@ describe('面板 · 无障碍与主题（票 10）', () => {
   it('gridcell 的可访问名是「资产名 ＋ 状态」，不拼接子按钮的「预览」', async () => {
     const backend = createFakeBackend({
       assets: [
-        makeAsset({ filename: 'photo.png' }),
+        // alt 与文件名不同：可访问名要用**文件名**（卡片显示的就是它），不是 alt。
+        makeAsset({ filename: 'photo.png', alt: '一张照片' }),
         makeAsset({
           id: '01BROKEN0000000000000000',
           filename: 'bad.png',

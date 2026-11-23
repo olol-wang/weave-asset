@@ -2316,7 +2316,7 @@ export class WeaveAssetPickerElement extends LitElement {
         覆盖原生 button 角色会让读屏不再说「按钮」，只剩「gridcell」——
         打开文件夹这个动作就失去了可操作性提示（复审发现）。
       -->
-      <div class="folder" role="gridcell" aria-selected="false">
+      <div class="folder" role="gridcell">
         <button
           class="folder__open"
           type="button"
@@ -2404,14 +2404,16 @@ export class WeaveAssetPickerElement extends LitElement {
   }
 
   /**
-   * 卡片的可访问名：资产名 ＋ 状态后缀。
+   * 卡片的可访问名：**文件名** ＋ 状态后缀。
    *
-   * ⚠️ 不用「名字由内容派生」：那样会把子按钮的「预览 xxx」和文件名一起拼进
+   * ⚠️ 用 `filename` 而不是 `alt`：卡片下面显示的、用户按名字搜索的都是文件名；
+   * 用 alt 会让读屏听到「一张照片」而视觉看到 `photo.png`，两边对不上。
+   * img 的 `alt` 仍保留在图片上（读屏进入格子内部仍能读到它）。
+   * ⚠️ 也不用「名字由内容派生」：那样会把子按钮的「预览 xxx」和文件名一起拼进
    * gridcell 的名字里，读屏念成「处理中… 预览 pending.png pending.png」（复审发现）。
-   * `aria-label` 一旦存在就覆盖内容派生 ⇒ 子按钮仍各自可读，但格子名干净。
    */
   private cellLabel(asset: Asset, thumb: string | null): string {
-    const parts = [altOf(asset)]
+    const parts = [asset.filename]
     if (asset.kind === 'image' && !thumb) parts.push(this.t.processing)
     if (asset.derivative_error) parts.push(this.t.derivativeFailed)
     return parts.join('，')

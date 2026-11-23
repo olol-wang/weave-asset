@@ -696,8 +696,12 @@ export const pickerStyles = css`
       width: 18px;
       height: 18px;
       border-radius: 50%;
-      background: rgb(180 40 40 / 88%);
-      color: #fff;
+      /*
+       * ⚠️ 用主题的 danger 变量，不要硬编码红：亮/暗两套色下 --wa-danger 会切换
+       * （亮 #b91c1c / 暗 #f87171），而前景取 --wa-bg 正好反向 ⇒ 两边都有足够对比度。
+       */
+      background: var(--wa-danger);
+      color: var(--wa-bg);
     }
     .badge {
       position: absolute;
