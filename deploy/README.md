@@ -21,6 +21,19 @@ openssl rand -base64 32        # 把结果填进 .env 的 WEAVE_ASSET_SECRET
 chmod 600 .env
 ```
 
+⚠️ **别用 `-secret` 把密钥交给命令行**（审计 F-23）：它会留在 shell history 与
+`ps` / 进程列表里。`cmd/token` 默认读 `WEAVE_ASSET_SECRET` 环境变量，`export` 一次即可。
+
+**轮换密钥**（会让所有已签发令牌立即失效，按需执行）：
+
+```bash
+# ① 换掉 .env 里的 WEAVE_ASSET_SECRET（openssl rand -base64 32）
+# ② 重启服务（旧密钥签的令牌从这一刻起 401）
+docker compose up -d --force-recreate
+# ③ 各签发方同步换密钥 —— 它们各自持有一份，不会自动跟上
+# ④ 旧令牌不回收：它们只是验签失败，无需清理（服务无状态）
+```
+
 ## 2. 两种构建方式
 
 ### A. 低配构建机（推荐：不在机器上装 Go）
@@ -74,7 +87,8 @@ PASS dc-no-script-exec      按原始字节返回，未被执行
 
 ```bash
 # 生成一个测试令牌（scope 要含 asset:read / asset:write）
-TOKEN=$(go run ./cmd/token -secret "$WEAVE_ASSET_SECRET" -scopes asset:read,asset:write)
+# ⚠️ 不用 -secret：命令默认读 WEAVE_ASSET_SECRET，写进命令行会进 history 与 ps
+TOKEN=$(go run ./cmd/token -scopes asset:read,asset:write)
 
 curl -sS -X POST http://127.0.0.1:18080/api/v1/assets \
   -H "Authorization: Bearer $TOKEN" \

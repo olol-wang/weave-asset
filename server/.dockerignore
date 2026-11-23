@@ -1,0 +1,35 @@
+# 构建上下文是 **`server/`**（go.mod 在那里；见 Dockerfile 顶部）。
+#
+# ⚠️ 这个文件是**纵深防御**，不是性能优化（审计 F-23）：
+#    `COPY . .` 会把上下文里的一切带进构建阶段。当前 `server/` 下没有密钥文件，
+#    但「现在没有」不等于「以后不会有」—— 有人把 `.env` / `*.pem` 放进来时，
+#    这个文件是唯一挡在镜像前面的一层。
+# ⚠️ 别排除得太狠：`go build` 需要所有**非测试**源码与 go.mod/go.sum。
+
+# 测试不参与镜像构建；httpapi 的测试还要读仓库外的 ../../spec/testdata，
+# 在容器里根本跑不了。
+**/*_test.go
+
+# 镜像自身与文档
+Dockerfile
+Dockerfile.prebuilt
+README.md
+*.md
+
+# 本地构建产物 / 编辑器 / VCS
+weave-asset
+contract
+*.exe
+*.test
+*.out
+.git
+.gitignore
+.idea
+.vscode
+
+# 任何形态的密钥与环境文件（哪怕现在不存在）
+.env
+.env.*
+*.pem
+*.key
+*.crt

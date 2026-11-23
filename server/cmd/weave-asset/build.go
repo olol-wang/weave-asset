@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/auth"
 	"gitee.com/juzee_admin/weave-asset/server/media"
 	"gitee.com/juzee_admin/weave-asset/server/storage"
 	"gitee.com/juzee_admin/weave-asset/server/store"
@@ -79,20 +77,4 @@ func listenAndServe(ctx context.Context, addr string, handler http.Handler) erro
 		}
 		return err
 	}
-}
-
-// ensureDir 确保目录存在（存储根与库文件的父目录）。
-func ensureDir(path string) error {
-	if path == "" {
-		return nil
-	}
-	if err := os.MkdirAll(path, 0o750); err != nil {
-		return fmt.Errorf("建目录 %s: %w", path, err)
-	}
-	return nil
-}
-
-// newVerifier 造令牌验签器。
-func newVerifier(secret []byte) *auth.Verifier {
-	return auth.NewVerifier(secret)
 }

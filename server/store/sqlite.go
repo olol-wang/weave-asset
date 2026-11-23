@@ -250,11 +250,6 @@ func readSchemaVersionOn(ctx context.Context, q interface {
 	return v, nil
 }
 
-// hasColumn 判断某张表是否有某一列（PRAGMA table_info）。表不存在 ⇒ false。
-func (s *SQLite) hasColumn(ctx context.Context, table, column string) (bool, error) {
-	return hasColumnOn(ctx, s.db, table, column)
-}
-
 // hasColumnOn 在给定的执行器上做 table_info 检查（事务内用）。
 func hasColumnOn(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -284,11 +279,6 @@ func hasColumnOn(ctx context.Context, q interface {
 		return false, fmt.Errorf("store: pragma table_info: %w", err)
 	}
 	return false, nil
-}
-
-// execAll 顺序执行一组 DDL。
-func (s *SQLite) execAll(ctx context.Context, groups ...[]string) error {
-	return execAllOn(ctx, s.db, groups...)
 }
 
 // execAllOn 在给定的执行器上顺序执行一组 DDL（事务内用）。

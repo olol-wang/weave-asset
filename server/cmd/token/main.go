@@ -24,6 +24,20 @@ func main() {
 	ttl := flag.Duration("ttl", time.Hour, "令牌有效期")
 	flag.Parse()
 
+	/*
+	 * ⚠️ 密钥走命令行会留在 shell history 与 `ps` / 进程列表里（审计 F-23）。
+	 * 不禁止（旧脚本会断），但明确警告一次：推荐 `export WEAVE_ASSET_SECRET=…` 后省略参数。
+	 */
+	secretFromFlag := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "secret" {
+			secretFromFlag = true
+		}
+	})
+	if secretFromFlag {
+		fmt.Fprintln(os.Stderr, "⚠️ 不建议用 -secret 传密钥：它会留在 shell history 与进程列表里，建议 export WEAVE_ASSET_SECRET=… 后省略该参数")
+	}
+
 	if *secret == "" {
 		fmt.Fprintln(os.Stderr, "缺少密钥：给 -secret 或设 WEAVE_ASSET_SECRET")
 		os.Exit(2)
