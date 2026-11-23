@@ -43,6 +43,8 @@ import { unsafeSVG } from 'lit/directives/unsafe-svg.js'
 import type { PropertyValues, TemplateResult } from 'lit'
 import { AssetApi, type FetchLike } from './api.ts'
 import { focusables as focusablesIn, topLayer, trapTarget } from './focus.ts'
+import { joinFolder, splitFolder } from './folders.ts'
+import { UploadController } from './upload-controller.ts'
 import {
   formatMessage,
   resolveMessages,
@@ -229,19 +231,7 @@ function toPicked(asset: Asset): PickedAsset {
   return picked
 }
 
-/** 拼文件夹路径（`''` = 根；两侧都不留多余斜杠）。 */
-function joinFolder(parent: string, child: string): string {
-  const head = parent.replace(/^\/+|\/+$/g, '')
-  const tail = child.replace(/^\/+|\/+$/g, '')
-  if (!head) return tail
-  if (!tail) return head
-  return `${head}/${tail}`
-}
-
-/** 路径 → 面包屑分段。 */
-function splitFolder(path: string): string[] {
-  return path ? path.split('/').filter(Boolean) : []
-}
+/** 路径 → 面包屑分段（见 `folders.ts`）。 */
 
 /** 卡片角标上的扩展名（没有就不显示）。 */
 function extOf(filename: string): string {
@@ -308,14 +298,6 @@ type DialogState =
   | null
 
 /** 一次上传的计划项（失败后要能原样重发，所以 `File` 与目标目录都得留着）。 */
-interface UploadItem {
-  file: File
-  /** 目标素材文件夹（文件夹上传时是相对子目录，R14 隐式建）。 */
-  folder: string
-  /** 失败清单里显示的相对路径（`photos/2024/a.jpg`）或文件名。 */
-  label: string
-}
-
 export class WeaveAssetPickerElement extends LitElement {
   static override properties = {
     /** API 基址，例如 `/api/v1`。 */
@@ -376,10 +358,6 @@ export class WeaveAssetPickerElement extends LitElement {
     page: { state: true },
     folder: { state: true },
     loading: { state: true },
-    uploading: { state: true },
-    uploadDone: { state: true },
-    uploadTotal: { state: true },
-    uploadFailures: { state: true },
     errorText: { state: true },
     noticeText: { state: true },
     selectedIds: { state: true },
@@ -443,15 +421,27 @@ export class WeaveAssetPickerElement extends LitElement {
   /** 当前所在的素材文件夹（`''` = 根）。 */
   declare private folder: string
   declare private loading: boolean
-  declare private uploading: boolean
-  declare private uploadDone: number
-  declare private uploadTotal: number
-  /** 上传失败的清单（每行一条，可复制）。 */
-  declare private uploadFailures: string[]
-  /** 失败项（连 `File` 一起留着，供「重试失败项」原样重发）。 */
-  private failedUploads: UploadItem[] = []
-  /** 上传的中止控制器（没在传就是 null）。 */
-  private uploadAbort: AbortController | null = null
+  /**
+   * 上传队列（F-15 的第一块拆出）。
+   *
+   * ⚠️ 状态在 controller 里，**不再**是 lit 的 `@state`：它自己调 `requestUpdate()`。
+   *    下面那几个同名 getter 是给模板用的薄代理（模板一个字都没动）。
+   */
+  private readonly upload = new UploadController(this)
+
+  /** 上传中（模板/按钮禁用态用）。 */
+  private get uploading(): boolean {
+    return this.upload.uploading
+  }
+  private get uploadDone(): number {
+    return this.upload.uploadDone
+  }
+  private get uploadTotal(): number {
+    return this.upload.uploadTotal
+  }
+  private get uploadFailures(): string[] {
+    return this.upload.uploadFailures
+  }
   declare private errorText: string
   declare private noticeText: string
   /** 已选资产 id（多选用；单选也记一个，用来画高亮与头部动作条）。 */
@@ -585,10 +575,7 @@ export class WeaveAssetPickerElement extends LitElement {
     this.page = 0
     this.folder = ''
     this.loading = false
-    this.uploading = false
-    this.uploadDone = 0
-    this.uploadTotal = 0
-    this.uploadFailures = []
+    this.upload.reset()
     this.errorText = ''
     this.noticeText = ''
     this.selectedIds = []
@@ -1039,7 +1026,8 @@ export class WeaveAssetPickerElement extends LitElement {
   }
 
   /** 错误码 → 文案（认识的码用面板文案，不认识的回落服务端 `message`）。 */
-  private describeFailure(code: string, fallback: string, detail?: Record<string, unknown>): string {
+  /** @internal 把失败翻译成一句人话（UploadController 用）。 */
+  describeFailure(code: string, fallback: string, detail?: Record<string, unknown>): string {
     const messages = this.t
     // `too_large` 用契约给的 `detail.max_bytes`（errors.md §4 明确要求用它）。
     if (code === 'too_large' && typeof detail?.max_bytes === 'number') {
@@ -1235,129 +1223,78 @@ export class WeaveAssetPickerElement extends LitElement {
    * ⚠️ `accept` 只是浏览器的**过滤器**，不是准入校验：用户仍可选「所有文件」，
    *    真正的判定在服务端（R4/R5）。`kind='other'` ⇒ 返回空串（不限制）。
    */
+  /** 上传按钮的 `accept`（跟着当前类型走；实现见 `upload-controller.ts`）。 */
   private uploadAccept(): string {
-    const byKind: Record<string, string> = {
-      image: 'image/jpeg,image/png,image/gif,image/webp',
-      video: 'video/mp4,video/webm',
-      audio: 'audio/mpeg,audio/wav,audio/ogg',
-      document: '.pdf,.doc,.docx,.xls,.xlsx',
-    }
-    const active = String(this.activeKind ?? '')
-      .split(',')
-      .map((part) => part.trim())
-      .filter(Boolean)
-    if (!active.length) {
-      // 不限 ⇒ 白名单的全集（别写 `*​/*`：那会让用户以为 SVG 也能传）。
-      return Object.values(byKind).join(',')
-    }
-    return active
-      .map((kind) => byKind[kind] ?? '')
-      .filter(Boolean)
-      .join(',')
+    return this.upload.accept()
   }
 
-  /**
-   * 上传一批文件。
-   *
-   * @param keepStructure 文件夹上传时为 true：按 `webkitRelativePath` 建目录
-   *   （本地 `photos/2024/a.jpg` ⇒ 库里 `photos/2024/a.jpg` 所在的文件夹）。
-   *
-   * ⚠️ **串行**上传：低配后端（2C2G）＋ 异步派生图，并发只会互相拖慢。
-   * ⚠️ 单个失败**不中断整批**：失败项连 `File` 一起留着，可以一键重试。
-   */
-  private async uploadFiles(files: File[], keepStructure = false): Promise<void> {
-    if (!files.length) return
-    const plan: UploadItem[] = files.map((file) => {
-      const relative =
-        keepStructure && typeof (file as File & { webkitRelativePath?: string }).webkitRelativePath === 'string'
-          ? ((file as File & { webkitRelativePath?: string }).webkitRelativePath ?? '')
-          : ''
-      const segments = relative.split('/').filter(Boolean)
-      // 去掉文件名本身，剩下的就是相对目录（可能为空）。
-      const folder = segments.length > 1 ? joinFolder(this.folder, segments.slice(0, -1).join('/')) : this.folder
-      return { file, folder, label: relative || file.name }
-    })
-    await this.runUploads(plan)
-  }
-
-  /**
-   * 跑一批上传（首传与「重试失败项」共用）。
-   *
-   * ⚠️ 取消用 `AbortController`：`signal.aborted` 之后**不再发下一个文件**，
-   *    并且**不把中断记成失败** —— 用户主动取消不该在失败清单里看到自己刚砍掉的东西。
-   */
-  private async runUploads(plan: UploadItem[]): Promise<void> {
-    if (!plan.length) return
-    this.uploading = true
-    this.errorText = ''
-    this.uploadFailures = []
-    this.failedUploads = []
-    this.uploadTotal = plan.length
-    this.uploadDone = 0
-    const controller = new AbortController()
-    this.uploadAbort = controller
-    try {
-      for (const item of plan) {
-        if (controller.signal.aborted) break
-        try {
-          await this.client().upload(item.file, {
-            filename: item.file.name,
-            folder: item.folder,
-            signal: controller.signal,
-          })
-        } catch (caught) {
-          if (controller.signal.aborted) break
-          this.recordUploadFailure(item, caught)
-        }
-        this.uploadDone += 1
-      }
-      await this.reload()
-    } finally {
-      this.uploading = false
-      this.uploadMenuOpen = false
-      this.uploadAbort = null
-    }
-  }
-
-  /** 记一条失败（文本给复制清单，原样的 `File` 留给重试）。 */
-  private recordUploadFailure(item: UploadItem, caught: unknown): void {
-    const shaped = caught as { code?: unknown; detail?: unknown }
-    const code = typeof shaped?.code === 'string' ? shaped.code : 'storage_error'
-    const detail =
-      typeof shaped?.detail === 'object' && shaped.detail !== null
-        ? (shaped.detail as Record<string, unknown>)
-        : undefined
-    const fallback = caught instanceof Error ? caught.message : this.t.errors.storage_error
-    this.failedUploads = [...this.failedUploads, item]
-    this.uploadFailures = [...this.uploadFailures, `${item.label} — ${this.describeFailure(code, fallback, detail)}`]
-  }
-
-  /** 用户点「取消上传」：中止在途请求，后面的文件不再发。 */
+  /** 用户点「取消上传」。 */
   private cancelUpload(): void {
-    if (!this.uploading) return
-    this.uploadAbort?.abort()
-    this.notice(this.t.uploadCancelled)
+    this.upload.cancel()
   }
 
-  /** 重试失败项（只重发失败的那些，成功的不重来）。 */
-  private async retryFailed(): Promise<void> {
-    const plan = this.failedUploads
-    if (!plan.length || this.uploading) return
-    await this.runUploads(plan)
+  /** 重试失败项。 */
+  private retryFailed(): void {
+    void this.upload.retryFailed()
+  }
+
+  // ── 给 UploadController 的宿主接口 ──────────────────────────
+  //
+  // ⚠️ 只放**方法**：element 的 `activeKind` / `client()` 都是私有成员，
+  //    私有成员无法满足 interface（TS 会报「Property is private」）。
+
+  /** @internal 现造的 API 客户端。 */
+  makeClient(): AssetApi {
+    return this.client()
+  }
+
+  /** @internal 当前素材文件夹（上传目标）。 */
+  currentFolder(): string {
+    return this.folder
+  }
+
+  /** @internal 当前类型筛选（`accept` 用）。 */
+  currentKind(): string {
+    return String(this.activeKind ?? '')
+  }
+
+  /** @internal 文案表（现算，含 locale 与 overrides）。 */
+  currentMessages(): PickerMessages {
+    return this.t
+  }
+
+  /** @internal 收起上传菜单（**不带**焦点回收 —— 上传结束时用）。 */
+  hideUploadMenu(): void {
+    this.closeUploadMenu(false)
+  }
+
+  /** @internal 上传结束后刷新列表。 */
+  reloadList(): Promise<void> {
+    return this.reload()
+  }
+
+  /** @internal 清掉旧的错误条。 */
+  clearError(): void {
+    this.errorText = ''
+  }
+
+  /** @internal 一次性提示。 */
+  notify(text: string): void {
+    this.notice(text)
   }
 
   private onUploadPicked(event: Event): void {
     const input = event.target as HTMLInputElement
     const files = Array.from(input.files ?? [])
     input.value = '' // 清掉，否则再选同一个文件不触发 change
-    void this.uploadFiles(files, false)
+    void this.upload.uploadFiles(files, false)
   }
 
   private onFolderPicked(event: Event): void {
     const input = event.target as HTMLInputElement
     const files = Array.from(input.files ?? [])
     input.value = ''
-    void this.uploadFiles(files, true)
+    void this.upload.uploadFiles(files, true)
   }
 
   // ── 拖拽 / 粘贴上传 ────────────────────────────────────────
@@ -1398,7 +1335,7 @@ export class WeaveAssetPickerElement extends LitElement {
     if (!files.length) return
     event.preventDefault()
     this.dragging = false
-    void this.uploadFiles(files)
+    void this.upload.uploadFiles(files)
   }
 
   private onPaste = (event: Event): void => {
@@ -1408,7 +1345,7 @@ export class WeaveAssetPickerElement extends LitElement {
     // 只有**真带文件**时才接管（纯文本粘贴照样交给宿主的输入框）；
     // 接管了就拦掉默认动作，否则浏览器还会把同一张图往别处塞一份。
     event.preventDefault()
-    void this.uploadFiles(files)
+    void this.upload.uploadFiles(files)
   }
 
   // ── 键盘导航 ──────────────────────────────────────────────
