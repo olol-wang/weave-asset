@@ -37,7 +37,7 @@ type Driver interface {
 	List(ctx context.Context, prefix string) ([]string, error)
 }
 
-// Redirector 是 Driver 的**可选能力**：能给「浏览器可直接取字节的地址」就实现它。//
+// Redirector 是 Driver 的**可选能力**：能给「浏览器可直接取字节的地址」就实现它。
 // ⚠️ 它不是契约的一部分，也不做成 Driver 的第 6 个方法：本地盘没有可直取的外部地址，
 //    把它塞进接口就是逼一个驱动回答它没有答案的问题。HTTP 层用类型断言探测（ADR-0007）。
 type Redirector interface {
@@ -63,7 +63,7 @@ func ReadAll(ctx context.Context, drv Driver, relPath string) ([]byte, error) {
 	return io.ReadAll(rc)
 }
 
-// CleanKey 把相对路径校验成对象 key。//
+// CleanKey 把相对路径校验成对象 key。
 // ⚠️ 存储 key **就是** storage_path（R1），所以这里不做任何前缀改写：
 //    加了前缀，托管侧就只能靠驱动反解，「公开域名 + key」的纯拼接立刻失效。
 //
@@ -102,3 +102,8 @@ type AuditFinding struct {
 type BucketAuditor interface {
 	AuditBucket(ctx context.Context) ([]AuditFinding, error)
 }
+
+// DefaultSignTTL 是「私有桶 + 短时签名」模式下签名地址的默认有效期。
+//
+// 两家对象存储驱动共用同一个默认值 —— 它属于托管口径，不属于某一家 SDK。
+const DefaultSignTTL = 5 * time.Minute

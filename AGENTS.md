@@ -39,7 +39,7 @@
 | `cd spec/testdata/tools && go run ./verify ../` | 验样本本身具备期望性质（逐条断言；任何一条不成立即以非零码退出） |
 | `go -C server build ./...` / `vet ./...` / `test ./...` | Go 实现自检 |
 | `go -C server run ./cmd/contract` | 跑契约向量（55 用例；`-mutations` 跑 37 变异反向控制） |
-| `go -C server run ./cmd/weave-asset doctor` | 部署期自检（R10 三条；Windows 上 `dc-file-mode` 显式 SKIP） |
+| `go -C server run ./cmd/weave-asset doctor` | 部署期自检：本地盘三条 R10 ＋ 配置的驱动（往返探针、桶 ACL / 防盗链）；Windows 上 `dc-file-mode` 显式 SKIP |
 | `pnpm -C web typecheck` / `test` / `build` | 面板自检（`test` 期望 202 passed ｜ 1 skipped） |
 | `WA_INTEGRATION_BASE=… WA_INTEGRATION_SECRET=… pnpm -C web test -- test/integration.spec.ts` | 面板 ↔ 真 Go 服务的联调（不设变量则**跳过**，不假装通过） |
 | `git config core.hooksPath .githooks` | **启用推送门禁**（每个 clone 做一次；`core.hooksPath` 是本地配置、不入库） |

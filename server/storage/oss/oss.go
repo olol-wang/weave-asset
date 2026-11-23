@@ -27,12 +27,8 @@ import (
 	sdkoss "github.com/aliyun/aliyun-oss-go-sdk/oss"
 
 	"gitee.com/juzee_admin/weave-asset/server/media"
-	"gitee.com/juzee_admin/weave-asset/server/model"
 	"gitee.com/juzee_admin/weave-asset/server/storage"
 )
-
-// defaultSignTTL 是签名地址的默认有效期。
-const defaultSignTTL = 5 * time.Minute
 
 // Config 是 OSS 驱动的配置。
 type Config struct {
@@ -92,7 +88,7 @@ func New(cfg Config) (*Driver, error) {
 func NewWithBucket(bucket *sdkoss.Bucket, cfg Config) *Driver {
 	ttl := cfg.SignTTL
 	if ttl <= 0 {
-		ttl = defaultSignTTL
+		ttl = storage.DefaultSignTTL
 	}
 	return &Driver{bucket: bucket, cfg: cfg, signTTL: ttl}
 }
@@ -117,12 +113,12 @@ func (d *Driver) Put(ctx context.Context, relPath string, data []byte) error {
 	}
 	opts := []sdkoss.Option{
 		sdkoss.WithContext(ctx),
-		sdkoss.ContentType(contentTypeFor(key)),
+		sdkoss.ContentType(media.ContentTypeFor(key)),
 	}
 	if d.cfg.CacheControl != "" {
 		opts = append(opts, sdkoss.CacheControl(d.cfg.CacheControl))
 	}
-	if wantsAttachment(key) {
+	if media.WantsAttachment(key) {
 		opts = append(opts, sdkoss.ContentDisposition("attachment"))
 	}
 	if err := d.bucket.PutObject(key, bytes.NewReader(data), opts...); err != nil {
@@ -241,61 +237,71 @@ func (d *Driver) MediaURL(ctx context.Context, relPath string) (string, time.Dur
 
 // AuditBucket 自检桶侧策略（部署期检查用，不是契约能力）。
 //
-// 目前只判一条：**Referer 白名单配了没有**。这是「桶公开读」形态下唯一能自动判的
-// 防盗链信号 —— 不配就等于把桶完全公开，而没有任何其他检查会提醒。
+// 两条判据，ID 与 `spec/testdata/cases.json` 的 deployment_checks 一一对应：
+//   - dc-bucket-acl：桶的读写权限与托管口径是否自洽
+//     （配了 PUBLIC_BASE 却是私有桶 ⇒ 302 之后浏览器拿 403，而这个错在服务端日志里看不见）
+//   - dc-bucket-referer：防盗链白名单配了没有（不配就等于把桶完全公开）
 func (d *Driver) AuditBucket(ctx context.Context) ([]storage.AuditFinding, error) {
-	const id = "dc-oss-referer"
+	acl, err := d.auditACL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	referer := d.auditReferer(ctx)
+	return []storage.AuditFinding{acl, referer}, nil
+}
+
+// auditACL 判断「桶 ACL 与托管口径是否自洽」。
+func (d *Driver) auditACL(ctx context.Context) (storage.AuditFinding, error) {
+	const id = "dc-bucket-acl"
+	info, err := d.bucket.Client.GetBucketInfo(d.cfg.Bucket, sdkoss.WithContext(ctx))
+	if err != nil {
+		var svc sdkoss.ServiceError
+		if errors.As(err, &svc) && svc.Code == "AccessDenied" {
+			return storage.AuditFinding{ID: id, Detail: "读桶 ACL 被拒 —— AK 缺 oss:GetBucketInfo（只读即可，不要给写权限）"}, nil
+		}
+		return storage.AuditFinding{}, fmt.Errorf("oss: 读桶信息: %w", err)
+	}
+	acl := strings.ToLower(strings.TrimSpace(info.BucketInfo.ACL))
+	publicRead := strings.Contains(acl, "public-read")
+	needsPublic := strings.TrimSpace(d.cfg.PublicBase) != ""
+	switch {
+	case needsPublic && !publicRead:
+		return storage.AuditFinding{
+			ID:     id,
+			Detail: "桶 ACL = " + acl + "，但配了 PUBLIC_BASE ⇒ 302 之后浏览器会拿到 403（服务端日志里看不出来）；把桶改成「公共读」，或清空 PUBLIC_BASE 走签名模式",
+		}, nil
+	case !needsPublic && publicRead:
+		return storage.AuditFinding{ID: id, OK: true, Detail: "桶 ACL = " + acl + "（走签名模式，多开放了公共读，不致命）"}, nil
+	default:
+		return storage.AuditFinding{ID: id, OK: true, Detail: "桶 ACL = " + acl}, nil
+	}
+}
+
+// auditReferer 判断防盗链白名单。
+func (d *Driver) auditReferer(ctx context.Context) storage.AuditFinding {
+	const id = "dc-bucket-referer"
 	if strings.TrimSpace(d.cfg.PublicBase) == "" {
 		// 私有桶模式靠签名，不依赖 Referer 白名单。
-		return []storage.AuditFinding{{
-			ID:     id,
-			Skip:   true,
-			Detail: "私有桶模式（未设 PUBLIC_BASE）⇒ 不依赖 Referer 白名单",
-		}}, nil
+		return storage.AuditFinding{ID: id, Skip: true, Detail: "私有桶模式（未设 PUBLIC_BASE）⇒ 不依赖 Referer 白名单"}
 	}
 	res, err := d.bucket.Client.GetBucketReferer(d.cfg.Bucket, sdkoss.WithContext(ctx))
 	if err != nil {
 		// ⚠️ 这条最容易误判成「桶没配防盗链」，其实是 AK 少了一个读权限。
-		//    服务**不需要**写桶配置的权限（那是人的动作），所以要的只有 oss:GetBucketReferer。
 		var svc sdkoss.ServiceError
 		if errors.As(err, &svc) && svc.Code == "AccessDenied" {
-			return nil, fmt.Errorf("oss: 读桶 Referer 配置被拒 —— AK 缺 oss:GetBucketReferer（只读即可，不要给写权限）: %w", err)
+			return storage.AuditFinding{ID: id, Detail: "读桶 Referer 配置被拒 —— AK 缺 oss:GetBucketReferer（只读即可，不要给写权限）"}
 		}
-		return nil, fmt.Errorf("oss: 读桶 Referer 配置: %w", err)
+		return storage.AuditFinding{ID: id, Detail: "读桶 Referer 配置失败: " + err.Error()}
 	}
 	if len(res.RefererList) == 0 && res.RefererBlacklist == nil {
-		return []storage.AuditFinding{{
-			ID:     id,
-			Detail: "桶的 Referer 白名单为空 ⇒ 桶等于完全公开；用 `ossutil bucket-referer` 或控制台配一次",
-		}}, nil
+		return storage.AuditFinding{ID: id, Detail: "桶的 Referer 白名单为空 ⇒ 桶等于完全公开；用 `ossutil bucket-referer` 或控制台配一次"}
 	}
 	detail := "Referer 白名单已配：" + strings.Join(res.RefererList, ", ")
 	if res.AllowEmptyReferer {
 		// 不是失败：这是站点的取舍（复制链接直接打开 vs 更严格）。
 		detail += "（⚠️ 放行空 Referer ⇒ 任何人拿着 URL 都能读）"
 	}
-	return []storage.AuditFinding{{ID: id, OK: true, Detail: detail}}, nil
-}
-
-// contentTypeFor 与 httpapi 的内联托管共用同一张表（media.MimeByExt）。
-//
-// ⚠️ 曾经有过「HTTP 层另抄一份表」的教训：视频 / 音频漏掉 ⇒ `Content-Type` 变成
-// octet-stream，而 `nosniff` 会让 `<video>` / `<audio>` 拒绝播放。
-func contentTypeFor(key string) string {
-	ct, known := media.MimeByExt(path.Ext(key))
-	if !known {
-		return "application/octet-stream"
-	}
-	return ct
-}
-
-// wantsAttachment 判断是否要强制下载（文档类）。
-//
-// ⚠️ 与 httpapi 同一条口径：拓扑 B（宿主把 /media/ 代理到自己域名）下，
-// 用户上传的 PDF / Office 在**同源**里内联渲染就是 XSS 面。图片 / 视频 / 音频保持内联。
-func wantsAttachment(key string) bool {
-	ct, known := media.MimeByExt(path.Ext(key))
-	return known && model.KindOf(ct) == model.KindDocument
+	return storage.AuditFinding{ID: id, OK: true, Detail: detail}
 }
 
 // object 是「按 Seek 重新发 Range 请求」的可寻址流。

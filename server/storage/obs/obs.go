@@ -26,12 +26,8 @@ import (
 	sdkobs "github.com/huaweicloud/huaweicloud-sdk-go-obs/obs"
 
 	"gitee.com/juzee_admin/weave-asset/server/media"
-	"gitee.com/juzee_admin/weave-asset/server/model"
 	"gitee.com/juzee_admin/weave-asset/server/storage"
 )
-
-// defaultSignTTL 是签名地址的默认有效期。
-const defaultSignTTL = 5 * time.Minute
 
 // Config 是 OBS 驱动的配置（与阿里驱动的 Config 同形状，命名保持一致）。
 type Config struct {
@@ -79,7 +75,7 @@ func New(cfg Config) (*Driver, error) {
 func NewWithClient(client *sdkobs.ObsClient, cfg Config) *Driver {
 	ttl := cfg.SignTTL
 	if ttl <= 0 {
-		ttl = defaultSignTTL
+		ttl = storage.DefaultSignTTL
 	}
 	return &Driver{client: client, bucket: cfg.Bucket, cfg: cfg, signTTL: ttl}
 }
@@ -95,11 +91,11 @@ func (d *Driver) Put(ctx context.Context, relPath string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	header := sdkobs.HttpHeader{ContentType: contentTypeFor(key)}
+	header := sdkobs.HttpHeader{ContentType: media.ContentTypeFor(key)}
 	if d.cfg.CacheControl != "" {
 		header.CacheControl = d.cfg.CacheControl
 	}
-	if wantsAttachment(key) {
+	if media.WantsAttachment(key) {
 		header.ContentDisposition = "attachment"
 	}
 	input := &sdkobs.PutObjectInput{
@@ -232,36 +228,63 @@ func (d *Driver) MediaURL(ctx context.Context, relPath string) (string, time.Dur
 
 // AuditBucket 自检桶侧策略（部署期检查用，不是契约能力）。
 //
-// ⚠️ 这里只能 **SKIP**：华为 SDK 没有暴露「读桶防盗链配置」的接口（只有写配置的控制台/API），
-//    所以服务端判不出白名单配没配。跳过时要写清原因并指出该去哪核对 —— 不能假装通过。
+// 两条判据，ID 与 `spec/testdata/cases.json` 的 deployment_checks 一一对应：
+//   - dc-bucket-acl：桶是否「公共读」（配了 PUBLIC_BASE 却是私有桶 ⇒ 浏览器 403）
+//   - dc-bucket-referer：防盗链白名单 —— ⚠️ 华为 SDK 没有读接口，只能 SKIP 并指明去控制台核对
 func (d *Driver) AuditBucket(ctx context.Context) ([]storage.AuditFinding, error) {
+	acl, err := d.auditACL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return []storage.AuditFinding{acl, d.auditReferer()}, nil
+}
+
+// auditACL 判断「桶 ACL 与托管口径是否自洽」。
+//
+// 华为的 ACL 是标准的 Grants 列表 ⇒ 找「AllUsers 且含 READ」那条授权。
+func (d *Driver) auditACL(ctx context.Context) (storage.AuditFinding, error) {
+	const id = "dc-bucket-acl"
+	out, err := d.client.GetBucketAcl(d.bucket)
+	if err != nil {
+		var oe sdkobs.ObsError
+		if errors.As(err, &oe) && (strings.HasPrefix(oe.Status, strconv.Itoa(http.StatusForbidden)) || oe.Code == "AccessDenied") {
+			return storage.AuditFinding{ID: id, Detail: "读桶 ACL 被拒 —— AK 缺 obs:GetBucketAcl（只读即可，不要给写权限）"}, nil
+		}
+		return storage.AuditFinding{}, fmt.Errorf("obs: 读桶 ACL: %w", err)
+	}
+	publicRead := false
+	for _, g := range out.Grants {
+		allUsers := strings.Contains(string(g.Grantee.URI), "AllUsers") || strings.Contains(g.Grantee.ID, "AllUsers")
+		read := strings.Contains(strings.ToUpper(string(g.Permission)), "READ")
+		if allUsers && read {
+			publicRead = true
+			break
+		}
+	}
+	needsPublic := strings.TrimSpace(d.cfg.PublicBase) != ""
+	switch {
+	case needsPublic && !publicRead:
+		return storage.AuditFinding{
+			ID:     id,
+			Detail: "桶不是公共读，但配了 PUBLIC_BASE ⇒ 302 之后浏览器会拿到 403（服务端日志里看不出来）；把桶改成「公共读」，或清空 PUBLIC_BASE 走签名模式",
+		}, nil
+	case !needsPublic && publicRead:
+		return storage.AuditFinding{ID: id, OK: true, Detail: "桶是公共读（走签名模式，多开放了公共读，不致命）"}, nil
+	default:
+		return storage.AuditFinding{ID: id, OK: true, Detail: "桶 ACL 与托管口径自洽（公共读=" + strconv.FormatBool(publicRead) + "）"}, nil
+	}
+}
+
+// auditReferer 判断防盗链白名单。
+//
+// ⚠️ 只能 SKIP：华为 SDK 没有暴露「读桶防盗链配置」的接口，服务端判不出来。
+//    跳过时要写清原因并指出该去哪核对 —— 不能假装通过。
+func (d *Driver) auditReferer() storage.AuditFinding {
+	const id = "dc-bucket-referer"
 	if strings.TrimSpace(d.cfg.PublicBase) == "" {
-		return []storage.AuditFinding{{
-			ID:     "dc-obs-referer",
-			Skip:   true,
-			Detail: "私有桶模式（未设 PUBLIC_BASE）⇒ 不依赖 Referer 白名单",
-		}}, nil
+		return storage.AuditFinding{ID: id, Skip: true, Detail: "私有桶模式（未设 PUBLIC_BASE）⇒ 不依赖 Referer 白名单"}
 	}
-	return []storage.AuditFinding{{
-		ID:     "dc-obs-referer",
-		Skip:   true,
-		Detail: "华为 SDK 未暴露防盗链配置的读取 ⇒ 请在控制台「桶 → 基础配置 → 防盗链」人工核对",
-	}}, nil
-}
-
-// contentTypeFor 与 HTTP 层共用同一张表（media.MimeByExt）。
-func contentTypeFor(key string) string {
-	ct, known := media.MimeByExt(path.Ext(key))
-	if !known {
-		return "application/octet-stream"
-	}
-	return ct
-}
-
-// wantsAttachment 判断是否要强制下载（文档类）——与 HTTP 层同一条口径。
-func wantsAttachment(key string) bool {
-	ct, known := media.MimeByExt(path.Ext(key))
-	return known && model.KindOf(ct) == model.KindDocument
+	return storage.AuditFinding{ID: id, Skip: true, Detail: "华为 SDK 未暴露防盗链配置的读取 ⇒ 请在控制台「桶 → 基础配置 → 防盗链」人工核对"}
 }
 
 // object 是「按 Seek 重新发 Range 请求」的可寻址流。

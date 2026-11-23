@@ -14,6 +14,7 @@ import (
 
 	sdkobs "github.com/huaweicloud/huaweicloud-sdk-go-obs/obs"
 
+	"gitee.com/juzee_admin/weave-asset/server/storage"
 	"gitee.com/juzee_admin/weave-asset/server/storage/drivertest"
 )
 
@@ -30,6 +31,9 @@ type stubOBS struct {
 	objects map[string][]byte
 	headers map[string]http.Header
 	reqs    []*http.Request
+
+	// publicRead 决定 GetBucketAcl 里是否有 AllUsers+READ 那条授权。
+	publicRead bool
 }
 
 func newStubOBS() *stubOBS {
@@ -56,6 +60,10 @@ func (s *stubOBS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	// 列举：SDK 会带 prefix / max-keys / marker 这些查询参数。
+	if r.Method == http.MethodGet && r.URL.Query().Has("acl") {
+		s.serveBucketAcl(w)
+		return
+	}
 	if r.Method == http.MethodGet && r.URL.Query().Get("max-keys") != "" {
 		s.serveList(w, r)
 		return
@@ -109,6 +117,21 @@ func (s *stubOBS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+// serveBucketAcl 返回桶 ACL：publicRead 为真时带 AllUsers+READ 授权。
+func (s *stubOBS) serveBucketAcl(w http.ResponseWriter) {
+	s.mu.Lock()
+	public := s.publicRead
+	s.mu.Unlock()
+	grant := ""
+	if public {
+		grant = "<Grant><Grantee type=\"Group\"><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant>"
+	}
+	body := `<?xml version="1.0" encoding="UTF-8"?><AccessControlPolicy><AccessControlList>` + grant + `</AccessControlList></AccessControlPolicy>`
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(body))
 }
 
 func (s *stubOBS) serveList(w http.ResponseWriter, r *http.Request) {
@@ -270,5 +293,54 @@ func TestIntegration(t *testing.T) {
 	_ = rc.Close()
 	if err != nil || string(got) != string(data) || info.Size() != int64(len(data)) {
 		t.Fatalf("读回不一致: size=%d err=%v", info.Size(), err)
+	}
+}
+// TestAuditBucketACL 守「桶 ACL 与托管口径自洽」这条判据：
+// 配了 PUBLIC_BASE 却是私有桶 ⇒ 302 之后浏览器拿 403，而服务端日志里看不见。
+func TestAuditBucketACL(t *testing.T) {
+	cases := []struct {
+		name       string
+		publicRead bool
+		publicBase string
+		wantOK     bool
+	}{
+		{"公共桶 + 外网地址", true, "https://cdn.example.com", true},
+		{"私有桶 + 外网地址（浏览器会 403）", false, "https://cdn.example.com", false},
+		{"私有桶 + 签名模式", false, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := newStubOBS()
+			stub.publicRead = tc.publicRead
+			ts := httptest.NewServer(stub)
+			t.Cleanup(ts.Close)
+			client, err := sdkobs.New("id", "secret", ts.URL, sdkobs.WithPathStyle(true))
+			if err != nil {
+				t.Fatalf("建客户端: %v", err)
+			}
+			drv := NewWithClient(client, Config{Bucket: testBucket, PublicBase: tc.publicBase})
+			findings, err := drv.AuditBucket(context.Background())
+			if err != nil {
+				t.Fatalf("AuditBucket: %v", err)
+			}
+			var acl storage.AuditFinding
+			for _, f := range findings {
+				if f.ID == "dc-bucket-acl" {
+					acl = f
+				}
+			}
+			if acl.ID == "" {
+				t.Fatalf("自检结果里没有 dc-bucket-acl：%+v", findings)
+			}
+			if acl.OK != tc.wantOK {
+				t.Fatalf("OK = %v，期望 %v（detail=%s）", acl.OK, tc.wantOK, acl.Detail)
+			}
+			// 防盗链这条华为恒 SKIP（SDK 无读接口），不能是 OK。
+			for _, f := range findings {
+				if f.ID == "dc-bucket-referer" && !f.Skip {
+					t.Fatalf("华为侧防盗链应 SKIP，实际 %+v", f)
+				}
+			}
+		})
 	}
 }

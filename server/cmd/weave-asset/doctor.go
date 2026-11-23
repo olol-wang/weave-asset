@@ -133,6 +133,10 @@ func checkConfiguredStorage(ctx context.Context) []doctorResult {
 //
 // 这是最常见的部署错误（endpoint / 桶名 / AK 权限）唯一能一眼看出来的地方：
 // 建客户端永远成功，真正失败都在第一次写。
+//
+// ⚠️ 探针 key 是 `_doctor/<纳秒>.png`，**不在 R1 的 `YYYY/MM/<ULID>.<ext>` 形状里**。
+//    这是刻意的豁免：它是运行完立刻删掉的临时对象，不进数据库、也不该占用资产命名空间
+//    （万一被误当成资产列举出来，反而会让人以为库里多了个东西）。
 func checkStorageRoundtrip(ctx context.Context, drv storage.Driver) doctorResult {
 	res := doctorResult{id: "dc-storage-roundtrip"}
 	key := "_doctor/" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".png"
