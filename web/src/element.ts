@@ -41,7 +41,8 @@ import { LitElement, html, nothing } from 'lit'
 import { pickerStyles } from './styles.ts'
 import { unsafeSVG } from 'lit/directives/unsafe-svg.js'
 import type { PropertyValues, TemplateResult } from 'lit'
-import { AssetApi, failureOf, type FetchLike } from './api.ts'
+import { AssetApi, type FetchLike } from './api.ts'
+import { describeFailure, failureOf } from './failures.ts'
 import { focusables as focusablesIn, topLayer, trapTarget } from './focus.ts'
 import { joinFolder, splitFolder } from './folders.ts'
 import { resolveMediaUrl } from './media-url.ts'
@@ -649,7 +650,6 @@ export class WeaveAssetPickerElement extends LitElement {
     root.removeEventListener('dragleave', this.onDragLeave)
     root.removeEventListener('drop', this.onDrop)
     root.removeEventListener('paste', this.onPaste)
-    this.cancelPreviewResize()
     window.removeEventListener('resize', this.onPreviewResize)
     document.removeEventListener('keydown', this.onDocumentKeydown, true)
     document.removeEventListener('pointerdown', this.onDocumentPointerDown, true)
@@ -917,32 +917,15 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 统一处理失败：定文案 ＋ 派 `error` 事件。@internal `ListController` 用。 */
   fail(caught: unknown): void {
-    const { code, detail, fallback } = failureOf(caught, this.t.errors.storage_error)
-    this.errorText = this.describeFailure(code, fallback, detail)
+    const failure = failureOf(caught, this.t.errors.storage_error)
+    this.errorText = describeFailure(this.t, failure)
     this.dispatchEvent(
       new CustomEvent(ERROR_EVENT, {
-        detail: { code, message: this.errorText },
+        detail: { code: failure.code, message: this.errorText },
         bubbles: true,
         composed: true,
       }),
     )
-  }
-
-  /** 错误码 → 文案（认识的码用面板文案，不认识的回落服务端 `message`）。 */
-  /** @internal 把失败翻译成一句人话（UploadController 用）。 */
-  describeFailure(code: string, fallback: string, detail?: Record<string, unknown>): string {
-    const messages = this.t
-    // `too_large` 用契约给的 `detail.max_bytes`（errors.md §4 明确要求用它）。
-    if (code === 'too_large' && typeof detail?.max_bytes === 'number') {
-      const bytes = detail.max_bytes as number
-      const mb = bytes / (1024 * 1024)
-      const max = `${mb.toFixed(mb >= 1 ? 0 : 1)} MB`
-      return formatMessage(messages.tooLargeLimit, { max })
-    }
-    // `invalid_request` 的 `detail.reason` 比通用文案具体得多（R13/R14）。
-    const reason = typeof detail?.reason === 'string' ? detail.reason : ''
-    if (reason && messages.reasons[reason]) return messages.reasons[reason]
-    return messages.errors[code] ?? fallback
   }
 
   /** 一次性提示（3 秒后自动消失；`aria-live=polite` 播报）。 */
@@ -1493,7 +1476,6 @@ export class WeaveAssetPickerElement extends LitElement {
     this.previewAsset = null
     this.previewZoom = 1
     this.previewBase = null
-    this.cancelPreviewResize()
     window.removeEventListener('resize', this.onPreviewResize)
     /*
      * 归还焦点：优先还给**当前这一张**所在的格子 —— 切过图还回到最初那张，
@@ -1509,26 +1491,12 @@ export class WeaveAssetPickerElement extends LitElement {
   /**
    * 窗口尺寸变了 ⇒ 100% 的基准也跟着变（重新量一次）。
    *
-   * ⚠️ 用 rAF 合并同一帧内的多次 resize（拖动窗口时每帧都会触发）：
-   *    每次先置空 `previewBase` 会多跑一轮整树渲染，而 `measurePreview` 本身
-   *    已经有「尺寸没变就不写」的短路。
+   * ⚠️ 不在这里置空 `previewBase`：那会多跑一轮整树渲染，而 `measurePreview`
+   *    本身已经有「尺寸没变就不写」的短路。
    */
-  private previewResizeFrame: number | null = null
-
   private onPreviewResize = (): void => {
-    if (!this.previewAsset || this.previewResizeFrame !== null) return
-    this.previewResizeFrame = requestAnimationFrame(() => {
-      this.previewResizeFrame = null
-      if (!this.previewAsset) return
-      void this.updateComplete.then(() => this.measurePreview())
-    })
-  }
-
-  /** 取消排队的 resize 测量。 */
-  private cancelPreviewResize(): void {
-    if (this.previewResizeFrame === null) return
-    cancelAnimationFrame(this.previewResizeFrame)
-    this.previewResizeFrame = null
+    if (!this.previewAsset) return
+    void this.updateComplete.then(() => this.measurePreview())
   }
 
   /** 缩放一档（夹在上下限之间；步进 25%，用整数百分比避免浮点误差）。 */
@@ -1941,8 +1909,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 对话框 / 提示里用的一句错误文案（不派事件，不污染列表区的 `errorText`）。 */
   private failureText(caught: unknown): string {
-    const { code, detail, fallback } = failureOf(caught, this.t.errors.storage_error)
-    return this.describeFailure(code, fallback, detail)
+    return describeFailure(this.t, failureOf(caught, this.t.errors.storage_error))
   }
 
   private inputValue(selector: string): string {
@@ -2365,14 +2332,15 @@ export class WeaveAssetPickerElement extends LitElement {
 
   private renderContent(): TemplateResult {
     const t = this.t
+    const failureTexts = this.uploadFailures
     const empty = !this.folders.length && !this.items.length
     return html`<div class="content">
       ${this.errorText ? html`<p class="error" role="alert">${this.errorText}</p>` : nothing}
       ${this.noticeText ? html`<p class="notice" role="status" aria-live="polite">${this.noticeText}</p>` : nothing}
-      ${this.uploadFailures.length
+      ${failureTexts.length
         ? html`<div class="report">
             <div class="report__head">
-              <span>${formatMessage(t.reportTitle, { count: this.uploadFailures.length })}</span>
+              <span>${formatMessage(t.reportTitle, { count: failureTexts.length })}</span>
 
               <button class="btn btn--primary" type="button" @click=${() => void this.retryFailed()}>
                 ${icon('refresh', 14)}<span>${t.retryFailed}</span>
@@ -2380,7 +2348,7 @@ export class WeaveAssetPickerElement extends LitElement {
                 ${icon('copy', 14)}<span>${t.copyReport}</span>
               </button>
             </div>
-            <pre>${this.uploadFailures.join('\n')}</pre>
+            <pre>${failureTexts.join('\n')}</pre>
           </div>`
         : nothing}
       ${empty

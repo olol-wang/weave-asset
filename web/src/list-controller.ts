@@ -8,7 +8,7 @@
  * ⚠️ 与 `UploadController` 同一套约定：状态在 controller 里，每次变更显式
  *    `host.requestUpdate()`（controller 内字段不会自动触发重渲染）。
  *
- * ⚠️ 竞态的那套代际号（`listSeq`/`foldersSeq` + 参数指纹）原样搬过来 ——
+ * ⚠️ 竞态由 `LatestRequest` 槽负责（代际号 ＋ 参数指纹）——
  *    这是 F-01 的修复核心，三条并发测试（切文件夹 / 翻页 / reload 作废）守着它。
  */
 import type { ReactiveController, ReactiveControllerHost } from 'lit'
@@ -65,14 +65,12 @@ class LatestRequest {
   run(
     key: string,
     load: (isCurrent: () => boolean) => Promise<void>,
-    onStart?: () => void,
     onSettle?: () => void,
   ): Promise<void> {
     // 同一组参数已经在飞 ⇒ 复用（别并发打两次）。
     if (this.pending && this.currentKey === key) return this.pending
     const seq = ++this.seq
     const isCurrent = (): boolean => seq === this.seq
-    onStart?.()
     const run = load(isCurrent).finally(() => {
       if (!isCurrent()) return
       this.pending = null
@@ -100,7 +98,6 @@ export class ListController implements ReactiveController {
   items: Asset[] = []
   folders: Folder[] = []
   total = 0
-  loading = false
 
   private readonly assets = new LatestRequest()
   private readonly folderList = new LatestRequest()
@@ -117,7 +114,11 @@ export class ListController implements ReactiveController {
    */
   hostDisconnected(): void {
     this.invalidate()
-    this.loading = false
+  }
+
+  /** 是否正在加载资产（由在途请求推导，不另存第二份状态）。 */
+  get loading(): boolean {
+    return this.assets.inflight !== null
   }
 
   /** 在途请求（`ready` 用它等数据，而不只是等渲染）。 */
@@ -134,7 +135,7 @@ export class ListController implements ReactiveController {
      * ⚠️ 指纹直接由请求参数派生：`offset` 已经等价编码了「第几页」，
      *    任何会改变响应内容的字段都天然在里面 —— 不会出现「两份清单忘了同步」。
      */
-    return this.assets.run(
+    const run = this.assets.run(
       JSON.stringify(q),
       (isCurrent) =>
         this.host
@@ -166,15 +167,12 @@ export class ListController implements ReactiveController {
             if (!isCurrent()) return
             this.host.fail(caught)
           }),
-      () => {
-        this.loading = true
-        this.touch()
-      },
-      () => {
-        this.loading = false
-        this.touch()
-      },
+      // loading 由 `assets.inflight` 推导 ⇒ 结算后刷一次，模板才会重读它。
+      () => this.touch(),
     )
+    // 启动（或复用同一轮）时也刷一次：加载态是推导出来的，得让模板重新读。
+    this.touch()
+    return run
   }
 
   /** 拉当前文件夹的直接子级（R16）。搜索态不显示文件夹块。 */
@@ -185,7 +183,7 @@ export class ListController implements ReactiveController {
       this.touch()
       return Promise.resolve()
     }
-    return this.folderList.run(JSON.stringify([q.parent, q.kind]), (isCurrent) =>
+    return this.folderList.run(JSON.stringify(q), (isCurrent) =>
       this.host
         .makeClient()
         .listFolders({ parent: q.parent, kind: q.kind || undefined })
@@ -213,7 +211,7 @@ export class ListController implements ReactiveController {
    *
    * ⚠️ 只清 state 不够：`fetchAssets` 会在「同参数且仍有 pending」时复用旧请求，
    *    上传 / 改名 / 删除之后就会看到**变更前**的列表。代际号必须在这里也自增，
-   *    否则旧响应的 `seq !== seq` 不成立，它仍会写进 state。
+   *    否则旧响应的 `isCurrent()` 仍为真，它仍会写进 state。
    */
   async reload(): Promise<void> {
     this.invalidate()

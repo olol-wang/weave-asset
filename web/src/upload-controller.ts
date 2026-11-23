@@ -12,7 +12,7 @@
 import type { ReactiveController, ReactiveControllerHost } from 'lit'
 
 import type { AssetApi } from './api.ts'
-import { failureOf } from './api.ts'
+import { describeFailure, failureOf } from './failures.ts'
 import { joinFolder } from './folders.ts'
 import type { PickerMessages } from './i18n.ts'
 
@@ -35,8 +35,6 @@ export interface UploadHost extends ReactiveControllerHost {
   currentKind(): string
   /** 文案表（宿主现算：`resolveMessages(locale, overrides)`）。 */
   currentMessages(): PickerMessages
-  /** 把失败翻译成一句人话。 */
-  describeFailure(code: string, fallback: string, detail?: Record<string, unknown>): string
   /** 一次性提示。 */
   notify(text: string): void
   /** 收起上传菜单（菜单状态留在 element）。 */
@@ -197,11 +195,9 @@ export class UploadController implements ReactiveController {
 
   /** 记一条失败（文本给复制清单，原样的 `File` 留给重试）。 */
   private record(item: UploadItem, caught: unknown): void {
-    const { code, detail, fallback } = failureOf(caught, this.host.currentMessages().errors.storage_error)
-    this.failures = [
-      ...this.failures,
-      { item, text: `${item.label} — ${this.host.describeFailure(code, fallback, detail)}` },
-    ]
+    const messages = this.host.currentMessages()
+    const failure = failureOf(caught, messages.errors.storage_error)
+    this.failures.push({ item, text: `${item.label} — ${describeFailure(messages, failure)}` })
     this.touch()
   }
 

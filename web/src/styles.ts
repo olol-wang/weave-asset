@@ -1147,7 +1147,6 @@ export const pickerStyles = css`
     .modal__btn:hover {
       background: var(--wa-hover);
     }
-    /* 关闭按钮保留 .modal__close 这个选择器（测试与宿主都靠它找出口），样式全来自 .modal__btn。 */
     /*
      * 撑满视口（v0.6.0）。
      *

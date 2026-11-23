@@ -95,33 +95,6 @@ export class AssetApiError extends Error {
   }
 }
 
-/** 归一化后的失败信息（给提示 / 事件 / 上传清单共用）。 */
-export interface FailureParts {
-  /** 稳定错误码（不认识的一律 `storage_error`）。 */
-  code: string
-  /** 结构化上下文。 */
-  detail?: Record<string, unknown>
-  /** 兜底文案：`Error.message`，否则调用方给的内置文案。 */
-  fallback: string
-}
-
-/**
- * 把任意 `caught` 归一化成契约错误的「码 / detail / 兜底文案」。
- *
- * ⚠️ 这段解包以前在 element 的 `fail` / `failureText` 与 `UploadController.record`
- *    各写一遍：错误形状或兜底口径一变，三处漏一处就会出现两种提示口径。
- */
-export function failureOf(caught: unknown, fallbackMessage: string): FailureParts {
-  const shaped = caught as { code?: unknown; detail?: unknown }
-  const code = typeof shaped?.code === 'string' ? shaped.code : 'storage_error'
-  const detail =
-    typeof shaped?.detail === 'object' && shaped.detail !== null
-      ? (shaped.detail as Record<string, unknown>)
-      : undefined
-  const fallback = caught instanceof Error ? caught.message : fallbackMessage
-  return { code, detail, fallback }
-}
-
 /** 资产库 API 客户端。 */
 export class AssetApi {
   private readonly baseUrl: string

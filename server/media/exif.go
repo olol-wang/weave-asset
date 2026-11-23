@@ -41,21 +41,36 @@ func StripEXIF(data []byte, mime string) ([]byte, error) {
 	}
 }
 
+// stripRanges 摘除 ranges（按起点升序、互不重叠）并返回新字节。
+//
+// 只保留 data[:end]：WebP 的 RIFF 声明之外可能有垃圾字节，旧实现同样丢掉它们。
+// 没有任何 range ⇒ 返回**原切片**（不分配、不拷贝）。
+func stripRanges(data []byte, end int, ranges [][2]int) []byte {
+	if len(ranges) == 0 {
+		return data
+	}
+	out := make([]byte, 0, end)
+	copied := 0
+	for _, r := range ranges {
+		out = append(out, data[copied:r[0]]...)
+		copied = r[1]
+	}
+	return append(out, data[copied:end]...)
+}
+
 // ---------------------------------------------------------------------------
 // JPEG
 // ---------------------------------------------------------------------------
 
 // jpegSegment 描述 JPEG 的一个段。
 type jpegSegment struct {
-	marker     byte
-	start, end int
-	// payloadStart 是段载荷的起点（无长度字段的标记等于 end）。
-	payloadStart int
-	// tail=true 表示这一段一直延伸到文件末尾（SOS / EOI / 无法继续解析）。
-	tail bool
+	marker  byte
+	start   int // 段起点（含填充的 0xFF）
+	end     int // 段尾（不含）
+	payload []byte
 }
 
-// walkJPEG 从头遍历 JPEG 段。无法继续解析时把剩余字节作为一个 tail 段交回。
+// walkJPEG 从头遍历 JPEG 段。无法继续解析时把剩余字节作为一段交回。
 func walkJPEG(data []byte, fn func(jpegSegment)) {
 	if len(data) < 2 || data[0] != 0xFF || data[1] != 0xD8 {
 		return
@@ -64,7 +79,7 @@ func walkJPEG(data []byte, fn func(jpegSegment)) {
 	for pos < len(data) {
 		if data[pos] != 0xFF {
 			// 理论上不该发生；遇到就把剩余字节原样交回。
-			fn(jpegSegment{start: pos, end: len(data), payloadStart: pos, tail: true})
+			fn(jpegSegment{start: pos, end: len(data)})
 			return
 		}
 		// 跳过填充的 0xFF；段起点包含它们，保证「未被摘除的字节」一个不丢。
@@ -73,7 +88,7 @@ func walkJPEG(data []byte, fn func(jpegSegment)) {
 			pos++
 		}
 		if pos >= len(data) {
-			fn(jpegSegment{start: start, end: len(data), payloadStart: len(data), tail: true})
+			fn(jpegSegment{start: start, end: len(data)})
 			return
 		}
 		marker := data[pos]
@@ -82,26 +97,31 @@ func walkJPEG(data []byte, fn func(jpegSegment)) {
 		switch marker {
 		case 0xD8, 0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7:
 			// 无长度字段的标记（SOI / TEM / RSTn）。
-			fn(jpegSegment{marker: marker, start: start, end: pos, payloadStart: pos})
+			fn(jpegSegment{marker: marker, start: start, end: pos})
 			continue
 		case 0xDA, 0xD9:
 			// SOS 之后是熵编码数据，EOI 之后是文件尾：整段原样交回。
-			fn(jpegSegment{marker: marker, start: start, end: len(data), payloadStart: pos, tail: true})
+			fn(jpegSegment{marker: marker, start: start, end: len(data)})
 			return
 		}
 
 		if pos+2 > len(data) {
-			fn(jpegSegment{start: start, end: len(data), payloadStart: pos, tail: true})
+			fn(jpegSegment{start: start, end: len(data)})
 			return
 		}
 		segLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
 		if segLen < 2 || pos+segLen > len(data) {
-			fn(jpegSegment{start: start, end: len(data), payloadStart: pos, tail: true})
+			fn(jpegSegment{start: start, end: len(data)})
 			return
 		}
-		fn(jpegSegment{marker: marker, start: start, end: pos + segLen, payloadStart: pos + 2})
+		fn(jpegSegment{marker: marker, start: start, end: pos + segLen, payload: data[pos+2 : pos+segLen]})
 		pos += segLen
 	}
+}
+
+// isJPEGEXIF 判断一个段是否承载 EXIF（剥离与断言共用这一条判据）。
+func isJPEGEXIF(seg jpegSegment) bool {
+	return seg.marker == 0xE1 && bytes.HasPrefix(seg.payload, exifPayloadMarker)
 }
 
 // stripJPEGEXIF 摘掉 JPEG 里的 APP1/Exif 段。
@@ -109,22 +129,13 @@ func walkJPEG(data []byte, fn func(jpegSegment)) {
 // ⚠️ 只在**真的找到** EXIF 段时才分配输出缓冲：没有 EXIF 的原图直接返回原切片
 //    （契约承诺，也是每次上传省下的一次整份拷贝）。
 func stripJPEGEXIF(data []byte) ([]byte, error) {
-	var out []byte
-	copied := 0
+	var ranges [][2]int
 	walkJPEG(data, func(seg jpegSegment) {
-		if seg.marker != 0xE1 || !bytes.HasPrefix(data[seg.payloadStart:seg.end], exifPayloadMarker) {
-			return
+		if isJPEGEXIF(seg) {
+			ranges = append(ranges, [2]int{seg.start, seg.end})
 		}
-		if out == nil {
-			out = make([]byte, 0, len(data))
-		}
-		out = append(out, data[copied:seg.start]...)
-		copied = seg.end
 	})
-	if out == nil {
-		return data, nil
-	}
-	return append(out, data[copied:]...), nil
+	return stripRanges(data, len(data), ranges), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -138,11 +149,9 @@ type pngChunk struct {
 	typ        string
 }
 
-var pngSignature = []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
-
 // walkPNG 遍历 PNG chunk；IEND 或容器损坏时停止（剩余字节不属于任何 chunk）。
 func walkPNG(data []byte, fn func(pngChunk)) {
-	if len(data) < 8 || !bytes.HasPrefix(data, pngSignature) {
+	if len(data) < 8 || !bytes.HasPrefix(data, magicPNG) {
 		return
 	}
 	pos := 8
@@ -163,22 +172,13 @@ func walkPNG(data []byte, fn func(pngChunk)) {
 
 // stripPNGEXIF 摘掉 PNG 的 eXIf chunk。没有 eXIf ⇒ 返回原切片。
 func stripPNGEXIF(data []byte) ([]byte, error) {
-	var out []byte
-	copied := 0
+	var ranges [][2]int
 	walkPNG(data, func(c pngChunk) {
-		if c.typ != "eXIf" {
-			return
+		if c.typ == "eXIf" {
+			ranges = append(ranges, [2]int{c.start, c.end})
 		}
-		if out == nil {
-			out = make([]byte, 0, len(data))
-		}
-		out = append(out, data[copied:c.start]...)
-		copied = c.end
 	})
-	if out == nil {
-		return data, nil
-	}
-	return append(out, data[copied:]...), nil
+	return stripRanges(data, len(data), ranges), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -195,7 +195,7 @@ type webpChunk struct {
 
 // webpEnd 返回 RIFF 声明的容器尾（不超过 len(data)）；头不合法返回 -1。
 func webpEnd(data []byte) int {
-	if len(data) < 12 || !bytes.HasPrefix(data, []byte("RIFF")) || string(data[8:12]) != "WEBP" {
+	if len(data) < 12 || !bytes.HasPrefix(data, magicRIFF) || string(data[8:12]) != "WEBP" {
 		return -1
 	}
 	end := 8 + int(binary.LittleEndian.Uint32(data[4:8]))
@@ -240,24 +240,16 @@ func stripWebPEXIF(data []byte) ([]byte, error) {
 	if end < 0 {
 		return data, nil
 	}
-	var out []byte
-	copied := 0
-	removed := false
+	var ranges [][2]int
 	walkWebP(data, func(c webpChunk) {
-		if c.typ != "EXIF" {
-			return
+		if c.typ == "EXIF" {
+			ranges = append(ranges, [2]int{c.start, c.blockEnd})
 		}
-		removed = true
-		if out == nil {
-			out = make([]byte, 0, len(data))
-		}
-		out = append(out, data[copied:c.start]...)
-		copied = c.blockEnd
 	})
-	if !removed {
+	if len(ranges) == 0 {
 		return data, nil
 	}
-	out = append(out, data[copied:end]...)
+	out := stripRanges(data, end, ranges)
 
 	// 清掉 VP8X 的 EXIF 标志位（bit 3）。在原缓冲上第二次遍历即可 ——
 	// 只有 EXIF chunk 被摘掉，VP8X 的位置在输出里可以重新定位。
@@ -285,7 +277,7 @@ func ContainsEXIF(data []byte, mime string) bool {
 	case "image/jpeg":
 		found := false
 		walkJPEG(data, func(seg jpegSegment) {
-			if seg.marker == 0xE1 && bytes.HasPrefix(data[seg.payloadStart:seg.end], exifPayloadMarker) {
+			if isJPEGEXIF(seg) {
 				found = true
 			}
 		})

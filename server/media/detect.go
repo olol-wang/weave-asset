@@ -134,8 +134,8 @@ func (s *Service) detectType(data []byte, submittedName string) (detected, error
 		// 反向控制的变异：对应**类别**的魔数检查被关掉 ⇒ 退回按扩展名推断，
 		// 好让「魔数检查」这条规则能被证伪（关掉它 ⇒ 伪样本从 unsupported_type
 		// 变成被接受/变成 corrupt_image ⇒ 用例会红）。
-		ext := strings.ToLower(extOf(submittedName))
-		guess, hasGuess := extMime[ext]
+		ext := extOf(submittedName)
+		guess, hasGuess := MimeByExt(ext)
 		switch {
 		case hasGuess && isImageMime(guess) && !s.rules.MagicImage:
 			mime = guess
@@ -161,10 +161,10 @@ func (s *Service) detectType(data []byte, submittedName string) (detected, error
 		cfgErr error
 	)
 	if isImageMime(mime) {
-		cfg, cfgErr = imageConfig(data, mime)
+		cfg, cfgErr = derive.DecodeConfig(data, mime)
 		// ③.1 **先判尺寸，再解码**（顺序很重要）。
 		//
-		// ⚠️ DecodeConfig 只读文件头、不解码像素；而 decodeImage 会把整张图解进内存。
+		// ⚠️ DecodeConfig 只读文件头、不解码像素；而 derive.Decode 会把整张图解进内存。
 		//    顺序反过来（先解码再判像素）时，闸门形同虚设：一张「头部声明 20000×20000、
 		//    内容只给个开头」的图会先分配 ~1.6 GiB 再被拒 —— 在 1.6 GiB 的目标机上
 		//    这就是一次 OOM。这里的判据是「头部已经能算出像素数」。
@@ -182,7 +182,7 @@ func (s *Service) detectType(data []byte, submittedName string) (detected, error
 			if cfgErr != nil {
 				return detected{}, errs.New(errs.CodeCorruptImage, map[string]any{"stage": "decode"})
 			}
-			if _, err := decodeImage(data, mime); err != nil {
+			if _, err := derive.Decode(data, mime); err != nil {
 				return detected{}, errs.New(errs.CodeCorruptImage, map[string]any{"stage": "decode"})
 			}
 		}
@@ -314,16 +314,6 @@ func looksLikeSVG(data []byte, submittedName string) bool {
 	}
 	lower := strings.ToLower(string(head))
 	return strings.Contains(lower, "<svg") || strings.Contains(lower, "<?xml")
-}
-
-// imageConfig 取图片尺寸（不解码像素）。解码器分派只有 derive 一处。
-func imageConfig(data []byte, mime string) (image.Config, error) {
-	return derive.DecodeConfig(data, mime)
-}
-
-// decodeImage 完整解码图片（R5.2 的「必须用真实解码器打开」）。
-func decodeImage(data []byte, mime string) (image.Image, error) {
-	return derive.Decode(data, mime)
 }
 
 // extOf 取文件名的扩展名（含点，小写）。

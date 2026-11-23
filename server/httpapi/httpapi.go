@@ -771,12 +771,16 @@ func (h *handler) serveMedia(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = rc.Close() }()
 
 	// 只按 Content-Type 头原样返回字节：不解析、不执行。
-	ct := contentTypeFor(rel)
+	ct, known := contentTypeFor(rel)
+	if !known {
+		ct = "application/octet-stream"
+	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// 文档类强制下载：拓扑 B（宿主把 /media/ 代理到自己域名）下，避免用户上传的
-	// PDF / Office 在宿主同源里被内联渲染。图片 / 视频 / 音频保持内联（面板要预览/播放）。
-	if isDocumentContentType(ct) {
+	// PDF / Office 在宿主同源里被内联渲染。图片 / 视频 / 音频保持内联（面板要预览/播放）；
+	// 未识别的扩展名（octet-stream）也不强制下载。
+	if known && model.KindOf(ct) == model.KindDocument {
 		w.Header().Set("Content-Disposition", "attachment")
 	}
 	// ⚠️ 默认可以长期缓存：落盘名是 ULID（R1）⇒ 内容不可变，换内容必然换文件名。
@@ -923,13 +927,9 @@ func classify(err error) (string, string, map[string]any, int) {
 // defaultMessage 取该错误码的内置中文文案。
 //
 // ⚠️ 文案只有 `errs.messages` 一处。这里曾经有一份同码不同措辞的 switch
-//    —— `errs.New` 对任何非空码都会给出文案，那份 switch 永远走不到，
-//    改文案时还会让人误以为改这里就生效。
+//    —— `errs.New` 对任何码都会给出文案（未知码回落成码本身），那份 switch 永远走不到。
 func defaultMessage(code errs.Code) string {
-	if msg := errs.New(code, nil).Message; msg != "" {
-		return msg
-	}
-	return "请求处理失败"
+	return errs.New(code, nil).Message
 }
 
 // sensitiveDetailKeys 是不得出现在 detail 里的键（路径、凭据、令牌）。
@@ -1124,25 +1124,13 @@ func safeRelPath(rel string) bool {
 	return true
 }
 
-// contentTypeFor 按扩展名给出 Content-Type（只认白名单类型，其余一律二进制流）。
+// contentTypeFor 按扩展名给出 Content-Type，并报告该扩展名是否在契约白名单里。
 //
 // ⚠️ 扩展名 → mime 的表只有 media 一处（R1 的同一份知识）；这里曾经另抄一份，
 //    视频 / 音频（v0.4.0）就漏掉了 ⇒ 托管出来的 `Content-Type` 是 octet-stream，
 //    而 `nosniff` 会让 `<video>` / `<audio>` 拒绝播放。
-func contentTypeFor(rel string) string {
-	if mime, ok := media.MimeByExt(path.Ext(rel)); ok {
-		return mime
-	}
-	return "application/octet-stream"
-}
-
-// isDocumentContentType 判断是否为需要强制下载的文档类型。
-//
-// ⚠️ 「哪些是文档」由 model.KindOf 一处推导：图片 / 视频 / 音频必须保持内联
-//    （面板要直接 <img>/<video>/<audio> 预览），不能一刀切；
-//    octet-stream（未识别的扩展名）也不该被强制下载。
-func isDocumentContentType(ct string) bool {
-	return ct != "application/octet-stream" && model.KindOf(ct) == model.KindDocument
+func contentTypeFor(rel string) (string, bool) {
+	return media.MimeByExt(path.Ext(rel))
 }
 
 // isTooLarge 判断错误是不是请求体超限。
