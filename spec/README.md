@@ -1,9 +1,18 @@
 # weave-asset 契约包（spec）
 
-> **状态：v0.9.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
+> **状态：v0.10.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
 > npm 包名 `@juzee/weave-asset-picker`、仓库 `gitee.com/juzee_admin/weave-asset`（只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
 
+> **v0.10.0 变更（R10 收窄 ＋ 两条对象存储部署期检查）**：规则语义没有变，只是把 R10 的**适用范围**说清。
+>
+> R10 那四条（0640 / 0750 / 存储根不在 web 根下 / 目录列表 404）**只约束本地盘驱动** ——
+> 对象存储没有权限位也没有目录，拿它去要求对象存储是不可能的义务。等价要求另列三条
+> （凭据只授该桶、桶侧防盗链由部署方配、三个响应头在写入时固化），全部落在
+> `testdata/cases.json` 的 `deployment_checks` 上（新增 `dc-storage-roundtrip` 与 `dc-bucket-referer`）。
+>
+> ⇒ 属 **minor**：新增规则口径。API 形状、错误码、URL 形态（R12）与向量用例一条没改，
+> 55 条向量与 37 条反向控制全部照旧。
 > **v0.9.0 变更（版本对齐，契约零改动）**：只是把 spec 的版本号对齐到面板的 0.9.0。
 >
 > 面板在 0.8.1 之后出了两个**纯 UI** 版本 —— 0.8.2（窄屏选中动作条遮挡修复）、
