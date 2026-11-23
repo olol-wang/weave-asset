@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"time"
 )
 
 // ErrNotRegular 表示目标存在但不是普通文件（目录、设备、命名管道…）。
@@ -33,6 +34,17 @@ type Driver interface {
 	Stat(ctx context.Context, relPath string) (fs.FileInfo, error)
 	// List 列出某前缀下的所有文件（返回相对路径）。
 	List(ctx context.Context, prefix string) ([]string, error)
+}
+
+// Redirector 是 Driver 的**可选能力**：能给「浏览器可直接取字节的地址」就实现它。
+//
+// ⚠️ 它不是契约的一部分，也不做成 Driver 的第 6 个方法：本地盘没有可直取的外部地址，
+//    把它塞进接口就是逼一个驱动回答它没有答案的问题。HTTP 层用类型断言探测（ADR-0007）。
+type Redirector interface {
+	// MediaURL 返回可直取地址与**允许缓存的时长**（0 ⇒ 用默认的长缓存）。
+	//
+	// ⚠️ 调用方拿到错误时必须退回「自己发字节」，而不是把已发布内容变成裂图。
+	MediaURL(ctx context.Context, relPath string) (url string, maxAge time.Duration, err error)
 }
 
 // ReadAll 把整份内容读成字节。

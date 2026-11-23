@@ -1,0 +1,104 @@
+# 对象存储（阿里 OSS / 华为 OBS）接入手册
+
+> 对应决策：`docs/adr/0007-media-serving-is-separable-from-storage.md`。
+> 一句话：**文章里永远只有 `/media/…`**，字节由对象存储直接发给浏览器，服务只回一个 302。
+
+## 1. 形态
+
+```
+浏览器  ──GET /media/2026/11/<ULID>.jpg──▶  服务（回 302）
+                                              │
+                                              ▼
+                                        https://<桶或 CDN 域名>/2026/11/<ULID>.jpg
+```
+
+- 存储 key **就是** `storage_path`（R1：`YYYY/MM/<ULID>.<ext>`）⇒ 302 的地址是「base + key」纯拼接。
+- **单活**：同一时刻只有一个驱动在服务。换驱动 = 搬完存量再改配置（见 §4）。
+  没有「新上传写新桶、旧资产留旧桶」那种并存形态 —— 那会让派生图写回、删除、补扫都得先查资产属于哪个驱动。
+
+## 2. 必配项（两项缺一不可）
+
+### 2.1 服务侧环境变量
+
+| 变量 | 说明 |
+| --- | --- |
+| `WEAVE_ASSET_STORAGE` | `local`（默认）或 `oss` |
+| `WEAVE_ASSET_OSS_ENDPOINT` | 形如 `https://oss-cn-hangzhou.aliyuncs.com`（不带 bucket） |
+| `WEAVE_ASSET_OSS_BUCKET` | 桶名 |
+| `WEAVE_ASSET_OSS_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` | 具备该桶读写权限的 AK |
+| `WEAVE_ASSET_OSS_PUBLIC_BASE` | 桶域名或 CDN 域名，**推荐**。设了它 302 的地址才稳定、才能被 CDN 与浏览器缓存 |
+| `WEAVE_ASSET_OSS_SIGN_TTL` | 只有**不设** `PUBLIC_BASE`（私有桶模式）时才生效，如 `5m` |
+
+⚠️ `WEAVE_ASSET_MEDIA_CACHE_CONTROL` 若改过，两边要一致：302 之后响应头只能在**写入对象时**固化，
+服务侧那份用于 302 本身的缓存，桶里那份用于最终字节。
+
+### 2.2 桶侧：Referer 白名单（防盗链）
+
+**这一步不做，等于桶完全公开。** 在控制台或 CLI 配一次即可，不要写进服务启动流程
+（服务不该持有改桶配置的权限）。
+
+阿里云 OSS：
+
+```bash
+# 白名单：站点自己的域名；第二个参数 = 是否放行空 Referer
+ossutil bucket-referer --method put oss://<bucket> \
+  --referer "https://cms.example.com,https://www.example.com" \
+  --allow-empty-referer false
+```
+
+华为云 OBS：控制台 → 桶 → 基础配置 → **防盗链**，填白名单域名，同理关闭「允许空 Referer」。
+
+#### 必须知道的三个边界
+
+1. **防盗链不是授权。** Referer 是客户端自己写的 —— `curl -H 'Referer: https://cms.example.com'`
+   就能把图拿走。它挡的是「别家网站嵌你的图、烧你的流量」，挡不住「有人存心下载」。
+   这是 `spec/auth.md` §5「媒体一旦入库即公开可取」的既有定性，本次不改变它。
+2. **放行空 Referer = 任何人粘 URL 到地址栏都能看。** 关掉更严格，但代价是：
+   用户「右键复制图片地址 → 新标签打开」会 403；站点若设了 `Referrer-Policy: no-referrer`，
+   图片会**整站裂图**。现代默认是 `strict-origin-when-cross-origin`（跨域只发源），按域名白名单能命中。
+3. **HTTPS 页面引 HTTP 桶不发 Referer** ⇒ 桶必须也走 HTTPS，否则白名单必然误杀。
+
+### 2.3 桶侧：访问权限
+
+公有读（配合 §2.2 的 Referer 白名单）。若因合规必须私有，就把 `WEAVE_ASSET_OSS_PUBLIC_BASE` 留空走签名模式 ——
+代价是 302 的 `Location` 每次都变，**CDN 与浏览器都缓存不了**，每张图的首个请求都要回一次源站
+（很小，但服务必须在线；签名有效期一到还会再回一次）。
+
+## 3. 上 CDN（可选，第二阶段）
+
+要做「既有缓存、又不公读」，正确形态是 **CDN + 私有源站回源鉴权**，不是把签名塞进 302：
+
+1. 桶保持私有，CDN 回源时带 OSS 的私有 Bucket 回源凭据（控制台配）。
+2. `WEAVE_ASSET_OSS_PUBLIC_BASE` 改成 CDN 域名 ⇒ 302 的地址稳定 ⇒ CDN 可缓存。
+3. CDN 侧再配防盗链 / 限速 / 用量封顶。
+
+⚠️ 这一步会把安全边界从「桶级白名单」挪到「CDN 域名级」：CDN 地址本身是公开可读的。
+「每个请求都鉴权」与「CDN 缓存命中」在物理上互斥，只能选一个。
+
+## 4. 换驱动：手工搬存量（**没有** `migrate` 子命令）
+
+存储不会经常变，所以这件事按一次性作业处理。
+
+```bash
+# ① 停写：把服务切到只读（或直接停服），避免搬的过程中还有新对象落本地盘
+# ② 搬：ossutil 的 cp -r 会保留目录结构 ⇒ key 天然等于 storage_path
+ossutil cp -r ./data/media/ oss://<bucket>/ --update
+
+# ③ 对账（关键，别跳过）：随机抽若干条，比对 sha256
+#    本地文件的 sha256 与资产记录里的 sha256 都是「剥离 EXIF 后、派生前」的字节
+#    —— 对象存储里存的就是同一份字节，所以两边必须相等
+sha256sum ./data/media/2026/11/<ULID>.jpg
+ossutil stat oss://<bucket>/2026/11/<ULID>.jpg   # 看 Content-MD5 / ETag（非分片上传时 ETag = MD5）
+
+# ④ 改配置：WEAVE_ASSET_STORAGE=oss + §2.1 的变量 ⇒ 重启
+# ⑤ 回归：随便打开几篇已发布文章，确认图片 200（而不是 302 到 404）
+```
+
+⚠️ **顺序不能反**：先改配置再搬，`/media/2026/11/…` 的 302 会指向一个还不存在的对象 ⇒
+历史内容当场整片裂图。
+
+## 5. 华为 OBS 的差异
+
+- SDK 是 `github.com/huaweicloud/huaweicloud-sdk-go-obs`，**驱动尚未实现**（第二刀）。
+- 目前 `WEAVE_ASSET_STORAGE=obs` 会**启动失败**并给出明确错误，不会静默退回本地盘。
+- 桶侧同样有防盗链（Referer 白名单），位置在控制台的桶基础配置里。

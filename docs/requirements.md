@@ -61,7 +61,7 @@
 | # | 功能 |
 | --- | --- |
 | F9 | 直传（presign）—— 绕开宿主带宽 |
-| F10 | S3 / OSS 存储驱动 |
+| F10 | S3 / OSS 存储驱动（只换存储；托管走 302，见 ADR-0007） |
 | F11 | 异步派生图（低配机器必需） |
 
 ### P2 —— **明确不做**（或留给以后）
@@ -205,6 +205,8 @@
 | D20 | 面板按**容器宽度**适配（`@container`，锚点 `.shell`），不按视口；且**响应式规则一律放在样式表末尾** | 同一个面板既要当整屏模态、又要嵌进编辑器侧栏，视口宽度不代表它有地方。`@container` **不增加特异性** ⇒ 写在基础规则前面会被后面的基础规则静默盖掉：0.6.0 的 `.search` flex 与 `.sort__select` max-width 就这么失效过（无报错、只有真机才能看出「怎么没收」） |
 | D21 | shadow root 内统一 `box-sizing: border-box`；高度用 `dvh`、留白让 `env(safe-area-inset-*)` | content-box 下「92vw ＋ padding」是相加的 ⇒ 375 屏上模态宽 369（右缘 +1）、对话框 377（+18）直接被裁；上一轮只给 `.modal--full` 补过一次，属「哪坏补哪」，漏是必然的。`vh` 不含地址栏/手势条 ⇒ 撑满态底部被压住 |
 | D22 | 触控放大只在 `pointer: coarse` 生效；网格轨道用 `clamp(84px, 17cqi, 118px)` **连续**缩放；容器 ≤520 时分类列改**底部图标条** | `any-pointer: coarse` 会让带触摸屏的 Windows 本也放大（用鼠标的人白吃亏，WCAG 2.2 的 24px 底线上 30px 已达标）。固定 92/118 两档在断点处「变宽反而更疏」（实测 520→5 列、560→3 列）；52px 图标列在 320 屏上吃掉 1/5 宽度，网格只剩 1 列 |
+| D23 | 对象存储只换**驱动**与**托管**：URL 仍是相对路径（R12），`/media/…` 回 **302** 到桶 / CDN（**不是** 301）；托管口径 = **公有桶 ＋ 桶侧 Referer 白名单**，私有桶签名只作备选 | 记录里存绝对域名属 major、代理字节受限于部署机上行；签名地址每次都变 ⇒ 302 不可缓存（每张图回源一次），稳定地址才能上 CDN；⚠️ 防盗链挡的是盗链、不是未授权访问；见 ADR-0007 |
+| D24 | 存储驱动**单活**（`local` / `oss` / `obs` 三选一，用**厂商官方 SDK**）；换驱动 = 先手工搬存量再改配置，**不写** `migrate` 子命令 | 并存要在每条资产上记驱动，派生图写回 / 删除 / 补扫都得先查驱动，`/media` 还要每请求查库；换驱动是低频作业，`ossutil cp -r` ＋ sha256 对账就够（`deploy/object-storage.md` §4） |
 
 ## 13. 未决项
 
@@ -214,7 +216,7 @@
 | --- | --- | --- | --- |
 | U1 | npm 包名（`@juzee/weave-asset-picker`？）、Go module path | ✅ Go module path = `gitee.com/juzee_admin/weave-asset/server`；npm 包名待定 | 只影响发布命令 |
 | U2 | 派生图默认 `sync` 还是 `async` | ✅ **`async`**（N6：2C2G 机器上传不能卡）⇒ spec 升 v0.2.0 改默认值 | 影响上传延迟与实现复杂度 |
-| U3 | 存储选型：localdisk / S3 / 阿里云 OSS | ✅ 先 **localdisk**，Store / Driver 两个接口留 S3 口子 | 影响部署形态 |
+| U3 | 存储选型：localdisk / S3 / 阿里云 OSS | ✅ 先 **localdisk**，Store / Driver 两个接口留 S3 口子；对象存储 = 换驱动 ＋ 302 托管（ADR-0007），直传仍留 v2；三驱动单活，换驱动靠手工搬（D24） | 影响部署形态 |
 | U4 | 面板形态：Web Component（自定义元素）还是 iframe + postMessage | ✅ **Web Component（lit 3）** —— 天然满足 A3/A4；⚠️ iframe 路线与 N3「面板不持凭据」冲突 | 影响非 Vue 项目的接法 |
 | U5 | 直传（v2）的具体形状：`/assets/{id}/upload-url` + `complete`？ | ✅ v1 保留端点但**只读**：返回公开媒体地址 ＋ `mode:"read-only"`（v0.8.0 起，原先「可覆盖上传」的描述已被证伪 —— 服务端没有写入口）；**纯直传留 v2** | 影响 v2 是否要做 |
 | U6 | HS256 JWT 手写还是引库 | ✅ 引成熟库（`golang-jwt/jwt/v5`）—— ⚠️ v5 默认放过缺 `exp` 的令牌，**必须** `WithExpirationRequired()` | 安全相关 |

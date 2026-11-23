@@ -20,6 +20,15 @@
 //	                         若在网关给 /media/ 加鉴权，必须改成 private, no-store）
 //	WEAVE_ASSET_TRUST_PROXY  1/true ⇒ 访问日志用 X-Real-IP 作调用方地址。
 //	                         ⚠️ 只在确实部署在 nginx 之后才打开（该头可伪造）
+//	WEAVE_ASSET_STORAGE      存储驱动：local（默认）或 oss。⚠️ **单活**：同一时刻只有一个
+//	                         驱动在服务；换驱动 = 先搬完存量再改这一行（ADR-0007）
+//	WEAVE_ASSET_OSS_ENDPOINT / _BUCKET / _ACCESS_KEY_ID / _ACCESS_KEY_SECRET
+//	                         OSS 驱动的连接与凭据
+//	WEAVE_ASSET_OSS_PUBLIC_BASE
+//	                         媒体公开地址前缀（桶域名或 CDN 域名）。设了它 ⇒ /media/ 302 到
+//	                         「base + key」，地址稳定、可被浏览器与 CDN 缓存。**推荐**，
+//	                         配合桶侧 Referer 白名单（防盗链）使用
+//	WEAVE_ASSET_OSS_SIGN_TTL 私有桶模式下的签名有效期（如 5m）；只在**没设** PUBLIC_BASE 时生效
 package main
 
 import (
@@ -32,6 +41,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"gitee.com/juzee_admin/weave-asset/server/auth"
 	"gitee.com/juzee_admin/weave-asset/server/httpapi"
@@ -57,6 +67,23 @@ type config struct {
 	// ⚠️ 媒体默认公开（auth.md §5）。若在 CDN / 网关给 /media/ 加鉴权，
 	//    必须改成 `private, no-store`（或在网关覆写）。
 	MediaCacheControl string
+	// Storage 是存储驱动：local（默认）或 oss。
+	//
+	// ⚠️ **单活**：同一时刻只有一个驱动在服务（ADR-0007）。换驱动 = 搬完存量再改这一行；
+	// 没有「新上传写新驱动、旧资产留旧驱动」那种并存形态。
+	Storage string
+	// OSSEndpoint / OSSBucket / OSSAccessKeyID / OSSAccessKeySecret 是 OSS 驱动的连接参数。
+	OSSEndpoint        string
+	OSSBucket          string
+	OSSAccessKeyID     string
+	OSSAccessKeySecret string
+	// OSSPublicBase 是媒体的公开地址前缀（桶域名或 CDN 域名）。
+	//
+	// 非空 ⇒ /media/ 回 302 到「base + key」，**地址稳定** ⇒ 浏览器与 CDN 都能缓存。
+	// 空 ⇒ 私有桶模式：每次请求现签一个短时地址，地址不可缓存（每张图首请求都回源一次）。
+	OSSPublicBase string
+	// OSSSignTTL 是私有桶模式下的签名有效期；只在 OSSPublicBase 为空时生效。
+	OSSSignTTL time.Duration
 	// TrustProxy 为 true 时访问日志用 X-Real-IP 作为调用方地址。
 	//
 	// ⚠️ 只在确实部署在反向代理（nginx 的 proxy_set_header X-Real-IP）之后才打开：
@@ -98,6 +125,12 @@ func loadConfig() (config, error) {
 		// 空串 ⇒ 用 httpapi 的默认值（默认只写一处）。
 		MediaCacheControl: os.Getenv("WEAVE_ASSET_MEDIA_CACHE_CONTROL"),
 		TrustProxy:        envBool("WEAVE_ASSET_TRUST_PROXY"),
+		Storage:           env("WEAVE_ASSET_STORAGE", "local"),
+		OSSEndpoint:        os.Getenv("WEAVE_ASSET_OSS_ENDPOINT"),
+		OSSBucket:          os.Getenv("WEAVE_ASSET_OSS_BUCKET"),
+		OSSAccessKeyID:     os.Getenv("WEAVE_ASSET_OSS_ACCESS_KEY_ID"),
+		OSSAccessKeySecret: os.Getenv("WEAVE_ASSET_OSS_ACCESS_KEY_SECRET"),
+		OSSPublicBase:      os.Getenv("WEAVE_ASSET_OSS_PUBLIC_BASE"),
 	}
 	if v := os.Getenv("WEAVE_ASSET_MAX_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -105,6 +138,13 @@ func loadConfig() (config, error) {
 			return cfg, fmt.Errorf("WEAVE_ASSET_MAX_BYTES 不是整数: %w", err)
 		}
 		cfg.MaxBytes = n
+	}
+	if v := os.Getenv("WEAVE_ASSET_OSS_SIGN_TTL"); v != "" {
+		d, derr := time.ParseDuration(v)
+		if derr != nil {
+			return cfg, fmt.Errorf("WEAVE_ASSET_OSS_SIGN_TTL 不是时长（如 5m）: %w", derr)
+		}
+		cfg.OSSSignTTL = d
 	}
 	// 逗号分隔的来源列表，例如 `https://cms.example.com,http://localhost:5173`。
 	cfg.CORSOrigins = splitList(os.Getenv("WEAVE_ASSET_CORS_ORIGINS"))

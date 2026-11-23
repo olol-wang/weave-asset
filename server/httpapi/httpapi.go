@@ -47,6 +47,12 @@ const (
 	//    Options.MediaCacheControl / WEAVE_ASSET_MEDIA_CACHE_CONTROL）。
 	defaultMediaCacheControl = "public, max-age=31536000, immutable"
 
+	// DefaultMediaCacheControl 是上面那条策略的对外名字。
+	//
+	// 存在的理由：对象存储部署下响应头要在**写入时**固化到对象上（服务不再经手字节），
+	// 存储驱动必须拿到**同一个值**，否则「本地盘」与「对象存储」两套缓存语义。
+	DefaultMediaCacheControl = defaultMediaCacheControl
+
 	// defaultLimit / maxLimit 是列表接口的分页边界。
 	defaultLimit = 50
 	maxLimit     = 200
@@ -752,6 +758,25 @@ func (h *handler) serveMedia(w http.ResponseWriter, r *http.Request) {
 	if !safeRelPath(rel) {
 		h.writeError(w, errs.New(errs.CodeNotFound, nil))
 		return
+	}
+	// ⚠️ 对象存储部署：字节**不经本服务**，这里只回一个 302 把浏览器送去签名地址
+	//    （ADR-0007）。3 M 上行发一个 100 MB 视频约 4.5 分钟 ⇒ 代理等于没解决问题。
+	if rd, ok := h.drv.(storage.Redirector); ok {
+		target, maxAge, rerr := rd.MediaURL(r.Context(), rel)
+		if rerr == nil && target != "" {
+			// 签名地址会过期 ⇒ 缓存时长必须短于有效期（驱动已经扣过余量）；
+			// maxAge 为 0 表示「不签名、用公开域名」，按默认长缓存。
+			if maxAge > 0 {
+				w.Header().Set("Cache-Control", "private, max-age="+strconv.Itoa(int(maxAge/time.Second)))
+			} else {
+				w.Header().Set("Cache-Control", h.mediaCacheControl)
+			}
+			// 只写 Location ＋ 302：http.Redirect 会附带一段 HTML，媒体请求不需要。
+			w.Header().Set("Location", target)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		// 签名失败就退回下面的内联托管：宁可慢一点，也别让已发布正文裂图。
 	}
 	// ⚠️ 这里**不再**把整份文件读进内存（旧实现是 drv.Get + Write）：
 	//    Driver.Open 给一个可寻址的流，交给 http.ServeContent ⇒

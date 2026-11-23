@@ -6,23 +6,26 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
+	"gitee.com/juzee_admin/weave-asset/server/httpapi"
 	"gitee.com/juzee_admin/weave-asset/server/media"
 	"gitee.com/juzee_admin/weave-asset/server/storage"
+	ossstorage "gitee.com/juzee_admin/weave-asset/server/storage/oss"
 	"gitee.com/juzee_admin/weave-asset/server/store"
 )
 
-// build 组装服务（开库、建存储根、造服务）。
+// build 组装服务（开库、建存储驱动、造服务）。
 func build(ctx context.Context, cfg config) (*media.Service, func(), error) {
 	st, err := store.OpenSQLite(ctx, cfg.DBPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("开库: %w", err)
 	}
-	drv, err := storage.NewLocalDisk(cfg.MediaRoot)
+	drv, err := newDriver(cfg)
 	if err != nil {
 		_ = st.Close()
-		return nil, nil, fmt.Errorf("建存储根: %w", err)
+		return nil, nil, err
 	}
 	// ⚠️ 显式设了 WEAVE_ASSET_MAX_BYTES ⇒ 关掉分档：老部署的直觉是「一个数就是全局上限」，
 	//    别让它因为视频单独一档而失效（否则「设 20 MiB」在视频上变成 50 MiB）。
@@ -37,6 +40,45 @@ func build(ctx context.Context, cfg config) (*media.Service, func(), error) {
 		_ = st.Close()
 	}
 	return svc, cleanup, nil
+}
+
+// newDriver 按配置造存储驱动。
+//
+// ⚠️ **单活**：同一时刻只有一个驱动在服务（ADR-0007）。这里刻意不做「按资产选驱动」——
+//    那样派生图写回、删除、补扫都得先查资产属于哪个驱动，改动面远大于「加一列」；
+//    换驱动 = 搬完存量再改这一行。
+func newDriver(cfg config) (storage.Driver, error) {
+	switch strings.ToLower(strings.TrimSpace(cfg.Storage)) {
+	case "", "local", "localdisk":
+		drv, err := storage.NewLocalDisk(cfg.MediaRoot)
+		if err != nil {
+			return nil, fmt.Errorf("建存储根: %w", err)
+		}
+		return drv, nil
+	case "oss":
+		// 与 HTTP 层同源：302 之后服务不再发字节，缓存头只能在写入时固化。
+		cacheControl := cfg.MediaCacheControl
+		if cacheControl == "" {
+			cacheControl = httpapi.DefaultMediaCacheControl
+		}
+		drv, err := ossstorage.New(ossstorage.Config{
+			Endpoint:        cfg.OSSEndpoint,
+			Bucket:          cfg.OSSBucket,
+			AccessKeyID:     cfg.OSSAccessKeyID,
+			AccessKeySecret: cfg.OSSAccessKeySecret,
+			CacheControl:    cacheControl,
+			SignTTL:         cfg.OSSSignTTL,
+			PublicBase:      cfg.OSSPublicBase,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("建 OSS 驱动: %w", err)
+		}
+		return drv, nil
+	case "obs":
+		return nil, errors.New("WEAVE_ASSET_STORAGE=obs 尚未实现（第二刀）")
+	default:
+		return nil, fmt.Errorf("未知 WEAVE_ASSET_STORAGE=%q（可用：local / oss）", cfg.Storage)
+	}
 }
 
 // newServer 造 HTTP 服务（超时与头部上限集中在这里，好测也好调）。
