@@ -3001,34 +3001,7 @@ export class WeaveAssetPickerElement extends LitElement {
           </button>
         </div>
         ${this.renderShell()}
-        ${this.renderModalFoot()}
       </div>
-    </div>`
-  }
-
-  /**
-   * 选择器模态底部的确认条。
-   *
-   * ⚠️ 复审发现的既有缺口：模态内是**单选**（`multiActive` 在模态里恒为 false），
-   * 而 `onCellClick` 单选只改高亮、`renderSelectionBar` 又只在多选时渲染 ——
-   * 于是模态里没有任何「确认」入口：鼠标靠双击卡片，**键盘用户无法完成选用**。
-   * 这里补一个显式的「选用」按钮（未选中时禁用），键盘走原生 button 语义。
-   */
-  private renderModalFoot(): TemplateResult {
-    const t = this.t
-    const asset = this.selectedAsset
-    return html`<div class="modal__foot">
-      <button class="btn" type="button" @click=${() => this.cancelModal()}>${t.cancel}</button>
-      <button
-        class="btn btn--primary"
-        type="button"
-        ?disabled=${!asset}
-        @click=${() => {
-          if (asset) this.pick(asset)
-        }}
-      >
-        ${t.use}
-      </button>
     </div>`
   }
 

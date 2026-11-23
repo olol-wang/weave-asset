@@ -1534,21 +1534,23 @@ describe('面板 · 无障碍与主题（票 10）', () => {
     expect(cells[0].getAttribute('aria-label')).not.toContain('预览')
   })
 
-  it('选择器模态有显式的「选用」按钮（键盘可以完成 pick）', async () => {
+  it('单选动作条提供「选择」按钮（键盘可完成 pick —— 复审曾误判此处缺失）', async () => {
     const el = await mount({ baseUrl: '/api/v1', fetchImpl: createFakeBackend().fetch })
     const pending = el.pickAsset()
     await settle(el)
 
-    const use = () =>
-      el.shadowRoot?.querySelector('.modal .modal__foot button.btn--primary') as HTMLButtonElement | null
-    expect(use(), '模态底部没有「选用」按钮：键盘用户无法完成选用').not.toBeNull()
-    expect(use()!.disabled).toBe(true)
+    // 未选中 ⇒ 没有动作条
+    expect(el.shadowRoot?.querySelector('.actions--selection')).toBeNull()
 
     ;(el.shadowRoot?.querySelector('.cell') as HTMLElement).click()
     await el.updateComplete
-    expect(use()!.disabled).toBe(false)
 
-    use()!.click()
+    const bar = el.shadowRoot?.querySelector('.actions--selection')
+    expect(bar, '单选动作条不存在').not.toBeNull()
+    const choose = bar?.querySelector('button.btn--primary') as HTMLButtonElement | null
+    expect(choose, '动作条里没有「选择」按钮').not.toBeNull()
+
+    choose!.click()
     const picked = await pending
     // ⚠️ `PickedAsset` 只有 url/id/alt/width/height，没有 filename。
     expect(picked?.url).toContain('/media/2026/11/')
