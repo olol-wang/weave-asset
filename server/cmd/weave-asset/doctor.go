@@ -51,8 +51,8 @@ func runDoctor(ctx context.Context) error {
 		return fmt.Errorf("建存储根: %w", err)
 	}
 
-	svc := media.New(st, drv, media.Options{PublicPrefix: "/media/"})
-	handler := httpapi.New(svc, drv, auth.NewVerifier([]byte("doctor-only-secret")), httpapi.Options{PublicPrefix: "/media/"})
+	svc := media.New(st, drv, media.Options{PublicPrefix: media.DefaultPublicPrefix})
+	handler := httpapi.New(svc, drv, auth.NewVerifier([]byte("doctor-only-secret")), httpapi.Options{PublicPrefix: media.DefaultPublicPrefix})
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 

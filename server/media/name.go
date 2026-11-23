@@ -53,12 +53,7 @@ func sanitizeFilename(name, fallback string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		switch {
-		case r < 0x20, r == 0x7F:
-			// 控制字符
-		case r == 0x200B, r == 0x200C, r == 0x200D, r == 0xFEFF:
-			// 零宽字符
-		default:
+		if !hasForbiddenRune(rune(r)) {
 			b.WriteRune(r)
 		}
 	}
@@ -73,4 +68,20 @@ func sanitizeFilename(name, fallback string) string {
 		s = string(r[:255])
 	}
 	return s
+}
+
+// hasForbiddenRune 判断字符是否属于「展示名 / 文件夹段」都不许出现的集合。
+//
+// ⚠️ R9（展示名清洗）与 R13（文件夹段校验）共用这一份规则：
+//    两边各写一份时，补一个零宽字符漏改一边，就会出现「展示名清了、文件夹路径没清」。
+func hasForbiddenRune(r rune) bool {
+	// C0 控制字符与 DEL。
+	if r < 0x20 || r == 0x7f {
+		return true
+	}
+	switch r {
+	case '\u200b', '\u200c', '\u200d', '\ufeff':
+		return true
+	}
+	return false
 }

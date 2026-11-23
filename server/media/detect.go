@@ -2,14 +2,8 @@ package media
 
 import (
 	"bytes"
-	"fmt"
 	"image"
-	"image/gif"
-	"image/jpeg"
-	"image/png"
 	"strings"
-
-	"golang.org/x/image/webp"
 
 	"gitee.com/juzee_admin/weave-asset/server/derive"
 	"gitee.com/juzee_admin/weave-asset/server/errs"
@@ -112,6 +106,14 @@ var extMime = map[string]string{
 	".ogg":  "audio/ogg",
 }
 
+// MimeByExt 按扩展名给出契约支持的 mime（`extMime` 的对外只读入口）。
+//
+// 供 HTTP 层托管媒体字节时定 `Content-Type`：扩展名 → mime 的知识只有这一份。
+func MimeByExt(ext string) (string, bool) {
+	mime, ok := extMime[strings.ToLower(ext)]
+	return mime, ok
+}
+
 // detectType 做类型判定：SVG → 魔数 → 二次解码 → 白名单。
 //
 // 判定顺序由契约固定（openapi：魔数 → 二次解码 → 体积 → EXIF 剥离 → 派生图）。
@@ -152,8 +154,14 @@ func (s *Service) detectType(data []byte, submittedName string) (detected, error
 
 	// ③ 二次解码（R5.2）：图片必须用真实解码器打开。
 	//    这一步同时挡住 polyglot（魔数合法、内容是 HTML）。
+	//
+	// ⚠️ 头部只解析一次：下面的像素闸与结尾填宽高复用同一对 `cfg` / `cfgErr`。
+	var (
+		cfg    image.Config
+		cfgErr error
+	)
 	if isImageMime(mime) {
-		cfg, cfgErr := imageConfig(data, mime)
+		cfg, cfgErr = imageConfig(data, mime)
 		// ③.1 **先判尺寸，再解码**（顺序很重要）。
 		//
 		// ⚠️ DecodeConfig 只读文件头、不解码像素；而 decodeImage 会把整张图解进内存。
@@ -209,7 +217,7 @@ func (s *Service) detectType(data []byte, submittedName string) (detected, error
 	if d.Ext == "" {
 		d.Ext = extOf(submittedName)
 	}
-	if cfg, err := imageConfig(data, mime); err == nil {
+	if d.IsImage && cfgErr == nil {
 		d.Width, d.Height = cfg.Width, cfg.Height
 	}
 	return d, nil
@@ -224,11 +232,6 @@ func kindOf(mime string) model.Kind { return model.KindOf(mime) }
 func isImageMime(mime string) bool { return strings.HasPrefix(mime, "image/") }
 func isVideoMime(mime string) bool { return strings.HasPrefix(mime, "video/") }
 func isAudioMime(mime string) bool { return strings.HasPrefix(mime, "audio/") }
-
-const (
-	familyImage = iota
-	familyDocument
-)
 
 // matchMagic 读文件头比对魔数（R5.1 / R5.3）。
 //
@@ -313,35 +316,14 @@ func looksLikeSVG(data []byte, submittedName string) bool {
 	return strings.Contains(lower, "<svg") || strings.Contains(lower, "<?xml")
 }
 
-// imageConfig 取图片尺寸（不解码像素）。
+// imageConfig 取图片尺寸（不解码像素）。解码器分派只有 derive 一处。
 func imageConfig(data []byte, mime string) (image.Config, error) {
-	switch mime {
-	case "image/jpeg":
-		return jpeg.DecodeConfig(bytes.NewReader(data))
-	case "image/png":
-		return png.DecodeConfig(bytes.NewReader(data))
-	case "image/gif":
-		return gif.DecodeConfig(bytes.NewReader(data))
-	case "image/webp":
-		return webp.DecodeConfig(bytes.NewReader(data))
-	}
-	return image.Config{}, fmt.Errorf("media: 非图片类型 %s", mime)
+	return derive.DecodeConfig(data, mime)
 }
 
 // decodeImage 完整解码图片（R5.2 的「必须用真实解码器打开」）。
 func decodeImage(data []byte, mime string) (image.Image, error) {
-	switch mime {
-	case "image/jpeg":
-		return jpeg.Decode(bytes.NewReader(data))
-	case "image/png":
-		return png.Decode(bytes.NewReader(data))
-	case "image/gif":
-		// gif.Decode 只解第一帧；GIF 无 EXIF，派生图也只取首帧。
-		return gif.Decode(bytes.NewReader(data))
-	case "image/webp":
-		return webp.Decode(bytes.NewReader(data))
-	}
-	return nil, fmt.Errorf("media: 非图片类型 %s", mime)
+	return derive.Decode(data, mime)
 }
 
 // extOf 取文件名的扩展名（含点，小写）。

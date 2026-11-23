@@ -41,7 +41,7 @@ import { LitElement, html, nothing } from 'lit'
 import { pickerStyles } from './styles.ts'
 import { unsafeSVG } from 'lit/directives/unsafe-svg.js'
 import type { PropertyValues, TemplateResult } from 'lit'
-import { AssetApi, type FetchLike } from './api.ts'
+import { AssetApi, failureOf, type FetchLike } from './api.ts'
 import { focusables as focusablesIn, topLayer, trapTarget } from './focus.ts'
 import { joinFolder, splitFolder } from './folders.ts'
 import { resolveMediaUrl } from './media-url.ts'
@@ -649,6 +649,7 @@ export class WeaveAssetPickerElement extends LitElement {
     root.removeEventListener('dragleave', this.onDragLeave)
     root.removeEventListener('drop', this.onDrop)
     root.removeEventListener('paste', this.onPaste)
+    this.cancelPreviewResize()
     window.removeEventListener('resize', this.onPreviewResize)
     document.removeEventListener('keydown', this.onDocumentKeydown, true)
     document.removeEventListener('pointerdown', this.onDocumentPointerDown, true)
@@ -784,9 +785,30 @@ export class WeaveAssetPickerElement extends LitElement {
 
   // ───────────────────────────── 数据 ─────────────────────────────
 
+  /**
+   * `resolveMessages` 的缓存。
+   *
+   * ⚠️ `t` 在模板里有 30+ 处访问（每张卡片 3 次）；每次现算会按渲染次数
+   *    反复深合并 `tabs`/`kinds`/`reasons`/`errors` 四张表。
+   *    按引用比较 `messages`：lit 的属性赋值总会换对象，宿主原地改同一个对象
+   *    不在支持的用法里。
+   */
+  private resolvedMessagesCache: {
+    locale: string
+    overrides: PickerMessagesOverrides | undefined
+    resolved: PickerMessages
+  } | null = null
+
   /** 当前语言包（内置语言包 ⊕ 宿主覆盖）。 */
   private get t(): PickerMessages {
-    return resolveMessages(this.locale, this.messages)
+    const locale = this.locale
+    const cached = this.resolvedMessagesCache
+    if (cached && cached.locale === locale && cached.overrides === this.messages) {
+      return cached.resolved
+    }
+    const resolved = resolveMessages(locale, this.messages)
+    this.resolvedMessagesCache = { locale, overrides: this.messages, resolved }
+    return resolved
   }
 
   /** API 客户端（每次按当前属性现造 —— 属性都可以在运行期变）。 */
@@ -895,13 +917,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 统一处理失败：定文案 ＋ 派 `error` 事件。@internal `ListController` 用。 */
   fail(caught: unknown): void {
-    const shaped = caught as { code?: unknown; detail?: unknown }
-    const code = typeof shaped?.code === 'string' ? shaped.code : 'storage_error'
-    const detail =
-      typeof shaped?.detail === 'object' && shaped.detail !== null
-        ? (shaped.detail as Record<string, unknown>)
-        : undefined
-    const fallback = caught instanceof Error ? caught.message : this.t.errors.storage_error
+    const { code, detail, fallback } = failureOf(caught, this.t.errors.storage_error)
     this.errorText = this.describeFailure(code, fallback, detail)
     this.dispatchEvent(
       new CustomEvent(ERROR_EVENT, {
@@ -1191,33 +1207,9 @@ export class WeaveAssetPickerElement extends LitElement {
     }
   }
 
-  /**
-   * @internal 列表请求的参数指纹（顺序固定）。
-   *
-   * ⚠️ **所有**会改变响应内容的字段都要在里面 —— 少一个就会把「参数已经变了」
-   *    误判成同一轮，于是复用旧请求、新内容永远发不出去（F-01）。
-   */
-  listKeyParts(): unknown[] {
-    return [
-      this.activeKind,
-      this.query,
-      this.prefix,
-      this.folder,
-      this.pageIndex,
-      this.sort,
-      this.order,
-      this.pageSize,
-    ]
-  }
-
   /** @internal 文件夹块要请求什么（搜索态不显示文件夹块）。 */
   foldersQuery(): { parent: string; kind: string; searching: boolean } {
     return { parent: this.folder, kind: String(this.activeKind ?? ''), searching: Boolean(this.query) }
-  }
-
-  /** @internal 文件夹请求的参数指纹。 */
-  foldersKeyParts(): unknown[] {
-    return [this.folder, this.activeKind]
   }
 
   private onUploadPicked(event: Event): void {
@@ -1501,6 +1493,7 @@ export class WeaveAssetPickerElement extends LitElement {
     this.previewAsset = null
     this.previewZoom = 1
     this.previewBase = null
+    this.cancelPreviewResize()
     window.removeEventListener('resize', this.onPreviewResize)
     /*
      * 归还焦点：优先还给**当前这一张**所在的格子 —— 切过图还回到最初那张，
@@ -1513,11 +1506,29 @@ export class WeaveAssetPickerElement extends LitElement {
     if (target instanceof HTMLElement) target.focus()
   }
 
-  /** 窗口尺寸变了 ⇒ 100% 的基准也跟着变（重新量一次）。 */
+  /**
+   * 窗口尺寸变了 ⇒ 100% 的基准也跟着变（重新量一次）。
+   *
+   * ⚠️ 用 rAF 合并同一帧内的多次 resize（拖动窗口时每帧都会触发）：
+   *    每次先置空 `previewBase` 会多跑一轮整树渲染，而 `measurePreview` 本身
+   *    已经有「尺寸没变就不写」的短路。
+   */
+  private previewResizeFrame: number | null = null
+
   private onPreviewResize = (): void => {
-    if (!this.previewAsset) return
-    this.previewBase = null
-    void this.updateComplete.then(() => this.measurePreview())
+    if (!this.previewAsset || this.previewResizeFrame !== null) return
+    this.previewResizeFrame = requestAnimationFrame(() => {
+      this.previewResizeFrame = null
+      if (!this.previewAsset) return
+      void this.updateComplete.then(() => this.measurePreview())
+    })
+  }
+
+  /** 取消排队的 resize 测量。 */
+  private cancelPreviewResize(): void {
+    if (this.previewResizeFrame === null) return
+    cancelAnimationFrame(this.previewResizeFrame)
+    this.previewResizeFrame = null
   }
 
   /** 缩放一档（夹在上下限之间；步进 25%，用整数百分比避免浮点误差）。 */
@@ -1930,13 +1941,7 @@ export class WeaveAssetPickerElement extends LitElement {
 
   /** 对话框 / 提示里用的一句错误文案（不派事件，不污染列表区的 `errorText`）。 */
   private failureText(caught: unknown): string {
-    const shaped = caught as { code?: unknown; detail?: unknown }
-    const code = typeof shaped?.code === 'string' ? shaped.code : 'storage_error'
-    const detail =
-      typeof shaped?.detail === 'object' && shaped.detail !== null
-        ? (shaped.detail as Record<string, unknown>)
-        : undefined
-    const fallback = caught instanceof Error ? caught.message : this.t.errors.storage_error
+    const { code, detail, fallback } = failureOf(caught, this.t.errors.storage_error)
     return this.describeFailure(code, fallback, detail)
   }
 

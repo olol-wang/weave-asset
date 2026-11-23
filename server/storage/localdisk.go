@@ -43,9 +43,6 @@ func NewLocalDisk(root string) (*LocalDisk, error) {
 	return &LocalDisk{root: abs}, nil
 }
 
-// Root 返回存储根的绝对路径。
-func (d *LocalDisk) Root() string { return d.root }
-
 // resolve 把相对路径映射到绝对路径，并拒绝越界。
 func (d *LocalDisk) resolve(relPath string) (string, error) {
 	clean := filepath.ToSlash(strings.TrimSpace(relPath))
@@ -148,21 +145,6 @@ func (d *LocalDisk) Stat(ctx context.Context, relPath string) (fs.FileInfo, erro
 		return nil, err
 	}
 	return os.Stat(abs)
-}
-
-// Exists 判断是否存在。
-func (d *LocalDisk) Exists(ctx context.Context, relPath string) (bool, error) {
-	abs, err := d.resolve(relPath)
-	if err != nil {
-		return false, err
-	}
-	if _, err := os.Stat(abs); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
 }
 
 // List 列出前缀下的所有文件（返回相对路径）。

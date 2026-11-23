@@ -82,14 +82,10 @@ func NormalizeFolder(raw string) (string, error) {
 }
 
 // hasForbiddenFolderRune 判断一段里是否含控制字符或零宽字符（R13 步骤 5）。
+// 规则本体与 R9 的展示名清洗共用 `hasForbiddenRune`。
 func hasForbiddenFolderRune(seg string) bool {
 	for _, r := range seg {
-		// C0 控制字符与 DEL。
-		if r < 0x20 || r == 0x7f {
-			return true
-		}
-		switch r {
-		case '\u200b', '\u200c', '\u200d', '\ufeff':
+		if hasForbiddenRune(r) {
 			return true
 		}
 	}

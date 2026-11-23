@@ -93,7 +93,7 @@ func Generate(ctx context.Context, source []byte, mime string, srcWidth int, opt
 	}
 
 	// ① 先读头、判像素（不解码）。
-	cfg, err := decodeConfig(source, mime)
+	cfg, err := DecodeConfig(source, mime)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func Generate(ctx context.Context, source []byte, mime string, srcWidth int, opt
 	}
 
 	// ② 真正解码。
-	img, err := decode(source, mime)
+	img, err := Decode(source, mime)
 	if err != nil {
 		return nil, err
 	}
@@ -145,8 +145,12 @@ func Generate(ctx context.Context, source []byte, mime string, srcWidth int, opt
 	return out, nil
 }
 
-// decodeConfig 只读文件头拿尺寸（不分配像素内存）。
-func decodeConfig(data []byte, mime string) (image.Config, error) {
+// DecodeConfig 只读文件头拿尺寸（不分配像素内存）。
+//
+// ⚠️ 「mime ⇒ 解码器」的分派只有这一处：media 的二次解码 / 像素闸也调它，
+//    两边各写一份 switch 时，新增一种图片格式漏改一边就是
+//    「上传校验能过、派生图说 unsupported」。
+func DecodeConfig(data []byte, mime string) (image.Config, error) {
 	r := bytes.NewReader(data)
 	switch mime {
 	case "image/jpeg":
@@ -161,8 +165,8 @@ func decodeConfig(data []byte, mime string) (image.Config, error) {
 	return image.Config{}, ErrUnsupported
 }
 
-// decode 解出原图（调用前必须已经过 decodeConfig 的像素闸）。
-func decode(data []byte, mime string) (image.Image, error) {
+// Decode 解出原图（调用前必须已经过 DecodeConfig 的像素闸）。
+func Decode(data []byte, mime string) (image.Image, error) {
 	r := bytes.NewReader(data)
 	switch mime {
 	case "image/jpeg":

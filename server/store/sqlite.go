@@ -180,10 +180,6 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 //    仍有残余风险：SQLite 的写锁要等到第一条写语句才拿，极小窗口内两者会同时读到旧版本。
 //    ⇒ 约定是「一个库同时只有一个写入进程启动」（SQLite 的常规前提，部署侧单实例）。
 func (s *SQLite) migrate(ctx context.Context) error {
-	version, err := s.readSchemaVersion(ctx)
-	if err != nil {
-		return err
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: migrate: begin: %w", err)
@@ -195,11 +191,10 @@ func (s *SQLite) migrate(ctx context.Context) error {
 	if err := execAllOn(ctx, tx, schemaDDL); err != nil {
 		return err
 	}
-	// 事务内重读：别拿 begin 之前那个可能已经过期的版本号做判断。
-	if v, err := readSchemaVersionOn(ctx, tx); err != nil {
+	// 事务内读版本：别拿 begin 之前那个可能已经过期的版本号做判断。
+	version, err := readSchemaVersionOn(ctx, tx)
+	if err != nil {
 		return err
-	} else {
-		version = v
 	}
 	if version < schemaVersion {
 		// v0 ⇒ v1：老库的 assets 没有 folder 列，补上（默认 ''，存量行落在根）。
@@ -232,11 +227,6 @@ func (s *SQLite) migrate(ctx context.Context) error {
 		return fmt.Errorf("store: migrate: commit: %w", err)
 	}
 	return nil
-}
-
-// readSchemaVersion 读 `PRAGMA user_version`（新库是 0）。
-func (s *SQLite) readSchemaVersion(ctx context.Context) (int, error) {
-	return readSchemaVersionOn(ctx, s.db)
 }
 
 // readSchemaVersionOn 在给定的执行器上读版本号（事务内用）。

@@ -18,10 +18,9 @@
  *
  * 绕过：`git push --no-verify`（例如推一个纯文档提交、或已经手动跑过）。
  */
-import { requireTool, runSteps } from './gate.mjs'
+import { preflight, runSteps } from './gate.mjs'
 import { GO_STEPS, PANEL_STEPS, SUPPLY_CHAIN_STEPS } from './steps.mjs'
 
-requireTool('pnpm --version', '`pnpm`', '装好 pnpm（面板的依赖与构建都靠它）再推。')
-requireTool('go version', '`go`', '装好 Go 工具链（server/ 的 build/vet/test 靠它）再推。')
+preflight()
 
 runSteps([...SUPPLY_CHAIN_STEPS, ...PANEL_STEPS, ...GO_STEPS], 'pre-push 门禁通过（供应链一条 ＋ 面板三条 ＋ Go 三条）')

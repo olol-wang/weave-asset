@@ -11,11 +11,10 @@
  *   · 发布面板或服务之前（**还要额外手动跑一次 govulncheck**，见 AGENTS.md 的命令表 ——
  *     它要联网查 vuln DB，进自动门禁会随数据库更新随机变红）。
  */
-import { requireTool, runSteps } from './gate.mjs'
+import { preflight, runSteps } from './gate.mjs'
 import { CONTRACT_STEPS, GO_STEPS, PANEL_STEPS, SUPPLY_CHAIN_STEPS } from './steps.mjs'
 
-requireTool('pnpm --version', '`pnpm`', '装好 pnpm 再跑。')
-requireTool('go version', '`go`', '装好 Go 工具链再跑。')
+preflight()
 
 runSteps(
   [...SUPPLY_CHAIN_STEPS, ...PANEL_STEPS, ...GO_STEPS, ...CONTRACT_STEPS],

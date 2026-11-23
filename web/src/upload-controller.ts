@@ -12,6 +12,7 @@
 import type { ReactiveController, ReactiveControllerHost } from 'lit'
 
 import type { AssetApi } from './api.ts'
+import { failureOf } from './api.ts'
 import { joinFolder } from './folders.ts'
 import type { PickerMessages } from './i18n.ts'
 
@@ -56,12 +57,20 @@ const ACCEPT_BY_KIND: Record<string, string> = {
 
 export class UploadController implements ReactiveController {
   uploading = false
-  /** 失败清单的**文本**（给「复制清单」用）。 */
-  uploadFailures: string[] = []
-  /** 失败清单的**条目**（带 `File`，给重试用）。 */
-  failedUploads: UploadItem[] = []
+  /** 失败清单：条目（带 `File`，供重试）与文本（供复制）是**同一条记录**。 */
+  failures: Array<{ item: UploadItem; text: string }> = []
   uploadTotal = 0
   uploadDone = 0
+
+  /** 失败清单的**文本**（给「复制清单」用）。 */
+  get uploadFailures(): string[] {
+    return this.failures.map((failure) => failure.text)
+  }
+
+  /** 失败清单的**条目**（带 `File`，给重试用）。 */
+  get failedUploads(): UploadItem[] {
+    return this.failures.map((failure) => failure.item)
+  }
 
   private abort: AbortController | null = null
 
@@ -139,8 +148,7 @@ export class UploadController implements ReactiveController {
     this.uploading = false
     this.uploadDone = 0
     this.uploadTotal = 0
-    this.uploadFailures = []
-    this.failedUploads = []
+    this.failures = []
     this.touch()
   }
 
@@ -154,8 +162,7 @@ export class UploadController implements ReactiveController {
   private async run(plan: UploadItem[]): Promise<void> {
     if (!plan.length) return
     this.uploading = true
-    this.uploadFailures = []
-    this.failedUploads = []
+    this.failures = []
     this.uploadTotal = plan.length
     this.uploadDone = 0
     this.host.clearError()
@@ -190,18 +197,10 @@ export class UploadController implements ReactiveController {
 
   /** 记一条失败（文本给复制清单，原样的 `File` 留给重试）。 */
   private record(item: UploadItem, caught: unknown): void {
-    const shaped = caught as { code?: unknown; detail?: unknown }
-    const code = typeof shaped?.code === 'string' ? shaped.code : 'storage_error'
-    const detail =
-      typeof shaped?.detail === 'object' && shaped.detail !== null
-        ? (shaped.detail as Record<string, unknown>)
-        : undefined
-    const fallback =
-      caught instanceof Error ? caught.message : this.host.currentMessages().errors.storage_error
-    this.failedUploads = [...this.failedUploads, item]
-    this.uploadFailures = [
-      ...this.uploadFailures,
-      `${item.label} — ${this.host.describeFailure(code, fallback, detail)}`,
+    const { code, detail, fallback } = failureOf(caught, this.host.currentMessages().errors.storage_error)
+    this.failures = [
+      ...this.failures,
+      { item, text: `${item.label} — ${this.host.describeFailure(code, fallback, detail)}` },
     ]
     this.touch()
   }

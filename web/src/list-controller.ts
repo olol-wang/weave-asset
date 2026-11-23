@@ -33,16 +33,67 @@ export interface ListHost extends ReactiveControllerHost {
   makeClient(): AssetApi
   /** 当前请求参数（每次现取，避免 controller 持有过期快照）。 */
   listQuery(): ListQueryParts
-  /** 参数指纹的组成（顺序固定）。 */
-  listKeyParts(): unknown[]
   /** 文件夹块：当前 parent、类型筛选、是否搜索态（搜索态不显示文件夹块）。 */
   foldersQuery(): { parent: string; kind: string; searching: boolean }
-  /** 文件夹块的指纹组成。 */
-  foldersKeyParts(): unknown[]
   /** 失败统一出口（定文案 ＋ 派 `error` 事件）。 */
   fail(caught: unknown): void
   /** 清掉错误条。 */
   clearError(): void
+}
+
+/**
+ * 一个「只认最新一轮」的请求槽：代际号 ＋ 参数指纹 ＋ pending 复用。
+ *
+ * ⚠️ 判据必须是**参数指纹**：只判 `pending` 会把「刚切到另一个文件夹」也当成
+ *    同一轮，于是新目录的请求永远发不出去，旧响应还会把内容盖回来（F-01）。
+ * ⚠️ 只有**当前这一代**有资格清在途状态：旧请求的 finally 会先于新请求完成，
+ *    若它也清，会把新请求的 pending 一起抹掉。
+ *
+ * 资产与文件夹各持一个槽 —— 以前是同一套 20 行逻辑写两遍，`invalidate()` 还要
+ * 手工维护 6 个字段；新增第三种数据源时不必再抄一遍。
+ */
+class LatestRequest {
+  private seq = 0
+  private pending: Promise<void> | null = null
+  private currentKey = ''
+
+  /** 在途请求（`ready` 用它等数据，而不只是等渲染）。 */
+  get inflight(): Promise<void> | null {
+    return this.pending
+  }
+
+  run(
+    key: string,
+    load: (isCurrent: () => boolean) => Promise<void>,
+    onStart?: () => void,
+    onSettle?: () => void,
+  ): Promise<void> {
+    // 同一组参数已经在飞 ⇒ 复用（别并发打两次）。
+    if (this.pending && this.currentKey === key) return this.pending
+    const seq = ++this.seq
+    const isCurrent = (): boolean => seq === this.seq
+    onStart?.()
+    const run = load(isCurrent).finally(() => {
+      if (!isCurrent()) return
+      this.pending = null
+      this.currentKey = ''
+      onSettle?.()
+    })
+    this.pending = run
+    this.currentKey = key
+    return run
+  }
+
+  /**
+   * 让在途请求作废：下一次 `run` 一定发新请求。
+   *
+   * 只置空 pending 是不够的 —— 旧响应的 `seq` 仍等于当前代，它照样会写 state。
+   */
+  invalidate(): void {
+    this.seq += 1
+    this.pending = null
+    this.currentKey = ''
+  }
 }
 
 export class ListController implements ReactiveController {
@@ -51,14 +102,8 @@ export class ListController implements ReactiveController {
   total = 0
   loading = false
 
-  /** 列表请求的代际号（F-01）：过期响应靠它丢弃。 */
-  private listSeq = 0
-  private pending: Promise<void> | null = null
-  private pendingKey = ''
-  /** 文件夹块的代际号（与列表分开 —— 两者独立完成）。 */
-  private foldersSeq = 0
-  private pendingFolders: Promise<void> | null = null
-  private pendingFoldersKey = ''
+  private readonly assets = new LatestRequest()
+  private readonly folderList = new LatestRequest()
 
   constructor(private readonly host: ListHost) {
     host.addController(this)
@@ -77,63 +122,59 @@ export class ListController implements ReactiveController {
 
   /** 在途请求（`ready` 用它等数据，而不只是等渲染）。 */
   get inflight(): Array<Promise<void>> {
-    return [this.pending, this.pendingFolders].filter((p): p is Promise<void> => p !== null)
+    return [this.assets.inflight, this.folderList.inflight].filter(
+      (p): p is Promise<void> => p !== null,
+    )
   }
 
   /** 拉一页资产（首页 / 翻页）。 */
   fetchAssets(): Promise<void> {
-    const key = this.listKey()
-    // 同一组参数已经在飞 ⇒ 复用（别并发打两次）。
-    // ⚠️ 判据必须是**参数指纹**：只判 `pending` 会把「刚切到另一个文件夹」也当成
-    //    同一轮，于是新目录的请求永远发不出去，旧响应还会把内容盖回来（F-01）。
-    if (this.pending && this.pendingKey === key) return this.pending
-    const seq = ++this.listSeq
-    this.loading = true
-    this.touch()
-
     const q = this.host.listQuery()
-    const run = this.host
-      .makeClient()
-      .list({
-        kind: q.kind || undefined,
-        q: q.q || undefined,
-        prefix: q.prefix || undefined,
-        /*
-         * ⚠️ 搜索是**全局**的（Q17）：搜索时**不传** `folder`。
-         *    非搜索态必须传 —— 包括空串（= 只要根），否则「根」会退化成「全部」。
-         */
-        ...(q.q ? {} : { folder: q.folder }),
-        limit: q.limit,
-        offset: q.offset,
-        // 排序原样发给服务端（R15 / v0.6.0）—— 本地不重排，见 `sort` 字段的注释。
-        sort: q.sort,
-        order: q.order,
-      })
-      .then((pageResult) => {
-        // 过期响应：导航已经变过 ⇒ 整条丢弃（items / total / errorText 都不写）。
-        if (seq !== this.listSeq) return
-        this.items = pageResult.items
-        this.total = pageResult.total
-        this.host.clearError()
+    /*
+     * ⚠️ 指纹直接由请求参数派生：`offset` 已经等价编码了「第几页」，
+     *    任何会改变响应内容的字段都天然在里面 —— 不会出现「两份清单忘了同步」。
+     */
+    return this.assets.run(
+      JSON.stringify(q),
+      (isCurrent) =>
+        this.host
+          .makeClient()
+          .list({
+            kind: q.kind || undefined,
+            q: q.q || undefined,
+            prefix: q.prefix || undefined,
+            /*
+             * ⚠️ 搜索是**全局**的（Q17）：搜索时**不传** `folder`。
+             *    非搜索态必须传 —— 包括空串（= 只要根），否则「根」会退化成「全部」。
+             */
+            ...(q.q ? {} : { folder: q.folder }),
+            limit: q.limit,
+            offset: q.offset,
+            // 排序原样发给服务端（R15 / v0.6.0）—— 本地不重排，见 `sort` 字段的注释。
+            sort: q.sort,
+            order: q.order,
+          })
+          .then((pageResult) => {
+            // 过期响应：导航已经变过 ⇒ 整条丢弃（items / total / errorText 都不写）。
+            if (!isCurrent()) return
+            this.items = pageResult.items
+            this.total = pageResult.total
+            this.host.clearError()
+            this.touch()
+          })
+          .catch((caught: unknown) => {
+            if (!isCurrent()) return
+            this.host.fail(caught)
+          }),
+      () => {
+        this.loading = true
         this.touch()
-      })
-      .catch((caught: unknown) => {
-        if (seq !== this.listSeq) return
-        this.host.fail(caught)
-      })
-      .finally(() => {
-        // ⚠️ 只有当前这一代有资格清在途状态：旧请求的 finally 会先于新请求完成，
-        //    若它也清，会把新请求的 loading / pending 一起抹掉。
-        if (seq !== this.listSeq) return
+      },
+      () => {
         this.loading = false
-        this.pending = null
-        this.pendingKey = ''
         this.touch()
-      })
-
-    this.pending = run
-    this.pendingKey = key
-    return run
+      },
+    )
   }
 
   /** 拉当前文件夹的直接子级（R16）。搜索态不显示文件夹块。 */
@@ -144,31 +185,22 @@ export class ListController implements ReactiveController {
       this.touch()
       return Promise.resolve()
     }
-    const key = JSON.stringify(this.host.foldersKeyParts())
-    if (this.pendingFolders && this.pendingFoldersKey === key) return this.pendingFolders
-    const seq = ++this.foldersSeq
-    const run = this.host
-      .makeClient()
-      .listFolders({ parent: q.parent, kind: q.kind || undefined })
-      .then((list) => {
-        if (seq !== this.foldersSeq) return
-        this.folders = list.items
-        this.touch()
-      })
-      .catch(() => {
-        // 文件夹列表失败不该把整个面板打成错误态：资产还能选。
-        if (seq !== this.foldersSeq) return
-        this.folders = []
-        this.touch()
-      })
-      .finally(() => {
-        if (seq !== this.foldersSeq) return
-        this.pendingFolders = null
-        this.pendingFoldersKey = ''
-      })
-    this.pendingFolders = run
-    this.pendingFoldersKey = key
-    return run
+    return this.folderList.run(JSON.stringify([q.parent, q.kind]), (isCurrent) =>
+      this.host
+        .makeClient()
+        .listFolders({ parent: q.parent, kind: q.kind || undefined })
+        .then((list) => {
+          if (!isCurrent()) return
+          this.folders = list.items
+          this.touch()
+        })
+        .catch(() => {
+          // 文件夹列表失败不该把整个面板打成错误态：资产还能选。
+          if (!isCurrent()) return
+          this.folders = []
+          this.touch()
+        }),
+    )
   }
 
   /** 资产与文件夹一起拉（浏览态）；搜索态由 element 先把文件夹块清空。 */
@@ -181,7 +213,7 @@ export class ListController implements ReactiveController {
    *
    * ⚠️ 只清 state 不够：`fetchAssets` 会在「同参数且仍有 pending」时复用旧请求，
    *    上传 / 改名 / 删除之后就会看到**变更前**的列表。代际号必须在这里也自增，
-   *    否则旧响应的 `seq !== listSeq` 不成立，它仍会写进 state。
+   *    否则旧响应的 `seq !== seq` 不成立，它仍会写进 state。
    */
   async reload(): Promise<void> {
     this.invalidate()
@@ -192,23 +224,10 @@ export class ListController implements ReactiveController {
     await this.fetchAll()
   }
 
-  /**
-   * 让在途的列表请求全部作废：下一次 `fetchAssets` / `fetchFolders` 一定发新请求。
-   *
-   * 只置空 pending 是不够的 —— 旧响应的 `seq` 仍等于 `listSeq`，它照样会写 state。
-   */
+  /** 让在途的列表请求全部作废：下一次 `fetchAssets` / `fetchFolders` 一定发新请求。 */
   invalidate(): void {
-    this.listSeq += 1
-    this.foldersSeq += 1
-    this.pending = null
-    this.pendingKey = ''
-    this.pendingFolders = null
-    this.pendingFoldersKey = ''
-  }
-
-  /** 参数指纹：**所有**会改变请求内容的字段都要在里面。 */
-  private listKey(): string {
-    return JSON.stringify(this.host.listKeyParts())
+    this.assets.invalidate()
+    this.folderList.invalidate()
   }
 
   /** 状态变了就通知宿主重渲染。 */

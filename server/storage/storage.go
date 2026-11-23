@@ -31,8 +31,6 @@ type Driver interface {
 	Delete(ctx context.Context, relPath string) error
 	// Stat 返回文件信息；不存在返回 fs.ErrNotExist。
 	Stat(ctx context.Context, relPath string) (fs.FileInfo, error)
-	// Exists 判断相对路径是否存在。
-	Exists(ctx context.Context, relPath string) (bool, error)
 	// List 列出某前缀下的所有文件（返回相对路径）。
 	List(ctx context.Context, prefix string) ([]string, error)
 }

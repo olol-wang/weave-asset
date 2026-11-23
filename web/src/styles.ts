@@ -1147,10 +1147,7 @@ export const pickerStyles = css`
     .modal__btn:hover {
       background: var(--wa-hover);
     }
-    /* 关闭按钮保持既有选择器（测试与宿主都在用），只继承通用样式。 */
-    .modal__close {
-      /* 不再需要 margin-left: auto —— 标题的 flex: 1 已经把按钮推到右边。 */
-    }
+    /* 关闭按钮保留 .modal__close 这个选择器（测试与宿主都靠它找出口），样式全来自 .modal__btn。 */
     /*
      * 撑满视口（v0.6.0）。
      *
@@ -1546,6 +1543,10 @@ export const pickerStyles = css`
      * 带文字的「新建文件夹」要 113px（粗指针）；这一段放不下它就换行。
      * 搜索的换行基准已收在 .search 的基础规则里（120 = 它的 min-width），
      * 这里只负责收掉按钮文字；上限与紧凑档一致（见上面那条）。
+     *
+     * ⚠️ 不要并进上面的 max-width: 799px 块（虽然渲染等价）：
+     *    test/styles.spec.ts 靠这条 min-width: 561px … max-width: 799px
+     *    断言「紧凑档上限 ≥ 780」，并掉之后回归测试就看不见这个档位了。
      */
     @container shell (min-width: 561px) and (max-width: 799px) {
       .topbar .btn__label {
@@ -1833,11 +1834,8 @@ export const pickerStyles = css`
       .content {
         min-height: 0;
       }
+      /* 遮罩归零对两种形态都成立；撑满态的安全区由 .modal--full 自己让。 */
       .overlay {
-        padding: 0;
-      }
-      /* 撑满态本来就不吃遮罩内边距，安全区由 .modal--full 自己让。 */
-      .overlay--full {
         padding: 0;
       }
       /*

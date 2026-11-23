@@ -642,10 +642,7 @@ func (s *Service) Upload(ctx context.Context, in model.UploadInput) (model.Asset
 		if derr != nil {
 			// 失败不回滚原图（derivatives.md §6）。
 			asset.State = model.StateReady
-			asset.DerivativeError = &model.ErrorInfo{
-				Code:    string(errs.CodeDerivativeFailed),
-				Message: "派生图生成失败",
-			}
+			asset.DerivativeError = derivativeErrorInfo()
 		}
 	default:
 		asset.State = model.StatePending
@@ -824,6 +821,15 @@ func (s *Service) publicURL(relPath string) string {
 	return s.opts.PublicPrefix + relPath
 }
 
+// derivativeErrorInfo 造「派生图失败」的记录（同步 / 异步两条路径共用）。
+//
+// ⚠️ code 与文案只有 errs 一处：两条路径各自硬编码时，改契约文案不会同步到这里，
+//    库里写出的 `derivative_error.message` 就会与其它错误响应不一致。
+func derivativeErrorInfo() *model.ErrorInfo {
+	e := errs.New(errs.CodeDerivativeFailed, nil)
+	return &model.ErrorInfo{Code: string(e.Code), Message: e.Message}
+}
+
 // runAsyncTask 处理一次异步派生图任务。
 //
 // ⚠️ 上下文由**这里**造，不用调用方的：worker 往往是在停机路径上跑完队列的，
@@ -839,10 +845,7 @@ func (s *Service) runAsyncTask(task asyncTask) {
 	updated.State = model.StateReady
 	if derr != nil {
 		// 失败不回滚原图。
-		updated.DerivativeError = &model.ErrorInfo{
-			Code:    string(errs.CodeDerivativeFailed),
-			Message: "派生图生成失败",
-		}
+		updated.DerivativeError = derivativeErrorInfo()
 		s.opts.Logger.Error("派生图生成失败", "asset_id", task.asset.ID, "err", derr)
 	} else {
 		updated.Derivatives = derivs

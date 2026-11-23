@@ -40,8 +40,10 @@ func setupWith(t *testing.T, opts httpapi.Options) (*httptest.Server, string) {
 	return setupWithDriver(t, opts, nil)
 }
 
-// setupWithDriver 同 setupWith，但允许把底层驱动包一层（并发闸的探针要统计 Put）。
-func setupWithDriver(t *testing.T, opts httpapi.Options, wrap func(storage.Driver) storage.Driver) (*httptest.Server, string) {
+// newTestService 起一套真 SQLite ＋ 真本地磁盘的领域服务。
+//
+// wrap 非空时把驱动包一层（并发闸 / 读取计数这类探针要持有包装后的句柄）。
+func newTestService(t *testing.T, wrap func(storage.Driver) storage.Driver) (*media.Service, storage.Driver) {
 	t.Helper()
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -60,7 +62,13 @@ func setupWithDriver(t *testing.T, opts httpapi.Options, wrap func(storage.Drive
 	if wrap != nil {
 		drv = wrap(drv)
 	}
-	svc := media.New(st, drv, media.Options{PublicPrefix: "/media/"})
+	return media.New(st, drv, media.Options{PublicPrefix: "/media/"}), drv
+}
+
+// setupWithDriver 同 setupWith，但允许把底层驱动包一层（并发闸的探针要统计 Put）。
+func setupWithDriver(t *testing.T, opts httpapi.Options, wrap func(storage.Driver) storage.Driver) (*httptest.Server, string) {
+	t.Helper()
+	svc, drv := newTestService(t, wrap)
 	ts := httptest.NewServer(httpapi.New(svc, drv, auth.NewVerifier(testSecret), opts))
 	t.Cleanup(ts.Close)
 	return ts, signToken(t, []string{"asset:read", "asset:write"})
@@ -585,18 +593,8 @@ func TestUploadRejectsFakeImage(t *testing.T) {
 
 // TestExifStrippedBytesUnchanged 验证 R7：剥离 EXIF 后图像数据一个字节都不改。
 func TestExifStrippedBytesUnchanged(t *testing.T) {
-	dir := t.TempDir()
+	svc, drv := newTestService(t, nil)
 	ctx := context.Background()
-	st, err := store.OpenSQLite(ctx, filepath.Join(dir, "meta.db"))
-	if err != nil {
-		t.Fatalf("开库失败: %v", err)
-	}
-	defer st.Close()
-	drv, err := storage.NewLocalDisk(filepath.Join(dir, "media"))
-	if err != nil {
-		t.Fatalf("建存储根失败: %v", err)
-	}
-	svc := media.New(st, drv, media.Options{PublicPrefix: "/media/"})
 
 	sample, err := os.ReadFile(filepath.Join("..", "..", "spec", "testdata", "exif-gps.jpg"))
 	if err != nil {

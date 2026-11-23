@@ -35,6 +35,7 @@ import (
 
 	"gitee.com/juzee_admin/weave-asset/server/auth"
 	"gitee.com/juzee_admin/weave-asset/server/httpapi"
+	"gitee.com/juzee_admin/weave-asset/server/media"
 )
 
 // config 是服务配置。
@@ -92,7 +93,7 @@ func loadConfig() (config, error) {
 		MediaRoot:    env("WEAVE_ASSET_MEDIA_ROOT", "./data/media"),
 		DBPath:       env("WEAVE_ASSET_DB", "./data/assets.db"),
 		Listen:       env("WEAVE_ASSET_LISTEN", ":8080"),
-		PublicPrefix: env("WEAVE_ASSET_PUBLIC_PREFIX", "/media/"),
+		PublicPrefix: env("WEAVE_ASSET_PUBLIC_PREFIX", media.DefaultPublicPrefix),
 		Derivatives:  env("WEAVE_ASSET_DERIVATIVES", "async"),
 		// 空串 ⇒ 用 httpapi 的默认值（默认只写一处）。
 		MediaCacheControl: os.Getenv("WEAVE_ASSET_MEDIA_CACHE_CONTROL"),

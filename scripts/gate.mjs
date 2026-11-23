@@ -11,14 +11,17 @@
  */
 import { spawnSync } from 'node:child_process'
 
-/** 仓库根（钩子可能从任意子目录被调起）。 */
+/** 仓库根（钩子可能从任意子目录被调起）。首次解析后缓存 —— 每次步骤都 spawn 一次 git 是白费。 */
+let root
 export function repoRoot() {
+  if (root) return root
   const out = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' })
   if (out.status !== 0) {
     console.error('✗ 取不到仓库根目录，门禁中止')
     process.exit(1)
   }
-  return out.stdout.trim()
+  root = out.stdout.trim()
+  return root
 }
 
 function run(commandLine) {
@@ -40,6 +43,14 @@ export function requireTool(command, tool, hint) {
     console.error('  或 `git push --no-verify` 绕过（绕过要自己说明理由）。')
     process.exit(1)
   }
+}
+
+/**
+ * 门禁的前置检查：pnpm 与 Go 都要在 PATH 上。两个入口共用这一份，加工具只改这里。
+ */
+export function preflight() {
+  requireTool('pnpm --version', '`pnpm`', '装好 pnpm（面板的依赖与构建都靠它）。')
+  requireTool('go version', '`go`', '装好 Go 工具链（server/ 的 build/vet/test 靠它）。')
 }
 
 /**

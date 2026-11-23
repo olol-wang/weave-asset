@@ -20,6 +20,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -36,8 +37,8 @@ import (
 const (
 	apiPrefix = "/api/v1"
 
-	// defaultPublicPrefix 是媒体公开路径前缀的默认值。
-	defaultPublicPrefix = "/media/"
+	// defaultPublicPrefix 是媒体公开路径前缀的默认值（契约常量只有 media 一处）。
+	defaultPublicPrefix = media.DefaultPublicPrefix
 
 	// defaultMediaCacheControl 是媒体响应的默认缓存策略。
 	//
@@ -346,20 +347,17 @@ func (h *handler) listAssets(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "kind"}))
 		return
 	}
+	limit, limitErr := parseLimit(q, defaultLimit, maxLimit)
+	if limitErr != nil {
+		h.writeError(w, limitErr)
+		return
+	}
 	filter := model.ListFilter{
 		Kinds:  kinds,
 		Query:  q.Get("q"),
 		Prefix: q.Get("prefix"),
 		Cursor: q.Get("cursor"),
-		Limit:  defaultLimit,
-	}
-	if raw := q.Get("limit"); raw != "" {
-		n, convErr := strconv.Atoi(raw)
-		if convErr != nil || n < 1 || n > maxLimit {
-			h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "limit", "min": 1, "max": maxLimit}))
-			return
-		}
-		filter.Limit = n
+		Limit:  limit,
 	}
 	// folder 有三档语义（openapi）：不传 = 不筛；`?folder=` = 只要根；`?folder=a/b` = 该文件夹直属。
 	// ⚠️ 只能用 Query().Has 判断「传没传」—— Get 对两者都返回 ""，会把「不筛」错当「只要根」。
@@ -680,16 +678,10 @@ func (h *handler) listFolders(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "kind"}))
 		return
 	}
-	limit := defaultFolderLimit
-	if raw := q.Get("limit"); raw != "" {
-		n, convErr := strconv.Atoi(strings.TrimSpace(raw))
-		if convErr != nil || n < 1 || n > maxFolderLimit {
-			h.writeError(w, errs.New(errs.CodeInvalidRequest, map[string]any{
-				"field": "limit", "min": 1, "max": maxFolderLimit,
-			}))
-			return
-		}
-		limit = n
+	limit, limitErr := parseLimit(q, defaultFolderLimit, maxFolderLimit)
+	if limitErr != nil {
+		h.writeError(w, limitErr)
+		return
 	}
 	list, err := h.svc.ListFolders(r.Context(), q.Get("parent"), kinds, limit)
 	if err != nil {
@@ -929,35 +921,13 @@ func classify(err error) (string, string, map[string]any, int) {
 //    改一份而漏另一份时，「前端按 code 走、网关按状态码走」就会各说各话。
 
 // defaultMessage 取该错误码的内置中文文案。
+//
+// ⚠️ 文案只有 `errs.messages` 一处。这里曾经有一份同码不同措辞的 switch
+//    —— `errs.New` 对任何非空码都会给出文案，那份 switch 永远走不到，
+//    改文案时还会让人误以为改这里就生效。
 func defaultMessage(code errs.Code) string {
 	if msg := errs.New(code, nil).Message; msg != "" {
 		return msg
-	}
-	switch code {
-	case errs.CodeInvalidRequest:
-		return "请求参数不合法"
-	case errs.CodeUnauthenticated:
-		return "未认证或令牌已失效"
-	case errs.CodeForbidden:
-		return "没有该操作的权限"
-	case errs.CodeNotFound:
-		return "资产不存在"
-	case errs.CodeNameTaken:
-		return "同名资产已存在"
-	case errs.CodeFolderNotEmpty:
-		return "文件夹非空，不能删除"
-	case errs.CodeUnsupportedType:
-		return "不支持的文件类型"
-	case errs.CodeSVGNotAllowed:
-		return "不接受 SVG 文件"
-	case errs.CodeTooLarge:
-		return "文件超过大小上限"
-	case errs.CodeCorruptImage:
-		return "文件内容不是有效图片"
-	case errs.CodeStorageError:
-		return "存储操作失败"
-	case errs.CodeDerivativeFailed:
-		return "派生图生成失败"
 	}
 	return "请求处理失败"
 }
@@ -1123,6 +1093,21 @@ func hasDotDot(p string) bool {
 	return false
 }
 
+// parseLimit 解析 `?limit=`：缺省用 def；非整数或超出 [1,max] ⇒ invalid_request。
+//
+// ⚠️ 资产列表与文件夹列表的边界不同（200 / 500），但错误形状与解析口径只有这一处。
+func parseLimit(q url.Values, def, max int) (int, *errs.Error) {
+	raw := strings.TrimSpace(q.Get("limit"))
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > max {
+		return 0, errs.New(errs.CodeInvalidRequest, map[string]any{"field": "limit", "min": 1, "max": max})
+	}
+	return n, nil
+}
+
 // safeRelPath 判断相对存储路径是否安全（不含 ..、反斜杠、盘符、空段）。
 func safeRelPath(rel string) bool {
 	if rel == "" {
@@ -1140,44 +1125,24 @@ func safeRelPath(rel string) bool {
 }
 
 // contentTypeFor 按扩展名给出 Content-Type（只认白名单类型，其余一律二进制流）。
+//
+// ⚠️ 扩展名 → mime 的表只有 media 一处（R1 的同一份知识）；这里曾经另抄一份，
+//    视频 / 音频（v0.4.0）就漏掉了 ⇒ 托管出来的 `Content-Type` 是 octet-stream，
+//    而 `nosniff` 会让 `<video>` / `<audio>` 拒绝播放。
 func contentTypeFor(rel string) string {
-	switch strings.ToLower(path.Ext(rel)) {
-	case ".jpg", ".jpeg":
-		return "image/jpeg"
-	case ".png":
-		return "image/png"
-	case ".gif":
-		return "image/gif"
-	case ".webp":
-		return "image/webp"
-	case ".pdf":
-		return "application/pdf"
-	case ".doc":
-		return "application/msword"
-	case ".docx":
-		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-	case ".xls":
-		return "application/vnd.ms-excel"
-	case ".xlsx":
-		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	if mime, ok := media.MimeByExt(path.Ext(rel)); ok {
+		return mime
 	}
 	return "application/octet-stream"
 }
 
 // isDocumentContentType 判断是否为需要强制下载的文档类型。
 //
-// ⚠️ 只覆盖 contentTypeFor 会返回的文档类型：图片 / 视频 / 音频必须保持内联
-//    （面板要直接 <img>/<video>/<audio> 预览），不能一刀切。
+// ⚠️ 「哪些是文档」由 model.KindOf 一处推导：图片 / 视频 / 音频必须保持内联
+//    （面板要直接 <img>/<video>/<audio> 预览），不能一刀切；
+//    octet-stream（未识别的扩展名）也不该被强制下载。
 func isDocumentContentType(ct string) bool {
-	switch ct {
-	case "application/pdf",
-		"application/msword",
-		"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-		"application/vnd.ms-excel",
-		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
-		return true
-	}
-	return false
+	return ct != "application/octet-stream" && model.KindOf(ct) == model.KindDocument
 }
 
 // isTooLarge 判断错误是不是请求体超限。

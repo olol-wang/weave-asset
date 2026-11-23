@@ -3,7 +3,6 @@ package media
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 )
 
 // EXIF 剥离（保留字节口径）。
@@ -16,12 +15,13 @@ import (
 //
 // 覆盖：JPEG 的 APP1（payload 以 "Exif\0\0" 开头）、PNG 的 eXIf chunk、WebP 的 RIFF EXIF chunk。
 // 其余格式（如 GIF）没有 EXIF ⇒ 原样返回。
+//
+// ⚠️ 三种操作（剥离 / 是否存在 / 取图像数据）共用下面的遍历器：
+//    以前每个格式各写 2–3 份段遍历，边界检查彼此已经不一致，
+//    补一条解析规则要记得改三处。
 
 // exifPayloadMarker 是 EXIF 数据的起始标记（APP1 payload 的前 6 字节）。
 var exifPayloadMarker = []byte("Exif\x00\x00")
-
-// ErrNotEXIF 表示该文件不承载 EXIF（或格式不支持剥离）。
-var ErrNotEXIF = errors.New("media: 该文件不含 EXIF")
 
 // StripEXIF 剥离 EXIF 并返回新字节。
 //
@@ -41,29 +41,40 @@ func StripEXIF(data []byte, mime string) ([]byte, error) {
 	}
 }
 
-// stripJPEGEXIF 摘掉 JPEG 里的 APP1/Exif 段。
-func stripJPEGEXIF(data []byte) ([]byte, error) {
-	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
-		return data, nil
-	}
-	out := make([]byte, 0, len(data))
-	out = append(out, data[0], data[1]) // SOI
+// ---------------------------------------------------------------------------
+// JPEG
+// ---------------------------------------------------------------------------
 
+// jpegSegment 描述 JPEG 的一个段。
+type jpegSegment struct {
+	marker     byte
+	start, end int
+	// payloadStart 是段载荷的起点（无长度字段的标记等于 end）。
+	payloadStart int
+	// tail=true 表示这一段一直延伸到文件末尾（SOS / EOI / 无法继续解析）。
+	tail bool
+}
+
+// walkJPEG 从头遍历 JPEG 段。无法继续解析时把剩余字节作为一个 tail 段交回。
+func walkJPEG(data []byte, fn func(jpegSegment)) {
+	if len(data) < 2 || data[0] != 0xFF || data[1] != 0xD8 {
+		return
+	}
 	pos := 2
 	for pos < len(data) {
 		if data[pos] != 0xFF {
-			// 理论上不该发生；遇到就原样收尾。
-			out = append(out, data[pos:]...)
-			return out, nil
+			// 理论上不该发生；遇到就把剩余字节原样交回。
+			fn(jpegSegment{start: pos, end: len(data), payloadStart: pos, tail: true})
+			return
 		}
-		// 跳过填充的 0xFF。
-		markerStart := pos
+		// 跳过填充的 0xFF；段起点包含它们，保证「未被摘除的字节」一个不丢。
+		start := pos
 		for pos < len(data) && data[pos] == 0xFF {
 			pos++
 		}
 		if pos >= len(data) {
-			out = append(out, data[markerStart:]...)
-			return out, nil
+			fn(jpegSegment{start: start, end: len(data), payloadStart: len(data), tail: true})
+			return
 		}
 		marker := data[pos]
 		pos++ // 指向 marker 字节之后
@@ -71,117 +82,190 @@ func stripJPEGEXIF(data []byte) ([]byte, error) {
 		switch marker {
 		case 0xD8, 0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7:
 			// 无长度字段的标记（SOI / TEM / RSTn）。
-			out = append(out, 0xFF, marker)
+			fn(jpegSegment{marker: marker, start: start, end: pos, payloadStart: pos})
 			continue
-		case 0xDA:
-			// SOS：后面是熵编码数据，整段原样搬运。
-			out = append(out, 0xFF, marker)
-			out = append(out, data[pos:]...)
-			return out, nil
-		case 0xD9:
-			// EOI
-			out = append(out, 0xFF, marker)
-			out = append(out, data[pos:]...)
-			return out, nil
+		case 0xDA, 0xD9:
+			// SOS 之后是熵编码数据，EOI 之后是文件尾：整段原样交回。
+			fn(jpegSegment{marker: marker, start: start, end: len(data), payloadStart: pos, tail: true})
+			return
 		}
 
 		if pos+2 > len(data) {
-			out = append(out, data[markerStart:]...)
-			return out, nil
+			fn(jpegSegment{start: start, end: len(data), payloadStart: pos, tail: true})
+			return
 		}
 		segLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
 		if segLen < 2 || pos+segLen > len(data) {
-			out = append(out, data[markerStart:]...)
-			return out, nil
+			fn(jpegSegment{start: start, end: len(data), payloadStart: pos, tail: true})
+			return
 		}
-		payload := data[pos+2 : pos+segLen]
-		isExif := marker == 0xE1 && bytes.HasPrefix(payload, exifPayloadMarker)
-		if !isExif {
-			out = append(out, data[markerStart:pos+segLen]...)
-		}
+		fn(jpegSegment{marker: marker, start: start, end: pos + segLen, payloadStart: pos + 2})
 		pos += segLen
 	}
-	return out, nil
 }
 
-// stripPNGEXIF 摘掉 PNG 的 eXIf chunk。
-func stripPNGEXIF(data []byte) ([]byte, error) {
-	if len(data) < 8 || !bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}) {
+// stripJPEGEXIF 摘掉 JPEG 里的 APP1/Exif 段。
+//
+// ⚠️ 只在**真的找到** EXIF 段时才分配输出缓冲：没有 EXIF 的原图直接返回原切片
+//    （契约承诺，也是每次上传省下的一次整份拷贝）。
+func stripJPEGEXIF(data []byte) ([]byte, error) {
+	var out []byte
+	copied := 0
+	walkJPEG(data, func(seg jpegSegment) {
+		if seg.marker != 0xE1 || !bytes.HasPrefix(data[seg.payloadStart:seg.end], exifPayloadMarker) {
+			return
+		}
+		if out == nil {
+			out = make([]byte, 0, len(data))
+		}
+		out = append(out, data[copied:seg.start]...)
+		copied = seg.end
+	})
+	if out == nil {
 		return data, nil
 	}
-	out := make([]byte, 0, len(data))
-	out = append(out, data[:8]...) // PNG 签名
+	return append(out, data[copied:]...), nil
+}
 
+// ---------------------------------------------------------------------------
+// PNG
+// ---------------------------------------------------------------------------
+
+// pngChunk 描述一个 PNG chunk。
+type pngChunk struct {
+	start, end int
+	dataStart  int // 载荷起点
+	typ        string
+}
+
+var pngSignature = []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
+
+// walkPNG 遍历 PNG chunk；IEND 或容器损坏时停止（剩余字节不属于任何 chunk）。
+func walkPNG(data []byte, fn func(pngChunk)) {
+	if len(data) < 8 || !bytes.HasPrefix(data, pngSignature) {
+		return
+	}
 	pos := 8
 	for pos+8 <= len(data) {
 		length := int(binary.BigEndian.Uint32(data[pos : pos+4]))
 		if length < 0 || pos+8+length > len(data) {
-			out = append(out, data[pos:]...)
-			return out, nil
+			fn(pngChunk{start: pos, end: len(data), dataStart: pos})
+			return
 		}
-		chunkType := string(data[pos+4 : pos+8])
-		if chunkType != "eXIf" {
-			out = append(out, data[pos:pos+8+length]...)
-		}
+		typ := string(data[pos+4 : pos+8])
+		fn(pngChunk{start: pos, end: pos + 8 + length, dataStart: pos + 8, typ: typ})
 		pos += 8 + length
-		if chunkType == "IEND" {
-			break
+		if typ == "IEND" {
+			return
 		}
 	}
-	if pos < len(data) {
-		out = append(out, data[pos:]...)
+}
+
+// stripPNGEXIF 摘掉 PNG 的 eXIf chunk。没有 eXIf ⇒ 返回原切片。
+func stripPNGEXIF(data []byte) ([]byte, error) {
+	var out []byte
+	copied := 0
+	walkPNG(data, func(c pngChunk) {
+		if c.typ != "eXIf" {
+			return
+		}
+		if out == nil {
+			out = make([]byte, 0, len(data))
+		}
+		out = append(out, data[copied:c.start]...)
+		copied = c.end
+	})
+	if out == nil {
+		return data, nil
 	}
-	return out, nil
+	return append(out, data[copied:]...), nil
+}
+
+// ---------------------------------------------------------------------------
+// WebP（RIFF）
+// ---------------------------------------------------------------------------
+
+// webpChunk 描述一个 RIFF chunk。
+type webpChunk struct {
+	start, end int // end 是载荷结尾（不含 pad）
+	blockEnd   int // 含 pad 的块尾
+	dataStart  int
+	typ        string
+}
+
+// webpEnd 返回 RIFF 声明的容器尾（不超过 len(data)）；头不合法返回 -1。
+func webpEnd(data []byte) int {
+	if len(data) < 12 || !bytes.HasPrefix(data, []byte("RIFF")) || string(data[8:12]) != "WEBP" {
+		return -1
+	}
+	end := 8 + int(binary.LittleEndian.Uint32(data[4:8]))
+	if end > len(data) {
+		end = len(data)
+	}
+	return end
+}
+
+// walkWebP 遍历 WebP 的 RIFF chunk；容器损坏时停止。
+func walkWebP(data []byte, fn func(webpChunk)) {
+	end := webpEnd(data)
+	if end < 0 {
+		return
+	}
+	pos := 12
+	for pos+8 <= end {
+		typ := string(data[pos : pos+4])
+		size := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
+		if size < 0 || pos+8+size > end {
+			fn(webpChunk{start: pos, end: end, blockEnd: end, dataStart: pos})
+			return
+		}
+		chunkEnd := pos + 8 + size
+		blockEnd := chunkEnd
+		if size%2 == 1 && chunkEnd+1 <= end {
+			// RIFF 的 chunk 按**偶数字节**对齐：奇数长度的载荷后面有 1 个 pad 字节。
+			blockEnd = chunkEnd + 1
+		}
+		fn(webpChunk{start: pos, end: chunkEnd, blockEnd: blockEnd, dataStart: pos + 8, typ: typ})
+		pos = blockEnd
+	}
 }
 
 // stripWebPEXIF 摘掉 WebP（RIFF）的 EXIF chunk。
 //
 // 还要同步：① RIFF 长度字段；② VP8X 的 EXIF 标志位（bit 3）。
 // ⚠️ 这两处都是**容器元数据**，不属于图像数据（VP8/VP8L 块原样保留）。
+// 没有 EXIF chunk ⇒ 返回原切片。
 func stripWebPEXIF(data []byte) ([]byte, error) {
-	if len(data) < 12 || !bytes.HasPrefix(data, []byte("RIFF")) || string(data[8:12]) != "WEBP" {
+	end := webpEnd(data)
+	if end < 0 {
 		return data, nil
 	}
-	riffSize := int(binary.LittleEndian.Uint32(data[4:8]))
-	end := 8 + riffSize
-	if end > len(data) {
-		end = len(data)
+	var out []byte
+	copied := 0
+	removed := false
+	walkWebP(data, func(c webpChunk) {
+		if c.typ != "EXIF" {
+			return
+		}
+		removed = true
+		if out == nil {
+			out = make([]byte, 0, len(data))
+		}
+		out = append(out, data[copied:c.start]...)
+		copied = c.blockEnd
+	})
+	if !removed {
+		return data, nil
 	}
+	out = append(out, data[copied:end]...)
 
-	out := make([]byte, 0, len(data))
-	out = append(out, data[0:12]...) // "RIFF" + size + "WEBP"
-
-	pos := 12
-	for pos+8 <= end {
-		chunkType := string(data[pos : pos+4])
-		chunkSize := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
-		if chunkSize < 0 || pos+8+chunkSize > end {
-			// 容器已损坏 ⇒ 原样收尾。
-			out = append(out, data[pos:end]...)
-			break
+	// 清掉 VP8X 的 EXIF 标志位（bit 3）。在原缓冲上第二次遍历即可 ——
+	// 只有 EXIF chunk 被摘掉，VP8X 的位置在输出里可以重新定位。
+	walkWebP(out, func(c webpChunk) {
+		if c.typ == "VP8X" && c.dataStart < c.end {
+			out[c.dataStart] &^= 0x08
 		}
-		chunkEnd := pos + 8 + chunkSize
-		blockEnd := chunkEnd
-		if chunkSize%2 == 1 && chunkEnd+1 <= end {
-			// RIFF 的 chunk 按**偶数字节**对齐：奇数长度的载荷后面有 1 个 pad 字节。
-			blockEnd = chunkEnd + 1
-		}
-		if chunkType != "EXIF" {
-			// 头部 ＋ 载荷原样搬运（pad 字节也原样带上）。
-			out = append(out, data[pos:chunkEnd]...)
-			if chunkType == "VP8X" && chunkSize >= 1 {
-				// 清掉 VP8X 的 EXIF 标志位（bit 3）。
-				out[len(out)-chunkSize] &^= 0x08
-			}
-			if blockEnd > chunkEnd {
-				out = append(out, data[chunkEnd:blockEnd]...)
-			}
-		}
-		pos = blockEnd
-	}
-	if pos < end {
-		out = append(out, data[pos:end]...)
-	}
+	})
 	// 修正 RIFF 长度字段。
 	if len(out) >= 8 {
 		binary.LittleEndian.PutUint32(out[4:8], uint32(len(out)-8))
@@ -189,72 +273,39 @@ func stripWebPEXIF(data []byte) ([]byte, error) {
 	return out, nil
 }
 
+// ---------------------------------------------------------------------------
+// 断言辅助
+// ---------------------------------------------------------------------------
+
 // ContainsEXIF 判断字节里是否还带 EXIF 数据。
 //
 // 用于契约向量的断言（剥离后应当没有 EXIF）。
 func ContainsEXIF(data []byte, mime string) bool {
 	switch mime {
 	case "image/jpeg":
-		// 找 APP1 段且 payload 以 "Exif\0\0" 开头。
-		pos := 2
-		for pos+4 <= len(data) {
-			if data[pos] != 0xFF {
-				return false
+		found := false
+		walkJPEG(data, func(seg jpegSegment) {
+			if seg.marker == 0xE1 && bytes.HasPrefix(data[seg.payloadStart:seg.end], exifPayloadMarker) {
+				found = true
 			}
-			for pos < len(data) && data[pos] == 0xFF {
-				pos++
-			}
-			if pos >= len(data) {
-				return false
-			}
-			marker := data[pos]
-			pos++
-			if marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
-				continue
-			}
-			if marker == 0xDA || marker == 0xD9 {
-				return false
-			}
-			if pos+2 > len(data) {
-				return false
-			}
-			segLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
-			if segLen < 2 || pos+segLen > len(data) {
-				return false
-			}
-			if marker == 0xE1 && bytes.HasPrefix(data[pos+2:pos+segLen], exifPayloadMarker) {
-				return true
-			}
-			pos += segLen
-		}
-		return false
+		})
+		return found
 	case "image/png":
-		pos := 8
-		for pos+8 <= len(data) {
-			length := int(binary.BigEndian.Uint32(data[pos : pos+4]))
-			if pos+8+length > len(data) {
-				return false
+		found := false
+		walkPNG(data, func(c pngChunk) {
+			if c.typ == "eXIf" {
+				found = true
 			}
-			if string(data[pos+4:pos+8]) == "eXIf" {
-				return true
-			}
-			pos += 8 + length
-		}
-		return false
+		})
+		return found
 	case "image/webp":
-		pos := 12
-		for pos+8 <= len(data) {
-			chunkType := string(data[pos : pos+4])
-			chunkSize := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
-			if pos+8+chunkSize > len(data) {
-				return false
+		found := false
+		walkWebP(data, func(c webpChunk) {
+			if c.typ == "EXIF" {
+				found = true
 			}
-			if chunkType == "EXIF" {
-				return true
-			}
-			pos += 8 + chunkSize + chunkSize%2
-		}
-		return false
+		})
+		return found
 	}
 	return false
 }
@@ -277,33 +328,20 @@ func ImageDataOf(data []byte, mime string) []byte {
 		return nil
 	case "image/png":
 		var out []byte
-		pos := 8
-		for pos+8 <= len(data) {
-			length := int(binary.BigEndian.Uint32(data[pos : pos+4]))
-			if pos+8+length > len(data) {
-				break
+		walkPNG(data, func(c pngChunk) {
+			if c.typ == "IDAT" {
+				out = append(out, data[c.dataStart:c.end]...)
 			}
-			if string(data[pos+4:pos+8]) == "IDAT" {
-				out = append(out, data[pos+8:pos+8+length]...)
-			}
-			pos += 8 + length
-		}
+		})
 		return out
 	case "image/webp":
 		var out []byte
-		pos := 12
-		for pos+8 <= len(data) {
-			chunkType := string(data[pos : pos+4])
-			chunkSize := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
-			if pos+8+chunkSize > len(data) {
-				break
-			}
-			switch chunkType {
+		walkWebP(data, func(c webpChunk) {
+			switch c.typ {
 			case "VP8 ", "VP8L", "ALPH":
-				out = append(out, data[pos+8:pos+8+chunkSize]...)
+				out = append(out, data[c.dataStart:c.end]...)
 			}
-			pos += 8 + chunkSize + chunkSize%2
-		}
+		})
 		return out
 	}
 	return nil
