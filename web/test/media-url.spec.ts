@@ -31,6 +31,15 @@ describe('媒体 URL · 白名单（isAcceptableMediaPath）', () => {
     expect(isAcceptableMediaPath('///evil.example/a.png')).toBe(false)
   })
 
+  it('挡掉反斜杠 / 控制字符绕过（WHATWG URL 把 \\ 当 /、删 tab/换行 ⇒ 协议相对）', () => {
+    // ocr 全仓扫描 C3：这两个形态曾通过白名单，node 实测解析到第三方域。
+    expect(isAcceptableMediaPath('/\\evil.example/a.png')).toBe(false)
+    expect(isAcceptableMediaPath('/\t/evil.example/a.png')).toBe(false)
+    expect(isAcceptableMediaPath('/\n/evil.example/a.png')).toBe(false)
+    expect(isAcceptableMediaPath('/media/a.png\t')).toBe(false)
+    expect(isAcceptableMediaPath('https://cdn.example\\evil.example/a.png')).toBe(false)
+  })
+
   it('空串不接受', () => {
     expect(isAcceptableMediaPath('')).toBe(false)
   })
@@ -51,6 +60,8 @@ describe('媒体 URL · 解析（resolveMediaUrl）', () => {
     expect(resolveMediaUrl('javascript:alert(1)', '/api/v1', ORIGIN)).toBe(MEDIA_FALLBACK)
     expect(resolveMediaUrl('//evil.example/a.png', '/api/v1', ORIGIN)).toBe(MEDIA_FALLBACK)
     expect(resolveMediaUrl('', '/api/v1', ORIGIN)).toBe(MEDIA_FALLBACK)
+    expect(resolveMediaUrl('/\\evil.example/a.png', '/api/v1', ORIGIN)).toBe(MEDIA_FALLBACK)
+    expect(resolveMediaUrl('/\t/evil.example/a.png', '/api/v1', ORIGIN)).toBe(MEDIA_FALLBACK)
   })
 
   it('baseUrl 畸形时也不抛（降级成 about:blank）', () => {

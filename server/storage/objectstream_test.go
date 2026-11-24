@@ -114,3 +114,54 @@ func TestNewFileInfoShape(t *testing.T) {
 }
 
 func timeZero() time.Time { return time.Unix(0, 0).UTC() }
+
+// earlyEOFBody 返回数据的同时就报 EOF（模拟服务端提前收尾）。
+type earlyEOFBody struct {
+	data string
+	pos  int
+}
+
+func (b *earlyEOFBody) Read(p []byte) (int, error) {
+	if b.pos >= len(b.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, b.data[b.pos:])
+	b.pos += n
+	return n, io.EOF
+}
+
+func (b *earlyEOFBody) Close() error { return nil }
+
+// TestObjectStreamEarlyEOFReopens：服务端提前收尾时不能把 io.EOF 透传给调用方，
+// 否则 io.ReadAll 把截断流当完整（ocr 全仓扫描 H1）；应藏起 EOF 触发重开读满。
+func TestObjectStreamEarlyEOFReopens(t *testing.T) {
+	var opens []int64
+	s := storage.NewObjectStream(10, func(off int64) (io.ReadCloser, error) {
+		opens = append(opens, off)
+		end := off + 3
+		if end > 10 {
+			end = 10
+		}
+		return &earlyEOFBody{data: "0123456789"[off:end]}, nil
+	})
+	got, err := io.ReadAll(s)
+	if err != nil {
+		t.Fatalf("ReadAll 应经重开读满: %v", err)
+	}
+	if string(got) != "0123456789" {
+		t.Fatalf("读到 %q，期望完整 10 字节（截断不得被当完整）", got)
+	}
+	if len(opens) < 2 {
+		t.Fatalf("期望多次重开，实际 %v", opens)
+	}
+}
+
+// TestObjectStreamZeroProgressEarlyEOF：重开也拿不到字节 ⇒ 报错而不是空转重试。
+func TestObjectStreamZeroProgressEarlyEOF(t *testing.T) {
+	s := storage.NewObjectStream(10, func(int64) (io.ReadCloser, error) {
+		return &earlyEOFBody{data: ""}, nil
+	})
+	if _, err := io.ReadAll(s); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("期望 ErrUnexpectedEOF，实际 %v", err)
+	}
+}

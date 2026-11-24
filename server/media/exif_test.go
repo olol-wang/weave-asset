@@ -10,6 +10,9 @@ package media_test
 import (
 	"bytes"
 	"encoding/binary"
+	"hash/crc32"
+	"image"
+	"image/png"
 	"os"
 	"testing"
 
@@ -78,4 +81,62 @@ func webpChunkRange(t *testing.T, data []byte, want string) (int, int) {
 	}
 	t.Fatalf("样本里找不到 %s chunk", want)
 	return 0, 0
+}
+
+// pngBlock 造一个 PNG chunk（含 CRC），与 derive_test 同口径。
+func pngBlock(typ string, data []byte) []byte {
+	out := make([]byte, 0, len(data)+12)
+	var length [4]byte
+	binary.BigEndian.PutUint32(length[:], uint32(len(data)))
+	out = append(out, length[:]...)
+	out = append(out, typ...)
+	out = append(out, data...)
+	crc := crc32.NewIEEE()
+	_, _ = crc.Write([]byte(typ))
+	_, _ = crc.Write(data)
+	var sum [4]byte
+	binary.BigEndian.PutUint32(sum[:], crc.Sum32())
+	return append(out, sum[:]...)
+}
+
+// TestStripPNGEXIF 守 PNG 的隐私契约：eXIf 必须整块（含 CRC）摘掉且图像数据逐字节不变。
+// 旧实现 walkPNG 步进漏 4 字节 CRC ⇒ IHDR 之后解析即坏、eXIf 永远找不到（ocr 全仓扫描 C2）；
+// 此前 testdata 没有 PNG EXIF 夹具，门禁因此一直绿。
+func TestStripPNGEXIF(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatalf("编 PNG 失败: %v", err)
+	}
+	plain := buf.Bytes()
+	// 在 IHDR 之后（签名 8 + IHDR 块 25 = 33）插入 eXIf。
+	exif := pngBlock("eXIf", []byte("Exif\x00\x00II*\x00\x08\x00\x00\x00\x00\x00"))
+	orig := append([]byte{}, plain[:33]...)
+	orig = append(orig, exif...)
+	orig = append(orig, plain[33:]...)
+
+	if !media.ContainsEXIF(orig, "image/png") {
+		t.Fatal("前提不成立：构造样本应带 eXIf —— 此处红说明 walker 仍走不到 IHDR 之后")
+	}
+	stripped, err := media.StripEXIF(orig, "image/png")
+	if err != nil {
+		t.Fatalf("剥离失败: %v", err)
+	}
+	if media.ContainsEXIF(stripped, "image/png") {
+		t.Fatal("剥离后仍带 EXIF")
+	}
+	if !bytes.Equal(stripped, plain) {
+		t.Fatal("剥离结果应与无 eXIf 原图逐字节一致（CRC 一并摘除，无孤儿字节）")
+	}
+	if !bytes.Equal(media.ImageDataOf(stripped, "image/png"), media.ImageDataOf(orig, "image/png")) {
+		t.Fatal("R7：剥离改动了 IDAT 图像数据")
+	}
+	if _, err := png.Decode(bytes.NewReader(stripped)); err != nil {
+		t.Fatalf("剥离后的 PNG 不可解码（孤儿 CRC？）: %v", err)
+	}
+
+	// 没有 eXIf ⇒ 原样返回（契约：不分配、不拷贝）。
+	same, err := media.StripEXIF(plain, "image/png")
+	if err != nil || !bytes.Equal(same, plain) {
+		t.Fatalf("无 eXIf 的 PNG 应原样返回: %v", err)
+	}
 }

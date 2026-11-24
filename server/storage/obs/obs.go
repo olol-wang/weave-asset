@@ -173,10 +173,20 @@ func (d *Driver) List(ctx context.Context, prefix string) ([]string, error) {
 		for _, obj := range res.Contents {
 			out = append(out, obj.Key)
 		}
-		if !res.IsTruncated || res.NextMarker == "" {
+		if !res.IsTruncated {
 			return out, nil
 		}
-		marker = res.NextMarker
+		// V1 分页在不带 delimiter 时 NextMarker 可能为空 ⇒ 用本页最后一个 key
+		// 续标；否则 IsTruncated=true 会被当成列举完成，静默返回部分列表
+		// （ocr 全仓扫描 H4）。空页又截断 ⇒ 报错而不是死循环或假完成。
+		next := res.NextMarker
+		if next == "" {
+			if len(res.Contents) == 0 {
+				return nil, fmt.Errorf("obs: 列举 %q 截断但无 marker 且本页为空", prefix)
+			}
+			next = res.Contents[len(res.Contents)-1].Key
+		}
+		marker = next
 	}
 }
 

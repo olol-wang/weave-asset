@@ -143,6 +143,26 @@ func TestGenerateMaxPixelsOption(t *testing.T) {
 	}
 }
 
+// TestGenerateGatesTargetPixels 守目标侧像素闸：细长图源图能过源闸，
+// 但 targetH = sh*tier/sw 可达数十亿 ⇒ 不设闸 NewRGBA 直接 OOM（ocr 全仓扫描 C1）。
+func TestGenerateGatesTargetPixels(t *testing.T) {
+	// 1×400 = 400 像素过源闸；tier=320 ⇒ targetH=128000，320×128000 远超 400。
+	_, err := derive.Generate(context.Background(), pngOf(t, 1, 400), "image/png", 1,
+		derive.Options{NoUpscale: false, MaxPixels: 400})
+	if !errors.Is(err, derive.ErrTooManyPixels) {
+		t.Fatalf("期望目标侧 ErrTooManyPixels，实际 %v —— 若 nil/解码错误说明目标闸缺失", err)
+	}
+	// 正常长宽比 + 同口径闸 ⇒ 正常生成（闸不误伤）。
+	out, err := derive.Generate(context.Background(), pngOf(t, 400, 300), "image/png", 400,
+		derive.Options{NoUpscale: true, MaxPixels: 400 * 300})
+	if err != nil {
+		t.Fatalf("正常图不应被目标闸拒: %v", err)
+	}
+	if len(out) != 1 || out[0].Width != 320 {
+		t.Fatalf("期望 320 一档，实际 %+v", widths(out))
+	}
+}
+
 func TestGenerateWebPToPNG(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "spec", "testdata", "webp.webp"))
 	if err != nil {

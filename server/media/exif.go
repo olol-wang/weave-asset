@@ -147,6 +147,7 @@ func stripJPEGEXIF(data []byte) ([]byte, error) {
 // pngChunk 描述一个 PNG chunk。
 type pngChunk struct {
 	start, end int
+	blockEnd   int // 含 CRC 的块尾（摘除整块时用；end 仍是载荷尾，R7 比对不含 CRC）
 	dataStart  int // 载荷起点
 	typ        string
 }
@@ -158,14 +159,18 @@ func walkPNG(data []byte, fn func(pngChunk)) {
 	}
 	pos := 8
 	for pos+8 <= len(data) {
-		length := int(binary.BigEndian.Uint32(data[pos : pos+4]))
-		if length < 0 || pos+8+length > len(data) {
-			fn(pngChunk{start: pos, end: len(data), dataStart: pos})
+		// chunk = length(4) + type(4) + data(length) + CRC(4)：步进必须含 CRC，
+		// 否则下一轮把上一块的 CRC 当 length 解析，IHDR 之后全部失配 ⇒ eXIf 永远找不到。
+		// 用 int64 做边界算术：32 位 int 上 pos+12+length 会溢出绕过检查。
+		length := int64(binary.BigEndian.Uint32(data[pos : pos+4]))
+		if int64(pos)+12+length > int64(len(data)) {
+			fn(pngChunk{start: pos, end: len(data), blockEnd: len(data), dataStart: pos})
 			return
 		}
 		typ := string(data[pos+4 : pos+8])
-		fn(pngChunk{start: pos, end: pos + 8 + length, dataStart: pos + 8, typ: typ})
-		pos += 8 + length
+		end := pos + 8 + int(length)
+		fn(pngChunk{start: pos, end: end, blockEnd: end + 4, dataStart: pos + 8, typ: typ})
+		pos = end + 4
 		if typ == "IEND" {
 			return
 		}
@@ -177,7 +182,8 @@ func stripPNGEXIF(data []byte) ([]byte, error) {
 	var ranges [][2]int
 	walkPNG(data, func(c pngChunk) {
 		if c.typ == "eXIf" {
-			ranges = append(ranges, [2]int{c.start, c.end})
+			// 整块摘除（含 CRC）：只摘载荷会留下 4 字节孤儿 CRC，产出损坏的 PNG。
+			ranges = append(ranges, [2]int{c.start, c.blockEnd})
 		}
 	})
 	return stripRanges(data, len(data), ranges), nil

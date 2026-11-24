@@ -109,6 +109,42 @@ func newStubDriver(t *testing.T, cfg Config, tweak func(*stubOBS)) (*Driver, *st
 	return newWithClient(client, cfg), stub
 }
 
+// TestListPaginatesWithoutNextMarker 守 V1 分页：截断但 NextMarker 为空时须用本页
+// 最后一个 key 续标；旧实现把它当列举完成，静默返回部分列表（ocr 全仓扫描 H4）。
+func TestListPaginatesWithoutNextMarker(t *testing.T) {
+	var markers []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		marker := r.URL.Query().Get("marker")
+		markers = append(markers, marker)
+		var b strings.Builder
+		b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>` + testBucket + `</Name><MaxKeys>1000</MaxKeys>`)
+		if marker == "" {
+			b.WriteString(`<IsTruncated>true</IsTruncated><Contents><Key>a</Key><Size>1</Size></Contents><Contents><Key>b</Key><Size>1</Size></Contents>`)
+		} else {
+			b.WriteString(`<IsTruncated>false</IsTruncated><Contents><Key>c</Key><Size>1</Size></Contents>`)
+		}
+		b.WriteString(`</ListBucketResult>`)
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(b.String()))
+	}))
+	t.Cleanup(ts.Close)
+	client, err := sdkobs.New("id", "secret", ts.URL, sdkobs.WithPathStyle(true))
+	if err != nil {
+		t.Fatalf("建客户端: %v", err)
+	}
+	drv := newWithClient(client, Config{Bucket: testBucket, CacheControl: testCacheControl})
+	got, err := drv.List(context.Background(), "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if strings.Join(got, ",") != "a,b,c" {
+		t.Fatalf("期望完整 a,b,c（NextMarker 空时用末 key 续标），实际 %v", got)
+	}
+	if len(markers) != 2 || markers[1] != "b" {
+		t.Fatalf("第二页应以 marker=b 续标，实际 %v", markers)
+	}
+}
+
 // newHarness 指向 stub 端点，并把可选能力的观察点（固化头 / Range / 直取地址）交给一致性套件。
 //
 // ⚠️ 用 WithPathStyle：请求落到 `127.0.0.1:PORT/<bucket>/<key>`，

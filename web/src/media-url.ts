@@ -30,6 +30,10 @@ export const MEDIA_FALLBACK = 'about:blank'
  */
 export function isAcceptableMediaPath(path: string): boolean {
   if (!path) return false
+  // ⚠️ WHATWG URL 对 special scheme 把 `\` 当 `/`、并直接删除 tab/换行 ⇒
+  //    `/\evil.example/a.png`、`/<tab>/evil.example/...` 会解析成协议相对 URL
+  //    打到第三方域（ocr 全仓扫描 C3，node 实证）。先拒这些字符再判形态。
+  if (/[\\\t\n\r]/.test(path)) return false
   if (/^https?:\/\//i.test(path)) return true
   return path.startsWith('/') && !path.startsWith('//')
 }

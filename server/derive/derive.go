@@ -46,7 +46,7 @@ const JPEGQuality = 85
 // 再往上就只剩 OOM 一条路。调用方可以按自己的机器放宽/收紧（Options.MaxPixels）。
 const DefaultMaxPixels = 4000 * 4000
 
-// ErrTooManyPixels 表示源图声明的像素数超过上限（**在解码之前**就被拒）。
+// ErrTooManyPixels 表示像素数超过上限（源图在**解码之前**拒；目标尺寸在**分配之前**拒）。
 //
 // ⚠️ 单独一个哨兵而不是普通错误：调用方要把「图太大」与「图坏了」分开处置
 // （前者是配置问题、后者是数据问题），而且它证明闸确实跑在 decode 前面。
@@ -129,11 +129,17 @@ func Generate(ctx context.Context, source []byte, mime string, srcWidth int, opt
 		if opts.NoUpscale && sw <= tier {
 			continue
 		}
-		targetH := sh * tier / sw
+		// 目标侧同样要闸：细长图（如 1×16M）源图能过闸，但 targetH = sh*tier/sw
+		// 可达数十亿 ⇒ 不设闸 NewRGBA 会直接 OOM。用 int64 相乘：32 位 int 上
+		// sh*tier 溢出成负数会被 targetH<1 静默钳成 1，产出错误尺寸而不是报错。
+		targetH := int64(sh) * int64(tier) / int64(sw)
 		if targetH < 1 {
 			targetH = 1
 		}
-		dst := image.NewRGBA(image.Rect(0, 0, tier, targetH))
+		if int64(tier)*targetH > int64(limit) {
+			return nil, ErrTooManyPixels
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, tier, int(targetH)))
 		draw.CatmullRom.Scale(dst, dst.Bounds(), img, bounds, draw.Over, nil)
 
 		ext, outMime, encoded, err := encode(dst, mime, opts)

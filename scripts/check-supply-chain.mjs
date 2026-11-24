@@ -53,11 +53,19 @@ function read(rel) {
   return readFileSync(join(ROOT, rel), 'utf8')
 }
 
-/** `1.2.3` → [1,2,3]；拿不到三段数字返回 null（`latest` / `*` 之类无法断言）。 */
+/** `1.2.3` → [1,2,3]；拿不到三段数字返回 null（`latest` / `*` 之类无法断言）。
+ *  ⚠️ 预发布版（`1.27.4-rc.1`）返回 null：修复通常只在正式版，rc 未必含补丁，
+ *  当成已修复是安全门禁漏报（ocr 全仓扫描 H2）。lockfile 的 `4.1.12(@types/node@…)`
+ *  后缀以 `(` 开头，不受影响。 */
 function triple(version) {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? '').trim())
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(.*)$/.exec(String(version ?? '').trim())
+  if (!m || m[4].startsWith('-')) return null
+  return [Number(m[1]), Number(m[2]), Number(m[3])]
 }
+
+// 自证：预发布版不得被当作已修复版本（删掉上面的 '-' 拒绝即红）。
+console.assert(triple('1.27.4-rc.1') === null, 'triple() 必须拒绝预发布版')
+console.assert(triple('4.1.12(@types/node@24)') !== null, 'lockfile 括号后缀仍要能解析')
 
 function atLeast(actual, floor) {
   const a = triple(actual)
@@ -127,7 +135,9 @@ if (imageTag == null) {
     `tag 缺 patch 段（浮动 tag 会在下次重建时漂移）；改成 golang:${FLOORS.go.min}-alpine 这类具体 patch`,
   )
 } else {
-  check(`构建镜像（golang:${imageTag}）`, imageTag, FLOORS.go, '把 Dockerfile 的 golang tag 改成具体 patch 版本')
+  // golang tag 约定是 <版本>[-<发行变体>]（如 1.27.4-alpine3.22）：变体不是 semver
+  // 预发布，比较前剥掉；triple() 仍拒 rc/beta 这类真预发布（ocr 全仓扫描 H2）。
+  check(`构建镜像（golang:${imageTag}）`, imageTag.split('-')[0], FLOORS.go, '把 Dockerfile 的 golang tag 改成具体 patch 版本')
 }
 
 // ── 3. 本机实际生效的工具链（GOTOOLCHAIN=auto 时会按 go.mod 自动切） ────────

@@ -44,9 +44,18 @@ func (o *ObjectStream) Read(p []byte) (int, error) {
 	}
 	n, err := o.body.Read(p)
 	o.pos += int64(n)
-	if errors.Is(err, io.EOF) && o.pos < o.size {
-		// 服务端提前收尾：下一次 Read 重开，不把半截当完整。
+	if err != nil {
+		// 出错（含提前 EOF）就关掉这条流，下次 Read 重开，不复用死流。
 		o.closeBody()
+		if errors.Is(err, io.EOF) && o.pos < o.size {
+			// 服务端提前收尾：不能把 io.EOF 透传给调用方 —— io.Copy/ReadAll
+			// 见到 EOF 就停，「下一次 Read 重开」永远不会发生，半截会被当完整。
+			if n > 0 {
+				return n, nil // 藏起这次 EOF，调用方继续读 ⇒ 触发重开
+			}
+			// 重开也拿不到字节 ⇒ 失败而不是空转重试。
+			return 0, io.ErrUnexpectedEOF
+		}
 	}
 	return n, err
 }
