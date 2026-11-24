@@ -1,0 +1,9 @@
+# weave-asset 项目契约（scripts/new-contract.ps1 生成）
+#   ⇒ 混合仓：web/ 为 Vue+vitest，server/ 为 Go；light 档只校验工作区状态，构建/测试命令待确认后补 standard 档
+schema: 1
+name: weave-asset
+kind: unknown
+verify:
+  light:
+    - git status --short
+notes: 混合仓：web/ 为 Vue+vitest，server/ 为 Go；light 档只校验工作区状态，构建/测试命令待确认后补 standard 档

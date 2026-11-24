@@ -45,3 +45,5 @@ web/.npmrc
 *.swp
 .DS_Store
 Thumbs.db
+.dsh/state/
+!.dsh/platform.yml
