@@ -65,6 +65,34 @@ func insertAsset(t *testing.T, st *store.SQLite, id, folder, mime string, create
 	}
 }
 
+// TestMigrateRefusesNewerSchema 守降级保护：更新部署写过的库（user_version 更高）
+// 必须显式拒绝；旧实现会拿旧 DDL 继续跑出不兼容结构（ocr 全仓扫描 H8）。
+func TestMigrateRefusesNewerSchema(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "newer.db")
+	st, err := store.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatalf("建库失败: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("关库失败: %v", err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("开裸库失败: %v", err)
+	}
+	if _, err := raw.ExecContext(ctx, `PRAGMA user_version = 99`); err != nil {
+		t.Fatalf("写更新版本失败: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("关裸库失败: %v", err)
+	}
+
+	if _, err := store.OpenSQLite(ctx, path); err == nil {
+		t.Fatal("更新 schema 的库应被拒绝，旧代码会拿旧 DDL 继续跑")
+	}
+}
+
 // TestMigrateLegacySchemaKeepsData 是老库升级的回归测试。
 //
 // ⚠️ 这条是**必须**的：老库上 `CREATE TABLE IF NOT EXISTS assets` 是 no-op，

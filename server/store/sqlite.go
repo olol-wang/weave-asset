@@ -196,6 +196,11 @@ func (s *SQLite) migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if version > schemaVersion {
+		// 降级保护：更新部署写过的库不能拿旧 DDL 继续跑（ocr 全仓扫描 H8）。
+		// 显式失败而不是静默迁移出不兼容结构；升级二进制或恢复备份。
+		return fmt.Errorf("store: migrate: 库 schema 版本 %d 比本二进制支持的 %d 更新；拒绝跑旧迁移（升级二进制或恢复备份）", version, schemaVersion)
+	}
 	if version < schemaVersion {
 		// v0 ⇒ v1：老库的 assets 没有 folder 列，补上（默认 ''，存量行落在根）。
 		hasFolder, err := hasColumnOn(ctx, tx, "assets", "folder")
