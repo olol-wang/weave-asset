@@ -4,7 +4,7 @@
   补扫 `server/store/sqlite.go` + `web/src/element.ts`（首轮因默认超时/上下文闸缺失）。含工作树改动：否
 - 轮次：1（扫描 + 逐条核验 + 修复批）；工具评估底稿 `.scratch/ocr-pilot-report.md`
 - 门禁：standard 全绿（供应链 9 + 面板 202 + Go 3 + 契约 55 / 变异 37），日志 `.scratch/gate-ocrfix.log`
-- 结论：已收敛（修复批门禁全绿 + 定向断言锁住）；待拍板 4；已知不改 1；误报候选 3（待批准登记）
+- 结论：已收敛（修复批门禁全绿 + 定向断言锁住）；待拍板 0（4 项均按默认批准销账）；已知不改 1；误报登记 3（已批准）
 - 运行统计：首轮 10.35M tokens（72% 缓存）/ 44m49s / 604 工具调用；补扫 1.05M / 13m47s
 
 ## 第 1 轮：全仓扫描 + 核验
@@ -34,6 +34,7 @@
 |---|---|---|
 | C1、C2、C3、H1、H2、H4 | 六处修复各带定向断言（含 PNG EXIF 夹具、URL 绕过用例、分页续标用例、预发布自证） | `e363136` |
 | 签核 6 nit | 自证进 failures 真置退出码；Dockerfile 轴拒 rc/beta 变体；obs marker 进展检查 + 测试；错误文案；原切片断言；\r 用例 | `f7a3d8f` |
+| A1（H8） | migrate 拒绝 user_version > schemaVersion 的库 + 回归测试 | `efe3c09` |
 
 ## 独立签核（flow-review）
 
@@ -44,12 +45,12 @@
 修复批插曲：H2 首版误伤 golang tag 的 `-alpine` 发行变体（门禁红），已在调用处剥变体修正，
 `triple()` 保持 semver 预发布严格拒绝 —— 定向 + 全量门禁复绿后提交。
 
-## 待拍板
+## 待拍板（2026-11-24 全部按默认批准，已销账）
 
-- [ ] A1 H8 sqlite migrate 拒更新 schema — 默认：user_version > schemaVersion 时拒绝打开并报明确错误 — 影响面：降级部署从「静默跑旧 DDL」变为「显式失败」 — 回滚：单文件还原
-- [ ] A2 误报登记批准（H3/H6/H7）— 默认：按 REVIEW-BACKBONE §3 写入 `.dsh/state/review-fp.json`（expiresAt 2027-02-24）— 契约要求人批准，不擅自洗白
-- [ ] A3 积压分派（12 high / 101 medium / 49 low 未核验）— 默认：下一轮 flow-audit 增量锚定 e363136 之后，按三类分派逐批过 — 影响面：仅报告与分批修复
-- [ ] A4 ocr 接入技能契约 — 默认：REVIEW-BACKBONE §4 加 ocr scan/review 命令与调参（--concurrency 4~6 --timeout 30，大文件单独 --path），flow-audit §3 加 ocr 扫描轴（缺则回退注明）— 影响面：dsh-skills 仓，另开任务
+- [x] A1 H8 sqlite migrate 拒更新 schema — 已修 `efe3c09`（拒绝打开 + 明确报错 + 回归测试，门禁绿）
+- [x] A2 误报登记批准（H3/H6/H7）— 已写入 `.dsh/state/review-fp.json`（approvedBy: user，expiresAt 2027-02-24）
+- [x] A3 积压分派（12 high / 101 medium / 49 low 未核验）— 留待下轮 flow-audit 增量锚定后分批过，不现在自动启动
+- [x] A4 ocr 接入技能契约 — dsh-skills `0ec792c`：REVIEW-BACKBONE §4 命令与调参、flow-audit §3 扫描轴、FLOW-USAGE 全量盘点配方与坑 10
 
 ## 已知不改
 
@@ -58,3 +59,4 @@
 ## 决策
 
 - 2026-11-24：用户批准修复批（C1/C2/H1-H4 自动修 + C3 按默认拒反斜杠/控制字符）；H3 核验为误报不修。
+- 2026-11-24：A1-A4 全部按默认批准（A1 修 efe3c09 / A2 登记 / A3 留待下轮 / A4 dsh-skills 0ec792c）。
