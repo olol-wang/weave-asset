@@ -36,6 +36,7 @@ describe('媒体 URL · 白名单（isAcceptableMediaPath）', () => {
     expect(isAcceptableMediaPath('/\\evil.example/a.png')).toBe(false)
     expect(isAcceptableMediaPath('/\t/evil.example/a.png')).toBe(false)
     expect(isAcceptableMediaPath('/\n/evil.example/a.png')).toBe(false)
+    expect(isAcceptableMediaPath('/\r/evil.example/a.png')).toBe(false)
     expect(isAcceptableMediaPath('/media/a.png\t')).toBe(false)
     expect(isAcceptableMediaPath('https://cdn.example\\evil.example/a.png')).toBe(false)
   })

@@ -145,6 +145,23 @@ func TestListPaginatesWithoutNextMarker(t *testing.T) {
 	}
 }
 
+// TestListRejectsNonAdvancingMarker：服务端/代理反复回同一页（marker 不前进）⇒ 报错而不是死循环。
+func TestListRejectsNonAdvancingMarker(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>` + testBucket + `</Name><MaxKeys>1000</MaxKeys><IsTruncated>true</IsTruncated><Contents><Key>a</Key><Size>1</Size></Contents></ListBucketResult>`))
+	}))
+	t.Cleanup(ts.Close)
+	client, err := sdkobs.New("id", "secret", ts.URL, sdkobs.WithPathStyle(true))
+	if err != nil {
+		t.Fatalf("建客户端: %v", err)
+	}
+	drv := newWithClient(client, Config{Bucket: testBucket, CacheControl: testCacheControl})
+	if _, err := drv.List(context.Background(), ""); err == nil {
+		t.Fatal("marker 不前进应报错而不是死循环")
+	}
+}
+
 // newHarness 指向 stub 端点，并把可选能力的观察点（固化头 / Range / 直取地址）交给一致性套件。
 //
 // ⚠️ 用 WithPathStyle：请求落到 `127.0.0.1:PORT/<bucket>/<key>`，

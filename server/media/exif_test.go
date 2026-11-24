@@ -134,9 +134,13 @@ func TestStripPNGEXIF(t *testing.T) {
 		t.Fatalf("剥离后的 PNG 不可解码（孤儿 CRC？）: %v", err)
 	}
 
-	// 没有 eXIf ⇒ 原样返回（契约：不分配、不拷贝）。
+	// 没有 eXIf ⇒ 原样返回（契约：不分配、不拷贝）。bytes.Equal 锁不住「不拷贝」，
+	// 再断言同一底层数组（stripRanges 无 range 时返回原切片）。
 	same, err := media.StripEXIF(plain, "image/png")
 	if err != nil || !bytes.Equal(same, plain) {
 		t.Fatalf("无 eXIf 的 PNG 应原样返回: %v", err)
+	}
+	if len(same) == 0 || &same[0] != &plain[0] {
+		t.Fatal("无 eXIf 时返回了拷贝 —— 契约要求原切片（不分配）")
 	}
 }

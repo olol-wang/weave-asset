@@ -186,6 +186,10 @@ func (d *Driver) List(ctx context.Context, prefix string) ([]string, error) {
 			}
 			next = res.Contents[len(res.Contents)-1].Key
 		}
+		// 进展检查：服务端/代理回同一页或末 key 为空串 ⇒ marker 不前进，拒绝死循环。
+		if next == marker {
+			return nil, fmt.Errorf("obs: 列举 %q marker 不前进（%q）", prefix, next)
+		}
 		marker = next
 	}
 }

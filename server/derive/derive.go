@@ -50,7 +50,7 @@ const DefaultMaxPixels = 4000 * 4000
 //
 // ⚠️ 单独一个哨兵而不是普通错误：调用方要把「图太大」与「图坏了」分开处置
 // （前者是配置问题、后者是数据问题），而且它证明闸确实跑在 decode 前面。
-var ErrTooManyPixels = errors.New("derive: 源图像素数超过上限")
+var ErrTooManyPixels = errors.New("derive: 像素数超过上限（源图或目标尺寸）")
 
 // ErrUnsupported 表示不支持的源类型（契约 D1–D3 只覆盖图片）。
 var ErrUnsupported = errors.New("derive: 不支持的派生图源类型")

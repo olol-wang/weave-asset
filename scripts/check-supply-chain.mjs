@@ -63,9 +63,7 @@ function triple(version) {
   return [Number(m[1]), Number(m[2]), Number(m[3])]
 }
 
-// 自证：预发布版不得被当作已修复版本（删掉上面的 '-' 拒绝即红）。
-console.assert(triple('1.27.4-rc.1') === null, 'triple() 必须拒绝预发布版')
-console.assert(triple('4.1.12(@types/node@24)') !== null, 'lockfile 括号后缀仍要能解析')
+
 
 function atLeast(actual, floor) {
   const a = triple(actual)
@@ -136,8 +134,13 @@ if (imageTag == null) {
   )
 } else {
   // golang tag 约定是 <版本>[-<发行变体>]（如 1.27.4-alpine3.22）：变体不是 semver
-  // 预发布，比较前剥掉；triple() 仍拒 rc/beta 这类真预发布（ocr 全仓扫描 H2）。
-  check(`构建镜像（golang:${imageTag}）`, imageTag.split('-')[0], FLOORS.go, '把 Dockerfile 的 golang tag 改成具体 patch 版本')
+  // 预发布，比较前剥掉；但 rc/beta 这类真预发布要拒（ocr 全仓扫描 H2 + 签核 nit）。
+  const [ver, variant] = imageTag.split('-')
+  if (variant && /^(rc|beta|alpha|pre|preview|dev|snapshot|nightly|canary)([.\d]|$)/i.test(variant)) {
+    bad(`构建镜像（golang:${imageTag}）`, imageTag, '预发布 tag 不算已修复（修复通常只在正式版）；改成具体正式 patch')
+  } else {
+    check(`构建镜像（golang:${imageTag}）`, ver, FLOORS.go, '把 Dockerfile 的 golang tag 改成具体 patch 版本')
+  }
 }
 
 // ── 3. 本机实际生效的工具链（GOTOOLCHAIN=auto 时会按 go.mod 自动切） ────────
@@ -205,6 +208,10 @@ if (tinypool.length === 0) {
     check(`传递依赖（pnpm-lock tinypool@${version}）`, version, FLOORS.tinypool, '把依赖它的工具升到不带受影响 tinypool 的版本')
   }
 }
+
+// ── 自证（进 failures ⇒ 真置退出码；console.assert 不置退出码，锁不住）─────────
+if (triple('1.27.4-rc.1') !== null) failures.push('自证失败：triple() 必须拒绝预发布版')
+if (triple('4.1.12(@types/node@24)') === null) failures.push('自证失败：lockfile 括号后缀仍要能解析')
 
 // ── 收尾 ───────────────────────────────────────────────────────────────────
 console.log(lines.join('\n'))
