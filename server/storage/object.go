@@ -79,14 +79,16 @@ func PublicObjectURL(publicBase, key string) (url string, configured bool) {
 //
 // 比有效期少一分钟：刚好相等时，浏览器缓存命中与签名过期会撞在同一秒。
 //
-// ⚠️ 有效期短到一分钟以内时**不能返回 0**：HTTP 层把 0 当成「公开域名 ⇒ 可以按默认策略长期缓存」，
-// 那会让一个马上过期的签名地址被缓存一年，之后每次打开都是裂图。留一半余量即可 ——
-// 宁可多回一次源，也不能让缓存活得比签名久。
+// ⚠️ 有效期短到两分钟以内时取**一半**（而不是 ttl−1m —— 那会在 61 秒上返回 1 秒，几乎不缓存，
+// 且整体不单调）。真正的硬约束是：**正有效期必须返回正数**。HTTP 层把 0 当成「公开域名 ⇒
+// 按默认策略长期缓存」，那会让一个马上过期的签名地址被缓存一年，之后每次打开都是裂图。
+//
+// ttl ≤ 0（配置非法）⇒ 0：驱动构造时已由 SignTTLOrDefault 兜底，这里只是不替调用方编造有效期。
 func SignedURLCacheAge(ttl time.Duration) time.Duration {
 	if ttl <= 0 {
 		return 0
 	}
-	if age := ttl - time.Minute; age > 0 {
+	if age := ttl - time.Minute; age > ttl/2 {
 		return age
 	}
 	return ttl / 2

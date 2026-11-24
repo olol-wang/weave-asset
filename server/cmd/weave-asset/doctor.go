@@ -135,7 +135,7 @@ func checkStorageRoundtrip(ctx context.Context, drv storage.Driver) storage.Audi
 		res.Detail = "写入失败（endpoint / 桶名 / AK 权限？）: " + err.Error()
 		return res
 	}
-	// 兜底清理：下面任何一步失败（含删除本身失败）都不该把探针留在桶里。
+	// 兜底清理：读回失败或字节不一致时把探针删掉；删除本身失败就删不掉（只能如实报红并给出残留 key）。
 	defer func() { _ = drv.Delete(context.Background(), key) }()
 	got, err := storage.ReadAll(ctx, drv, key)
 	if err != nil {
@@ -149,7 +149,7 @@ func checkStorageRoundtrip(ctx context.Context, drv storage.Driver) storage.Audi
 	// ⚠️ 删除要**断言**，不能在 defer 里删了就当通过：Detail 里写着「删除均成功」，
 	//    而 AK 缺 DeleteObject 时写入/读回都可能成功 ⇒ 那会是一条假绿。
 	if err := drv.Delete(context.Background(), key); err != nil {
-		res.Detail = "删除探针失败（AK 缺 DeleteObject？）: " + err.Error()
+		res.Detail = "删除探针失败（AK 缺 DeleteObject？）: " + err.Error() + "；探针 " + key + " 会残留在桶里，请手工删除"
 		return res
 	}
 	res.OK = true

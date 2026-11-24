@@ -34,12 +34,12 @@ Status: accepted（2026-11-23 修订：从「单一驱动可替换」扩到「lo
   真要「未授权拿不到」，只有私有桶签名或 CDN 回源鉴权 —— 而它们与「CDN 缓存命中」物理上互斥，只能选一个。
 - **桶侧配置是部署责任，不是服务责任。** Referer 白名单要在控制台 / CLI 配一次；服务不持有改桶配置的权限。
   不配 = 桶完全公开。
-- **今天由服务在运行时决定的四个响应头，换托管后必须在写入时固化成对象元数据**：
-  `Content-Type`（按扩展名映射）、`X-Content-Type-Options: nosniff`、
-  文档类的 `Content-Disposition: attachment`（拓扑 B 下防止 PDF 在宿主同源内联渲染）、`Cache-Control`。
-  实现上由驱动在 `Put` 时写入，取值与 HTTP 层同源（`media.MimeByExt` / `model.KindOf` /
-  `httpapi.DefaultMediaCacheControl`），否则「本地盘部署」与「对象存储部署」会给浏览器两套语义。
-  （`nosniff` 由桶侧或 CDN 配；对象元数据里没有这个字段。）
+- **今天由服务在运行时决定的响应头，换托管后有三个必须在写入时固化成对象元数据**：
+  `Content-Type`（按扩展名映射）、文档类的 `Content-Disposition: attachment`（拓扑 B 下防止 PDF 在宿主同源内联渲染）、
+  `Cache-Control`。实现上由驱动在 `Put` 时写入，取值与 HTTP 层同源（`media.MimeByExt` / `model.KindOf` /
+  `httpapi.DefaultMediaCacheControl`），否则「本地盘部署」与「对象存储部署」给浏览器两套语义。
+  第四个 `X-Content-Type-Options: nosniff` **不在**对象元数据里（两家都只允许固化上面三个）⇒ 302 部署下
+  只能由 CDN 或反向代理补；没接 CDN 时它缺失（详见 `deploy/object-storage.md` §2.3）。
 - **驱动接口不用改**：新增的是**可选能力** `storage.Redirector`（`MediaURL(rel, …) → url, maxAge`），
   HTTP 层用类型断言探测。本地盘不实现它 ⇒ 继续自己发字节；对象存储实现它 ⇒ 302。
   把它做成 `Driver` 的第 6 个方法就会逼本地盘回答一个它没有答案的问题。

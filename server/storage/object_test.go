@@ -60,7 +60,9 @@ func TestSignedURLCacheAge(t *testing.T) {
 	}{
 		{10 * time.Minute, 9 * time.Minute},
 		{5 * time.Minute, 4 * time.Minute},
-		{90 * time.Second, 30 * time.Second},
+		{3 * time.Minute, 2 * time.Minute},
+		{121 * time.Second, 61 * time.Second},
+		{90 * time.Second, 45 * time.Second},
 		{time.Minute, 30 * time.Second},
 		{time.Second, 500 * time.Millisecond},
 		{0, 0},

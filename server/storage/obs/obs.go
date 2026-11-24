@@ -223,7 +223,7 @@ func (d *Driver) auditACL(ctx context.Context) (storage.AuditFinding, error) {
 	if err != nil {
 		var oe sdkobs.ObsError
 		if errors.As(err, &oe) && (strings.HasPrefix(oe.Status, strconv.Itoa(http.StatusForbidden)) || oe.Code == "AccessDenied") {
-			return storage.AuditFinding{ID: id, Detail: "读桶 ACL 被拒 —— AK 缺 obs:GetBucketAcl（只读即可，不要给写权限）"}, nil
+			return storage.AuditFinding{ID: id, Detail: "读桶 ACL 被拒 —— AK 缺 obs:bucket:GetBucketAcl（只读即可，不要给写权限）"}, nil
 		}
 		return storage.AuditFinding{}, fmt.Errorf("obs: 读桶 ACL: %w", err)
 	}

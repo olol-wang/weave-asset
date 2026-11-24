@@ -4,6 +4,9 @@ dist/
 *.tgz
 coverage/
 
+# DSH 的状态（审计锚点 audit.json、门禁基线、误报登记 —— 本机私有，不入库）
+/.dsh/state/
+
 # Go
 bin/
 *.exe
