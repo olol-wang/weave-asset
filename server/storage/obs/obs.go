@@ -261,6 +261,7 @@ func (d *Driver) auditReferer() storage.AuditFinding {
 	}
 	return storage.AuditFinding{ID: id, Skip: true, Detail: "华为 SDK 未暴露防盗链配置的读取 ⇒ 请在控制台「桶 → 基础配置 → 防盗链」人工核对"}
 }
+
 // mapErr 把「对象不存在」映射成契约里的哨兵（HTTP 层据此给 404）。
 //
 // ⚠️ 华为的 `ObsError.Status` 是**整行状态**（实测 `"404 Not Found"`），不是阿里那种整型状态码

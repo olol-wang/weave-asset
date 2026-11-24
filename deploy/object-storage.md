@@ -184,7 +184,7 @@ ossutil stat oss://<bucket>/2026/11/<ULID>.jpg   # 看 Content-MD5 / ETag（非�
 `govulncheck ./...`。华为 SDK 额外会经 `golang.org/x/net` 带入 idna 与 x/text。
 
 ⚠️ 两家行为一致性不靠人记：`server/storage/drivertest` 里一份用例，三家驱动都跑
-（本地盘跑通用七条，两个对象驱动再加「固化响应头」与「直取地址」两组）。
+（本地盘跑通用七条，两个对象驱动再加「固化响应头」「Seek 后发 Range」与「直取地址」三组）。
 
 桶侧防盗链两家都有：华为在控制台 → 桶 → 基础配置 → **防盗链**，语义与阿里的 Referer 白名单一致
 （包含「允许空 Referer」开关，取舍见 §2.2 的三条边界）。

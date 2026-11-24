@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -66,5 +69,49 @@ func TestCheckNoScriptExecRejectsFakeGreen(t *testing.T) {
 				t.Fatalf("ok = %v，期望 %v（detail=%s）", res.OK, tc.wantOK, res.Detail)
 			}
 		})
+	}
+}
+
+// TestCheckConfiguredStorageSkipsLocalWithoutSideEffect 守「本地盘在**构造驱动之前**跳过」。
+//
+// 旧实现在本地盘上也会先 newDriver ⇒ `storage.NewLocalDisk` 的 MkdirAll 把**生产存储根**建出来。
+// 部署期检查不该有这种副作用：doctor 是诊断命令，不该因为跑了一次就把目录创建出来。
+//
+// 判据是「跳过」＋「目录没被创建」两条：把顺序改回「先构造再判断类型」，下面第二条必须红。
+func TestCheckConfiguredStorageSkipsLocalWithoutSideEffect(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "media-should-not-exist")
+	t.Setenv("WEAVE_ASSET_STORAGE", "local")
+	t.Setenv("WEAVE_ASSET_MEDIA_ROOT", root)
+	// 与本地盘无关的两项清空：别让开发机上的环境变量把 loadConfig 弄红。
+	t.Setenv("WEAVE_ASSET_OSS_SIGN_TTL", "")
+	t.Setenv("WEAVE_ASSET_OBS_SIGN_TTL", "")
+
+	if got := checkConfiguredStorage(context.Background()); len(got) != 0 {
+		t.Fatalf("本地盘不该跑对象存储检查，实际返回 %+v", got)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("doctor 不该创建存储根 %s（os.Stat 得 %v）；跳过判断必须在构造驱动之前", root, err)
+	}
+}
+
+// TestIsLocalStorageMatchesNewDriverDispatch 守「doctor 与 newDriver 共用同一份判定」。
+//
+// 两条路径各写一遍判定时它们会分叉：doctor 认为本地、newDriver 不认为（或反过来），
+// 于是「跳过」与「构造」对不上。大小写与空白都要一致。
+func TestIsLocalStorageMatchesNewDriverDispatch(t *testing.T) {
+	cases := map[string]bool{
+		"":            true, // 未配置 ⇒ 默认本地盘
+		"local":       true,
+		"LOCAL":       true,
+		" localdisk ": true,
+		"localdisk":   true,
+		"oss":         false,
+		"OBS":         false,
+		"s3":          false,
+	}
+	for name, want := range cases {
+		if got := isLocalStorage(name); got != want {
+			t.Errorf("isLocalStorage(%q) = %v，期望 %v", name, got, want)
+		}
 	}
 }
