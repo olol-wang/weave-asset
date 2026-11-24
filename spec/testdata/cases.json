@@ -1020,8 +1020,8 @@
     {
       "id": "dc-bucket-audit",
       "covers": ["R10"],
-      "how": "桶侧自检整体失败（例如读配置被拒）⇒ 失败，并指明缺哪个只读权限。",
-      "note": "与 dc-bucket-acl / dc-bucket-referer 的区别：那两条是**结论**，这条是**自检本身没跑成**。"
+      "how": "桶侧自检本身没跑成（非权限类异常，如网络 / SDK 错误）⇒ 失败，并给出原始原因。权限被拒由 dc-bucket-acl / dc-bucket-referer 各自报红，本条不重复打印。",
+      "note": "与 dc-bucket-acl / dc-bucket-referer 的区别：那两条是**结论**（含权限被拒），这条是**自检本身没跑成**的兜底。"
     }
   ]
 }

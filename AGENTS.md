@@ -54,7 +54,7 @@
 
 ## 提交规范
 
-- 中文 conventional commits：`feat: …` / `fix: …` / `docs: …` / `refactor: …` / `chore: …`。
+- 中文 conventional commits：`feat: …` / `fix: …` / `docs: …` / `refactor: …` / `chore: …` / `test: …`。
 - **改 spec ⇒ 版本号按 `spec/README.md` §5 的语义化规则处理**（patch / minor / major 各有明确含义）。
 - 行尾跟仓库一致（CRLF），提交信息用 `git commit -F <文件>`（避免 PowerShell 的 BOM 问题）。
 
