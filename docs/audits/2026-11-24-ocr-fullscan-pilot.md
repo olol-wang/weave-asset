@@ -33,6 +33,13 @@
 | # | 改了什么 | 提交 |
 |---|---|---|
 | C1、C2、C3、H1、H2、H4 | 六处修复各带定向断言（含 PNG EXIF 夹具、URL 绕过用例、分页续标用例、预发布自证） | `e363136` |
+| 签核 6 nit | 自证进 failures 真置退出码；Dockerfile 轴拒 rc/beta 变体；obs marker 进展检查 + 测试；错误文案；原切片断言；\r 用例 | `f7a3d8f` |
+
+## 独立签核（flow-review）
+
+- 子代理 ocrfix-review，base `33394b3`，只读；**VERDICT: APPROVE**，6 nit 无 blocker（已全修，`f7a3d8f`）。
+- ENGINE: `code=fallback security=security-manual`（unattended 环境拒批 go/pnpm/node 实跑，按规范语义推理）——如实标注，不冒充命令实跑。
+- 证据落盘 `.scratch/flow-ocrfix.md`；nit 修复后定向 + 全量门禁复绿（`.scratch/gate-ocrfix-nits.log`）。
 
 修复批插曲：H2 首版误伤 golang tag 的 `-alpine` 发行变体（门禁红），已在调用处剥变体修正，
 `triple()` 保持 semver 预发布严格拒绝 —— 定向 + 全量门禁复绿后提交。
