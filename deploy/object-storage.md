@@ -100,11 +100,20 @@ ossutil bucket-referer --method put oss://<bucket> \
 | --- | --- |
 | `403 HostForbidden`（`0003-00001404`） | DNS 已指向 OSS，但桶上**没有**绑这个域名（或校验未通过） |
 | `curl: (60) SEC_E_WRONG_PRINCIPAL` | 域名没绑证书 ⇒ HTTPS 用不了（HTTP 能用也不该用） |
+
 ### 2.3 桶侧：访问权限
 
 公有读（配合 §2.2 的 Referer 白名单）。若因合规必须私有，就把 `WEAVE_ASSET_OSS_PUBLIC_BASE` 留空走签名模式 ——
 代价是 302 的 `Location` 每次都变，**CDN 与浏览器都缓存不了**，每张图的首个请求都要回一次源站
 （很小，但服务必须在线；签名有效期一到还会再回一次）。
+
+⚠️ **302 部署下服务不再查存在性**：`/media/…` 一律先回 302，不存在的对象由桶回 404。服务**不**先 `Stat`
+—— 那会让每个请求多一次 HEAD，302 的意义（服务只回几百字节）就没了。只有 `MediaURL` 失败、退回内联托管时，
+404 才由服务判。
+
+⚠️ `X-Content-Type-Options: nosniff` 不在对象元数据里（两家都只允许固化 `Content-Type` / `Cache-Control` /
+`Content-Disposition`）⇒ 302 部署下这个头**只能由 CDN 或反向代理补**；没接 CDN 时它缺失，浏览器按桶返回的
+`Content-Type` 渲染（内容类型在写入时已按扩展名固化，风险主要落在未知类型的 `application/octet-stream` 上）。
 
 ### 2.4 子账号与最小权限（别用主账号 AK）
 
@@ -128,12 +137,41 @@ ossutil bucket-referer --method put oss://<bucket> \
 }
 ```
 
-- `oss:GetObject` 同时覆盖 HEAD（驱动的 `Stat` 与托管的 404 判定都走它）。
+- `oss:GetObject` 同时覆盖 HEAD（驱动的 `Stat` 用它）；**退回内联托管**时的 404 判定也走它 ——
+  302 路径不查存在性，见 §2.3。
 - `oss:ListObjects` 是列举；`oss:GetBucketInfo` / `oss:GetBucketReferer` 只给 `doctor` 读桶 ACL 与防盗链用 —— **只读**。
 - ⚠️ **不要给** `oss:PutBucketReferer` / `oss:PutBucketAcl` 这类写桶配置的权限：改桶策略应该是人的动作，
   服务被攻破时不该顺手把桶翻成公开。
 - ⚠️ **不要给** `oss:*`。上面六条就是这个库的全部需要。
 - 建议先不加 IP 条件（冒烟测试要从本机跑），**冒烟通过后再**把源 IP 收窄到 ECS 公网地址。
+
+#### 华为侧的等价做法（IAM 子用户）
+
+华为没有 RAM 那套 `acs:*` 资源串，权限写在 IAM 自定义策略里（动作名 `obs:<资源类型>:<操作>`，
+资源只有 `bucket` 与 `object` 两级）：
+
+```json
+{
+  "Version": "1.1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["obs:object:PutObject", "obs:object:GetObject", "obs:object:DeleteObject"],
+      "Resource": ["obs:*:*:object:<bucket>/*"]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["obs:bucket:ListBucket", "obs:bucket:GetBucketAcl"],
+      "Resource": ["obs:*:*:bucket:<bucket>"]
+    }
+  ]
+}
+```
+
+- `obs:bucket:ListBucket` 是列举（`Driver.List`）；`obs:bucket:GetBucketAcl` 只给 `doctor` 读桶 ACL 用 —— **只读**。
+- 同样**不要给** `obs:bucket:PutBucketAcl` / `obs:bucket:PutBucketReferer` 这类写桶配置的权限，也不要给 `obs:*`。
+- 动作名以华为云 IAM 的「OBS 权限」文档为准（2026-11 核对过一次）；控制台策略编辑器里能按名字搜到。
+
 ## 3. 上 CDN（可选，第二阶段）
 
 要做「既有缓存、又不公读」，正确形态是 **CDN + 私有源站回源鉴权**，不是把签名塞进 302：
@@ -216,8 +254,11 @@ cp deploy/.env.example .env && $EDITOR .env
 # 跑 doctor：只影响这一条命令所在的进程
 node scripts/run-with-env.mjs -- go -C server run ./cmd/weave-asset doctor
 
-# 跑真桶冒烟
+# 跑真桶冒烟（阿里）
 node scripts/run-with-env.mjs -- go -C server test ./storage/oss/ -run TestIntegration -v
+
+# 跑真桶冒烟（华为）
+node scripts/run-with-env.mjs -- go -C server test ./storage/obs/ -run TestIntegration -v
 ```
 
 脚本只做三件事：解析 `KEY=VALUE`（忽略 `#` 与 `export `）、只覆盖文件里出现的键、

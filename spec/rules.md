@@ -223,7 +223,9 @@
 - 凭据只授予**该桶**的读写权限，且只出现在服务端配置里（不进仓库、不下发到浏览器）。
   ⚠️ **这条无法由服务自查**（服务不知道自己的 AK 还有别的什么权限）⇒ 属部署方核对项，不进 `deployment_checks`。
 - 桶的访问策略与防盗链（Referer 白名单）由**部署方**配置；⚠️ **白名单为空等于桶完全公开**。
-  ⇒ 落 `dc-bucket-acl` / `dc-bucket-referer` 两条部署期检查。
+  ⇒ 落 `dc-bucket-acl` / `dc-bucket-referer` 两条部署期检查；另由 `dc-storage-roundtrip`
+  （写入 → 读回 → 删除探针对象）与 `dc-storage-config`（按当前配置构造驱动）覆盖「这个部署真的可用」，
+  `dc-bucket-audit` 兜底「自检本身没跑成」。
 - 媒体字节不经服务时，`Content-Type`、文档类的 `Content-Disposition`、`Cache-Control` 必须在
   **写入对象时**固化 —— 302 之后服务不再经手字节，运行时补不了这几个头。
   ⇒ 由驱动的一致性测试覆盖（`Content-Type` / 附件头），不进 `deployment_checks`。

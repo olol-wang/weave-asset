@@ -74,9 +74,11 @@ docker compose logs -f weave-asset
 docker compose exec weave-asset /app/weave-asset doctor
 ```
 
-期望 **3 条全过、0 跳过**：
+期望 **3 条全过、0 跳过**（本地盘部署；对象存储部署会多出该驱动的往返探针与桶侧检查）：
 
 ```
+存储驱动: local
+
 PASS dc-file-mode           文件 640 / 目录 750（2026/11/01M7WV394CB7ZM60T83AFB1TR0.png）
 PASS dc-dir-listing-404     媒体根目录与子目录均返回 404，未泄露任何列表
 PASS dc-no-script-exec      按原始字节返回，未被执行

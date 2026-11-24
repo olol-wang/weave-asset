@@ -30,6 +30,8 @@ type stubOSS struct {
 	*drivertest.ObjectStub
 	// referer 是桶的 Referer 白名单（AuditBucket 的判据）。
 	referer []string
+	// blacklist 非空 ⇒ 桶配的是**黑名单**（只挡列出的来源），用来守「黑名单不能当白名单通过」。
+	blacklist []string
 	// acl 是桶的读写权限；空 = public-read。
 	acl string
 }
@@ -84,14 +86,22 @@ func (s *stubOSS) serveBucketInfo(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(body))
 }
 
-// serveReferer 返回桶的防盗链配置。
+// serveReferer 返回桶的防盗链配置（白名单或黑名单，二者互斥）。
 func (s *stubOSS) serveReferer(w http.ResponseWriter) {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><RefererConfiguration><AllowEmptyReferer>false</AllowEmptyReferer><RefererList>`)
 	for _, ref := range s.referer {
 		b.WriteString("<Referer>" + ref + "</Referer>")
 	}
-	b.WriteString(`</RefererList></RefererConfiguration>`)
+	b.WriteString(`</RefererList>`)
+	if len(s.blacklist) > 0 {
+		b.WriteString(`<RefererBlacklist>`)
+		for _, ref := range s.blacklist {
+			b.WriteString("<Referer>" + ref + "</Referer>")
+		}
+		b.WriteString(`</RefererBlacklist>`)
+	}
+	b.WriteString(`</RefererConfiguration>`)
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(b.String()))
@@ -213,6 +223,23 @@ func TestAuditBucketFlagsMissingReferer(t *testing.T) {
 	}
 	if f := drivertest.FindingOf(t, findings, "dc-bucket-referer"); f.OK || f.Skip {
 		t.Fatalf("白名单为空时必须报红，实际 %+v", f)
+	}
+}
+
+// TestAuditBucketFlagsRefererBlacklist 守一类假绿：桶配的是**黑名单**（只挡列出的来源），
+// 而白名单为空。黑名单挡不住「别人家的站点引用我的图」⇒ 对防盗链等于没配，必须报红。
+//
+// 反向控制：把 auditReferer 的判据改回 `len(list)==0 && blacklist==nil`，这条必须变红。
+func TestAuditBucketFlagsRefererBlacklist(t *testing.T) {
+	drv, _ := newStubDriver(t, Config{PublicBase: "https://cdn.example.com"}, func(s *stubOSS) {
+		s.blacklist = []string{"https://bad.example.com"}
+	})
+	findings, err := drv.AuditBucket(context.Background())
+	if err != nil {
+		t.Fatalf("AuditBucket: %v", err)
+	}
+	if f := drivertest.FindingOf(t, findings, "dc-bucket-referer"); f.OK || f.Skip {
+		t.Fatalf("只配黑名单时必须报红，实际 %+v", f)
 	}
 }
 

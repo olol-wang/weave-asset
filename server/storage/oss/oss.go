@@ -260,7 +260,12 @@ func (d *Driver) auditReferer(ctx context.Context) storage.AuditFinding {
 		}
 		return storage.AuditFinding{ID: id, Detail: "读桶 Referer 配置失败: " + err.Error()}
 	}
-	if len(res.RefererList) == 0 && res.RefererBlacklist == nil {
+	if len(res.RefererList) == 0 {
+		// ⚠️ 黑名单**不是**白名单：它只挡列出的来源、其余一律放行 ⇒ 对防盗链等于没配。
+		//    这里必须报红，否则「桶其实完全公开」会被 doctor 说成通过（正是这条检查要防的假绿）。
+		if res.RefererBlacklist != nil {
+			return storage.AuditFinding{ID: id, Detail: "桶用的是 Referer 黑名单（" + strconv.Itoa(len(res.RefererBlacklist.Referer)) + " 条）—— 黑名单只挡列出的来源、其余全部放行，对防盗链等于没配；改成白名单"}
+		}
 		return storage.AuditFinding{ID: id, Detail: "桶的 Referer 白名单为空 ⇒ 桶等于完全公开；用 `ossutil bucket-referer` 或控制台配一次"}
 	}
 	detail := "Referer 白名单已配：" + strings.Join(res.RefererList, ", ")
@@ -284,6 +289,7 @@ func infoFromHeader(name string, header http.Header) fs.FileInfo {
 	}
 	return storage.NewFileInfo(name, size, mod)
 }
+
 // mapErr 把「对象不存在」映射成契约里的哨兵（HTTP 层据此给 404）。
 func mapErr(err error) error {
 	var svc sdkoss.ServiceError

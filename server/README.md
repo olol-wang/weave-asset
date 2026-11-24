@@ -35,7 +35,8 @@ go run ./cmd/contract              # 加 -v 看每条断言的明细
 # 2) 反向控制（A2）：逐条关掉某条规则，看**它自己的探针**会不会红
 go run ./cmd/contract -mutations
 
-# 3) R10 部署期检查：文件权限 / 目录 404 / 禁脚本执行
+# 3) 部署期检查：本地盘三条 R10（文件权限 / 目录 404 / 禁脚本执行）
+#    ＋ 配置的那个驱动（往返探针、桶 ACL / 防盗链）
 go run ./cmd/weave-asset doctor
 
 # 4) 单元与端到端测试
@@ -55,13 +56,19 @@ docker run --rm -v /tmp:/app:ro debian:trixie-slim \
   /bin/sh -c 'cp /app/weave-asset /tmp/wa && chmod +x /tmp/wa && /tmp/wa doctor'
 ```
 
-预期输出（**3 条全过、0 跳过**）：
+预期输出（本地盘部署：**3 条全过、0 跳过**；首行会先打印当前存储驱动）：
 
 ```
+存储驱动: local
+
 PASS dc-file-mode           文件 640 / 目录 750（2026/11/01M7WV394CB7ZM60T83AFB1TR0.png）
 PASS dc-dir-listing-404     媒体根目录与子目录均返回 404，未泄露任何列表
 PASS dc-no-script-exec      按原始字节返回，未被执行
 ```
+
+⚠️ 对象存储部署（`WEAVE_ASSET_STORAGE=oss|obs`）会多出该驱动的检查：`dc-storage-roundtrip`（真实的
+写入 → 读回 → 删除）与 `dc-bucket-acl` / `dc-bucket-referer`（桶 ACL 与防盗链）；本地盘不跑往返探针
+（那会把探针写进生产存储根）。详见 `deploy/object-storage.md`。
 
 ## 配置
 
@@ -78,6 +85,7 @@ PASS dc-no-script-exec      按原始字节返回，未被执行
 | `WEAVE_ASSET_DERIVATIVES` | `async` | 派生图默认时机（`async` / `sync`） |
 | `WEAVE_ASSET_CORS_ORIGINS` | — | 允许跨域的前端来源（逗号分隔）。⚠️ **拓扑 A（浏览器直连服务）必须配**，否则同源策略会把请求挡死；拓扑 B（宿主代理）不需要 |
 | `WEAVE_ASSET_MEDIA_CACHE_CONTROL` | `public, max-age=31536000, immutable` | 媒体响应的 `Cache-Control`。⚠️ 若在 CDN / 网关给 `/media/` 加鉴权，必须改成 `private, no-store`（或在网关覆写） |
+| `WEAVE_ASSET_STORAGE` | `local` | 存储驱动：`local` / `oss` / `obs`（**单活**）。对象存储的六项 `WEAVE_ASSET_{OSS,OBS}_*`（endpoint / bucket / AK / PUBLIC_BASE / SIGN_TTL）见 [`../deploy/object-storage.md`](../deploy/object-storage.md) |
 
 ## 边界（别在这里找）
 
@@ -85,7 +93,7 @@ PASS dc-no-script-exec      按原始字节返回，未被执行
   ⚠️ 目录前缀**读与写都生效**（§6.1）：越界的详情/改名/删除 ⇒ `404`（不泄露存在性），越界上传 ⇒ `403 outside_scope`。
 - **不做引用检查** —— 删除前查引用由宿主负责；本服务不提供 `/references`，也不接受 `force`（§6）。
 - **不绑数据库 / 对象存储** —— 只认 `Store` 与 `storage.Driver` 两个接口。
-- **媒体读取默认公开** —— 正文里的 `<img src>` 不带令牌（§5）；响应带 `Cache-Control: immutable`（落盘名是 ULID，内容不可变；可用 `WEAVE_ASSET_MEDIA_CACHE_CONTROL` 覆写），支持 `Range` 与 `If-Modified-Since`。文档类（PDF / Office）带 `Content-Disposition: attachment` 强制下载；图片 / 视频 / 音频保持内联（面板要预览/播放）。
+- **媒体读取默认公开** —— 正文里的 `<img src>` 不带令牌（§5）；响应带 `Cache-Control: immutable`（落盘名是 ULID，内容不可变；可用 `WEAVE_ASSET_MEDIA_CACHE_CONTROL` 覆写），支持 `Range` 与 `If-Modified-Since`。文档类（PDF / Office）带 `Content-Disposition: attachment` 强制下载；图片 / 视频 / 音频保持内联（面板要预览/播放）。⚠️ 对象存储部署下 `/media/…` 回 **302**，字节由桶发（见 `deploy/object-storage.md`）。
 
 ## 部署
 

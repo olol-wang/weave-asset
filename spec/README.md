@@ -9,7 +9,8 @@
 > R10 那四条（0640 / 0750 / 存储根不在 web 根下 / 目录列表 404）**只约束本地盘驱动** ——
 > 对象存储没有权限位也没有目录，拿它去要求对象存储是不可能的义务。等价要求另列三条
 > （凭据只授该桶、桶侧 ACL/防盗链由部署方配、三个响应头在写入时固化）：
-> 其中两条落 `deployment_checks`（`dc-bucket-acl` / `dc-bucket-referer`），
+> 落 `deployment_checks` 的共四条（`dc-bucket-acl` / `dc-bucket-referer` / `dc-storage-roundtrip` /
+> `dc-storage-config`），再加一条自检兜底（`dc-bucket-audit`，只在「自检本身没跑成」时报红）；
 > 「凭据范围」无法由服务自查（属部署方核对项），「响应头固化」由驱动一致性测试覆盖。
 >
 > ⇒ 属 **minor**：新增规则口径。API 形状、错误码、URL 形态（R12）与向量用例一条没改，
@@ -236,7 +237,7 @@
 | --- | --- | --- | --- |
 | 1 | 仓库名 / 路径 / npm 包名 / Go module path | ✅ **全部已定**：仓库 `gitee.com/juzee_admin/weave-asset`、npm 包 `@juzee/weave-asset-picker`、Go module path `gitee.com/juzee_admin/weave-asset/server` | 只影响发布，不影响规则 |
 | 2 | 派生图生成时机 | ✅ **已定**：默认 **`async`**（v0.2.0 改；理由见 `derivatives.md` §4） | 2C2G 机器上上传不再被三档派生图拖住 |
-| 3 | 存储选型 | ✅ **已定**：v1 只做 `localdisk`，接口留 `s3` 口子（Store / Driver 两个接口） | 影响部署形态（自建 MinIO vs 阿里云 OSS） |
+| 3 | 存储选型 | ✅ **已定**：v1 单活三驱动（`local` / `oss` / `obs`），媒体走 302 由桶发字节；`storage.Driver` 五个方法不变，直取地址是可选能力（ADR-0007） | 影响部署形态（阿里 OSS vs 华为 OBS；换驱动要先搬存量） |
 | 4 | 对象存储是否需要「不可变 key」 | ✅ R1 已定：ULID 命名 ⇒ 天然不可变 | — |
 | 5 | 文档类型的深层校验 | ⬜ v1 **只验魔数**（见 `rules.md` R5.3 覆盖边界） | 伪 OLE2/ZIP 会被放过 |
 | 6 | 派生图的**重试**端点 | ⬜ v1 **不加端点**（重试由实现内部触发，见 `derivatives.md` §7） | 想手动重试的宿主暂时没有入口 |

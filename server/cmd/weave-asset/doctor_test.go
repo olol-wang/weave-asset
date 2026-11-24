@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"gitee.com/juzee_admin/weave-asset/server/storage"
 )
@@ -113,5 +118,118 @@ func TestIsLocalStorageMatchesNewDriverDispatch(t *testing.T) {
 		if got := isLocalStorage(name); got != want {
 			t.Errorf("isLocalStorage(%q) = %v，期望 %v", name, got, want)
 		}
+	}
+}
+
+// fakeDriver 是只跑在内存里的存储驱动，给 checkStorageRoundtrip 造成功 / 失败路径。
+//
+// 不用 LocalDisk：探针的判据是「写 → 读 → 删」三步各自的错误，本地盘造不出
+// 「删除被拒」与「读回的字节被改坏」这两种对象存储才会出现的失败。
+type fakeDriver struct {
+	objects   map[string][]byte
+	deleteErr error
+	mangle    bool
+}
+
+func newFakeDriver() *fakeDriver { return &fakeDriver{objects: map[string][]byte{}} }
+
+func (f *fakeDriver) Put(_ context.Context, rel string, data []byte) error {
+	f.objects[rel] = data
+	return nil
+}
+
+func (f *fakeDriver) Open(_ context.Context, rel string) (io.ReadSeekCloser, fs.FileInfo, error) {
+	data, ok := f.objects[rel]
+	if !ok {
+		return nil, nil, fs.ErrNotExist
+	}
+	if f.mangle {
+		data = []byte("corrupted")
+	}
+	return readSeekCloser{bytes.NewReader(data)}, storage.NewFileInfo(path.Base(rel), int64(len(data)), time.Time{}), nil
+}
+
+func (f *fakeDriver) Delete(_ context.Context, rel string) error {
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	delete(f.objects, rel)
+	return nil
+}
+
+func (f *fakeDriver) Stat(_ context.Context, rel string) (fs.FileInfo, error) {
+	data, ok := f.objects[rel]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return storage.NewFileInfo(path.Base(rel), int64(len(data)), time.Time{}), nil
+}
+
+func (f *fakeDriver) List(_ context.Context, prefix string) ([]string, error) {
+	var out []string
+	for k := range f.objects {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+type readSeekCloser struct{ *bytes.Reader }
+
+func (readSeekCloser) Close() error { return nil }
+
+// TestCheckStorageRoundtrip 守「写入 → 读回 → 删除」三步都被真的断言过。
+//
+// 旧实现把删除放在 defer 里且丢弃错误，Detail 却写「删除 均成功」⇒ AK 缺 DeleteObject 时
+// 会给出假绿（写与读都成功、删不掉也不报）。反向控制：把显式删除那段改回只在 defer 里删，
+// 「删除被拒 ⇒ 报红」这条必须变红。
+func TestCheckStorageRoundtrip(t *testing.T) {
+	cases := []struct {
+		name     string
+		driver   func() *fakeDriver
+		wantOK   bool
+		wantSub  string
+		wantLeft int
+	}{
+		{name: "三步都成功", driver: newFakeDriver, wantOK: true, wantLeft: 0},
+		{
+			name: "删除被拒 ⇒ 报红",
+			driver: func() *fakeDriver {
+				d := newFakeDriver()
+				d.deleteErr = errors.New("AccessDenied: 没有 DeleteObject 权限")
+				return d
+			},
+			wantSub:  "删除探针失败",
+			wantLeft: 1, // 删不掉，defer 兜底也删不掉 —— 正是要暴露的状态
+		},
+		{
+			name: "读回的字节不一致 ⇒ 报红",
+			driver: func() *fakeDriver {
+				d := newFakeDriver()
+				d.mangle = true
+				return d
+			},
+			wantSub:  "不一致",
+			wantLeft: 0, // 失败路径也要由 defer 把探针清掉
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			drv := tc.driver()
+			res := checkStorageRoundtrip(context.Background(), drv)
+			if res.ID != "dc-storage-roundtrip" {
+				t.Fatalf("ID = %q，期望 dc-storage-roundtrip", res.ID)
+			}
+			if res.OK != tc.wantOK {
+				t.Fatalf("OK = %v，期望 %v（detail=%s）", res.OK, tc.wantOK, res.Detail)
+			}
+			if tc.wantSub != "" && !strings.Contains(res.Detail, tc.wantSub) {
+				t.Fatalf("detail = %q，期望包含 %q", res.Detail, tc.wantSub)
+			}
+			if got := len(drv.objects); got != tc.wantLeft {
+				t.Fatalf("桶里剩 %d 个探针，期望 %d（%v）", got, tc.wantLeft, drv.objects)
+			}
+		})
 	}
 }

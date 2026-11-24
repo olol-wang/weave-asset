@@ -21,7 +21,7 @@ import (
 	"gitee.com/juzee_admin/weave-asset/server/store"
 )
 
-// runDoctor 跑 R10 的三条部署期检查。
+// runDoctor 跑部署期检查：本地盘三条 R10 ＋ **这台机器配置的那个驱动**（往返探针与桶侧策略）。
 //
 // ⚠️ 「文件权限」是 POSIX 语义 ⇒ 在 Windows 上**显式跳过**，不能假绿。
 func runDoctor(ctx context.Context) error {
@@ -135,6 +135,7 @@ func checkStorageRoundtrip(ctx context.Context, drv storage.Driver) storage.Audi
 		res.Detail = "写入失败（endpoint / 桶名 / AK 权限？）: " + err.Error()
 		return res
 	}
+	// 兜底清理：下面任何一步失败（含删除本身失败）都不该把探针留在桶里。
 	defer func() { _ = drv.Delete(context.Background(), key) }()
 	got, err := storage.ReadAll(ctx, drv, key)
 	if err != nil {
@@ -145,8 +146,14 @@ func checkStorageRoundtrip(ctx context.Context, drv storage.Driver) storage.Audi
 		res.Detail = "读回的字节与写入不一致"
 		return res
 	}
+	// ⚠️ 删除要**断言**，不能在 defer 里删了就当通过：Detail 里写着「删除均成功」，
+	//    而 AK 缺 DeleteObject 时写入/读回都可能成功 ⇒ 那会是一条假绿。
+	if err := drv.Delete(context.Background(), key); err != nil {
+		res.Detail = "删除探针失败（AK 缺 DeleteObject？）: " + err.Error()
+		return res
+	}
 	res.OK = true
-	res.Detail = "写入 → 读回 → 删除 均成功（探针 " + key + "）"
+	res.Detail = "写入 → 读回 → 删除 均成功（探针 " + key + "，已删除）"
 	return res
 }
 
