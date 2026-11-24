@@ -42,7 +42,10 @@
 
 - 审计期间跑 `serve` 生成的未跟踪 `server/data/assets.db`（12:36 生成）已删除，工作树恢复干净。
 - `gofmt` 不作为判据：全仓 CRLF ＋ 60 个 `.go` 里 29 个在 Go 1.19 doc-comment 规则下本就不一致（含大量未被本次触碰的文件），非本次引入。
-- 一次全量门禁在契约步骤出现「55/55 全红」；同一 `GOTMPDIR` 下单独重跑 `cmd/contract` 与再次全量门禁均 55/55 通过 ⇒ 环境瞬时故障，非代码问题（已单独复现核对）。
+- 全量门禁有两次在契约步骤出现「55/55 全红」，根因是 `%TEMP%` **间歇性拒绝写入**
+  （`建临时目录失败: mkdir C:\…\Temp\weave-asset-case-…: Access is denied`），与代码无关；
+  把 `TMP` / `TEMP` / `GOTMPDIR` 指到 `.scratch/` 下的工作区目录后连续通过（同一手法还修掉
+  `go test` 的 `fork/exec …: Access is denied`）。判据与处置已记进 `~/.dsh/dev-env-gotchas.md`。
 
 ## 第 2 轮：复核 `edf8ad4`（只审修复 delta `80c464b..edf8ad4`）
 
