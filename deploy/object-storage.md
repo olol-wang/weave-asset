@@ -112,8 +112,9 @@ ossutil bucket-referer --method put oss://<bucket> \
 404 才由服务判。
 
 ⚠️ `X-Content-Type-Options: nosniff` 不在对象元数据里（两家都只允许固化 `Content-Type` / `Cache-Control` /
-`Content-Disposition`）⇒ 302 部署下这个头**只能由 CDN 或反向代理补**；没接 CDN 时它缺失，浏览器按桶返回的
-`Content-Type` 渲染（内容类型在写入时已按扩展名固化，风险主要落在未知类型的 `application/octet-stream` 上）。
+`Content-Disposition`）⇒ 302 部署下这个头**只能由 CDN 或反向代理补**（仓库的 `deploy/nginx-weave-asset.conf`
+已给 `/media/` 加上）；两者都没接时它缺失，浏览器按桶返回的 `Content-Type` 渲染（内容类型在写入时已按扩展名
+固化，风险主要落在未知类型的 `application/octet-stream` 上）。
 
 ### 2.4 子账号与最小权限（别用主账号 AK）
 

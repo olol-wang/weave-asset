@@ -39,7 +39,8 @@ Status: accepted（2026-11-23 修订：从「单一驱动可替换」扩到「lo
   `Cache-Control`。实现上由驱动在 `Put` 时写入，取值与 HTTP 层同源（`media.MimeByExt` / `model.KindOf` /
   `httpapi.DefaultMediaCacheControl`），否则「本地盘部署」与「对象存储部署」给浏览器两套语义。
   第四个 `X-Content-Type-Options: nosniff` **不在**对象元数据里（两家都只允许固化上面三个）⇒ 302 部署下
-  只能由 CDN 或反向代理补；没接 CDN 时它缺失（详见 `deploy/object-storage.md` §2.3）。
+  由 CDN 或反向代理补（仓库的 `deploy/nginx-weave-asset.conf` 已给 `/media/` 加上）；两者都没接时它缺失，
+  详见 `deploy/object-storage.md` §2.3。
 - **驱动接口不用改**：新增的是**可选能力** `storage.Redirector`（`MediaURL(rel, …) → url, maxAge`），
   HTTP 层用类型断言探测。本地盘不实现它 ⇒ 继续自己发字节；对象存储实现它 ⇒ 302。
   把它做成 `Driver` 的第 6 个方法就会逼本地盘回答一个它没有答案的问题。
