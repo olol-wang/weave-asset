@@ -173,7 +173,7 @@ weave-asset-picker {
 
 ```bash
 pnpm install
-pnpm test        # 202 passed ｜ 1 skipped（9 个文件；跳过的那个是打真 Go 服务的联调，未设环境变量就**跳过**，不假装通过）
+pnpm test        # 203 passed ｜ 1 skipped（9 个文件；跳过的那个是打真 Go 服务的联调，未设环境变量就**跳过**，不假装通过）
 pnpm typecheck   # 0 错误
 pnpm build       # ESM + IIFE + d.ts
 ```
@@ -301,7 +301,7 @@ registry 上的版本表没有变化 ⇒ 拒绝动作只清了队列，没有发
 
 发布前检查：
 
-1. `pnpm typecheck`（0 错误）＋ `pnpm test`（202 passed ｜ 1 skipped；带上联调环境变量则 203）＋ `pnpm build`
+1. `pnpm typecheck`（0 错误）＋ `pnpm test`（203 passed ｜ 1 skipped；带上联调环境变量则 204）＋ `pnpm build`
 2. `npm pack --dry-run` 检查内容：`dist/` ＋ `README.md` ＋ `package.json`（`files: ["dist"]`，
    `LICENSE` 若存在会自动带上 —— 它不受 `files` 白名单限制）
 3. 包名 `@juzee/weave-asset-picker`，面板版本 **0.10.0**（＝ spec **0.10.0** —— **单仓单版本**：
