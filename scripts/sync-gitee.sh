@@ -46,14 +46,34 @@ if [[ -z "${GITEE_TOKEN:-}" ]]; then
   exit 1
 fi
 
-remote="https://gitee.com/${GITEE_REPOSITORY}.git"
-auth="$(printf '%s:%s' "$GITEE_USERNAME" "$GITEE_TOKEN" | base64 | tr -d '\n')"
+GITEE_USERNAME="${GITEE_USERNAME//[[:space:]]/}"
+GITEE_TOKEN="${GITEE_TOKEN//[[:space:]]/}"
+if [[ -z "$GITEE_USERNAME" || -z "$GITEE_TOKEN" ]]; then
+  echo "GITEE_USERNAME 或 GITEE_TOKEN 为空；请检查 GitHub 配置。" >&2
+  exit 1
+fi
 
-# 通过临时 Git 配置传 Basic Auth，避免把令牌写进远端 URL 或工作区配置。
+remote="https://gitee.com/${GITEE_REPOSITORY}.git"
+
+# 不同 Gitee 账号形态对 PAT 的 Basic Auth 用户名支持不同；只做一次无写入探测。
 export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0="http.https://gitee.com/.extraheader"
-export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}"
 export GIT_TERMINAL_PROMPT=0
+
+authenticated=0
+for auth_user in "$GITEE_USERNAME" oauth2; do
+  auth="$(printf '%s:%s' "$auth_user" "$GITEE_TOKEN" | base64 | tr -d '\n')"
+  export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}"
+  if git ls-remote --refs "$remote" "$target_ref" >/dev/null 2>&1; then
+    authenticated=1
+    break
+  fi
+done
+
+if [[ "$authenticated" != "1" ]]; then
+  echo "Gitee 认证失败：GITEE_TOKEN 无效、无仓库写权限，或账号不匹配。" >&2
+  exit 1
+fi
 
 # Gitee 是单向镜像；强制推送用于覆盖镜像侧的分叉和手工修改。
 git push --force "$remote" "$source_ref:$target_ref"
