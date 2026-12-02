@@ -55,29 +55,54 @@ fi
 
 remote="https://gitee.com/${GITEE_REPOSITORY}.git"
 
-# 不同 Gitee 账号形态对 PAT 的 Basic Auth 用户名支持不同；只做一次无写入探测。
+# 公开仓库的读操作会匿名成功，因此先用 Open API 验证 PAT 本身。
+if ! api_status="$(
+  curl --silent --show-error \
+    --connect-timeout 10 \
+    --max-time 20 \
+    --output /dev/null \
+    --write-out '%{http_code}' \
+    --user-agent 'weave-asset-github-actions' \
+    --header "Authorization: token ${GITEE_TOKEN}" \
+    https://gitee.com/api/v5/user
+)"; then
+  echo "Gitee 令牌预检请求失败；请检查 GitHub Runner 到 gitee.com 的网络。" >&2
+  exit 1
+fi
+if [[ "$api_status" != "200" ]]; then
+  echo "Gitee 令牌预检失败：HTTP $api_status。GITEE_TOKEN 无效或已失效。" >&2
+  exit 1
+fi
+
+# 不同 Gitee 账号形态对 PAT 的 Basic Auth 用户名支持不同，写入时逐一尝试。
 export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0="http.https://gitee.com/.extraheader"
 export GIT_TERMINAL_PROMPT=0
 
-authenticated=0
-for auth_user in "$GITEE_USERNAME" oauth2; do
+auth_users=("$GITEE_USERNAME")
+if [[ "$GITEE_USERNAME" != "oauth2" ]]; then
+  auth_users+=(oauth2)
+fi
+
+authenticated_user=""
+for auth_user in "${auth_users[@]}"; do
   auth="$(printf '%s:%s' "$auth_user" "$GITEE_TOKEN" | base64 | tr -d '\n')"
   export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}"
-  if git ls-remote --refs "$remote" "$target_ref" >/dev/null 2>&1; then
-    authenticated=1
+  if git push --force "$remote" "$source_ref:$target_ref"; then
+    authenticated_user="$auth_user"
     break
   fi
 done
 
-if [[ "$authenticated" != "1" ]]; then
-  echo "Gitee 认证失败：GITEE_TOKEN 无效、无仓库写权限，或账号不匹配。" >&2
+if [[ -z "$authenticated_user" ]]; then
+  echo "Gitee 写入失败：令牌有效，但账号没有 ${GITEE_REPOSITORY} 的推送权限。" >&2
   exit 1
 fi
 
 # Gitee 是单向镜像；强制推送用于覆盖镜像侧的分叉和手工修改。
-git push --force "$remote" "$source_ref:$target_ref"
 if [[ "$GITEE_REF_TYPE" == "branch" ]] && git tag --list 'v*' | grep -q .; then
+  auth="$(printf '%s:%s' "$authenticated_user" "$GITEE_TOKEN" | base64 | tr -d '\n')"
+  export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}"
   git push --force "$remote" 'refs/tags/v*:refs/tags/v*'
 fi
 
