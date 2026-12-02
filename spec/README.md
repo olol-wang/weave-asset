@@ -2,7 +2,7 @@
 
 > **状态：v0.10.1** —— 工作名 `weave-asset`；Go module path 已定（`github.com/olol-wang/weave-asset/server`），
 > npm 包名 `@juzee/weave-asset-picker`、公开主仓 `github.com/olol-wang/weave-asset`、
-> Gitee 镜像 `gitee.com/juzee_admin/weave-asset`（只影响发布命令，不影响规则）。
+> Gitee 镜像 `gitee.com/juzee_admin/weave-asset`（由 GitHub Actions 自动同步，只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
 
 > **v0.10.1 变更（patch：OpenAPI schema 修正）**：`GET /assets` 与 `GET /folders` 的 `kind` 查询参数
@@ -10,7 +10,7 @@
 > 生成器会把 `video,audio` 误判成非法值的问题。55 条向量、37 条变异、错误码与端点形状全部不变。
 >
 > 同批只改工程门禁：契约样本固定 LF、增加版本同步检查，并把公开主仓迁到 GitHub、
-> 接入 GitHub Actions；Gitee 保留为国内镜像。
+> 接入 GitHub Actions；Gitee 保留为国内镜像，并由 Actions 自动同步。
 
 > **v0.10.0 变更（R10 收窄 ＋ 五条部署期检查）**：规则语义没有变，只是把 R10 的**适用范围**说清。
 >

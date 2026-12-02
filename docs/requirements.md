@@ -171,6 +171,7 @@
 | S21 | **全仓质量清理（`/simplify` 产出的 `refactor/quality-cleanup`，2026-11-23）**：重复的文案、分派与请求控制收口 | ✅ 完成 · 外部工具产出的分支（3 个提交、25 文件 ＋729/−602）经复核后**快进合并**，全量门禁绿（面板 **202 passed ｜ 1 skipped**、契约 55/55、变异 37 全证伪；IIFE 155.75 → **155.15 kB**）。行为面只有三处，都已核实：① **WebP 越界 EXIF 截断**是**恢复基线行为**（`091f5a6` 的旧实现按声明长度重建、尾随字节本来就被丢弃；分支中段的 exif 重写把它弄丢了），第 3 个提交补回并加 `exif_test.go` 回归测试 ⇒ 与 R7 不冲突、**不需要改 spec**；② `messages` 改成**按引用缓存**（宿主原地改同一个对象不再生效，README 已写明这条用法收窄）；③ Go 公开面收紧 —— 删 `storage.Driver.Exists` 与 `LocalDisk.Root()`，0.9.0 未发布、无外部消费者，代价为零。测试没有被放宽：`web/test/*` 一字未改，Go 侧只把公共搭建抽成 `newTestService` ＋ 新增 `TestMediaContentType`（钉住 png/mp4/webm/mp3/wav/ogg 的 Content-Type 与 pdf 强制下载） |
 | S22 | **P0 发布工程收口（2026-12-02）**：样本行尾、OpenAPI 多值 schema、远程 CI、版本同步 | ✅ 完成 · spec 升 **v0.10.1（patch）**：`kind` 从单值 `enum` 改成逗号多值 `pattern`，API 行为不变。新增 `version.json` 与 `check-version-sync.mjs`，根文档/OpenAPI/cases/package 共用版本可机器校验；补 Linux CI 脚本与 Gitee Go 配置（Gitee Go 未开通，随后由 S23 的 GitHub Actions 取代）。`.gitattributes` 显式固定所有已用样本类型，干净 Windows clone 下 `gen` 不再产生行尾 diff |
 | S23 | **公开主仓迁 GitHub（2026-12-02）**：module path、Actions、远端拓扑 | ✅ 完成 · 公开主仓改为 `github.com/olol-wang/weave-asset`，Go module path 改为 `github.com/olol-wang/weave-asset/server`；Gitee 保留为国内镜像。新增 `.github/workflows/ci.yml`，Node / Go 两个 job 复用 `ci-node.sh` / `ci-go.sh`，push main、PR main 与 `v*` tag 自动触发；删除未开通的 Gitee Go 工作流 |
+| S24 | **Gitee 镜像自动同步（2026-12-02）**：GitHub Actions 单向推送 | ✅ 完成 · 新增 `.github/workflows/sync-gitee.yml` 与 `scripts/sync-gitee.sh`：`main` 与 `v*` tag 推送后自动同步，GitHub 是唯一日常写入口；Gitee 侧分叉会被强制覆盖，推送后再用 `git ls-remote` 校验 SHA。认证只通过仓库 Secret `GITEE_TOKEN` 注入临时 Git HTTP header；支持手动 workflow dispatch 补同步 |
 
 ## 11. 风险与已知弱点
 
@@ -197,7 +198,7 @@
 | D7 | 服务**不管理用户**，只验签 + scope + 目录前缀 | 服务不该知道站点角色 |
 | D8 | **引用检查属宿主**，服务不提供 `/references`、不接受 `force` | 引用是宿主的内容领域知识 |
 | D9 | 面板**框架无关**（非纯 Vue 组件） | 否则 .NET/Java 项目全都用不了 |
-| D10 | **公开主仓 GitHub**（`github.com/olol-wang/weave-asset`），Gitee 仅镜像 | 公开才能 `go get` 零凭据 + npm 直接装；GitHub Actions 承接远程 CI |
+| D10 | **公开主仓 GitHub**（`github.com/olol-wang/weave-asset`），Gitee 仅镜像 | 公开才能 `go get` 零凭据 + npm 直接装；GitHub Actions 承接远程 CI 与 Gitee 单向同步 |
 | D11 | 单仓单版本（spec / 面板 / 服务） | 避免「服务 0.2 对 spec 0.1」 |
 | D12 | cms-kny **不迁存量**，新旧 URL 混排 | media 表还有 `legacy_wp_id`（ETL 幂等）、5 处引用检查 |
 | D13 | 契约测试向量**每条规则配一条只能命中它的探针**（带 `decider`） | 否则探针恒假，规则从未被证伪 |

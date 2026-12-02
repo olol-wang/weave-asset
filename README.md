@@ -11,7 +11,7 @@
 >
 > **版本状态**：当前 `v0.10.1`，npm `latest` 为 `0.10.0`（0.10.1 未发布）。
 >
-> **仓库状态**：GitHub `olol-wang/weave-asset` 为公开主仓，Gitee `juzee_admin/weave-asset` 为国内镜像。
+> **仓库状态**：GitHub `olol-wang/weave-asset` 为公开主仓，Gitee `juzee_admin/weave-asset` 为国内镜像；`main` 与 `v*` tag 由 GitHub Actions 自动同步。
 >
 > **当前状态**：`spec/` **v0.10.1**（契约向量 55 用例全绿 ＋ 37 变异反向控制）· Go 参考实现 `server/` 已跑通并**在阿里云 ECS 真机部署**（⚠️ 那台上仍是旧二进制，0.5.0 / 0.6.x 与库迁移都还没上线）· 选择器面板 `web/` 当前代码为 **0.10.1（未发布）**，npm `latest` 是 `@juzee/weave-asset-picker@0.10.0` · weave-editor **联调已跑通**（`/asset-picker` 演示页：图片入口只列图片、媒体入口只列视频/音频，主题跟随编辑器）· cms-kny 接入未开始。
 
@@ -37,7 +37,9 @@
 | Vue 项目 | `npm i @juzee/weave-asset-picker`（面板与内核、与后端都解耦） |
 | 其它语言 | 读 `spec/openapi.yaml` 实现，**并用 `spec/testdata/cases.json` 自证一致** |
 
-公开主仓是 `https://github.com/olol-wang/weave-asset`，Gitee 镜像为 `https://gitee.com/juzee_admin/weave-asset`。npm 包名与 Go module path 写在 `spec/README.md` 顶部的状态块里。
+公开主仓是 `https://github.com/olol-wang/weave-asset`，Gitee 镜像为 `https://gitee.com/juzee_admin/weave-asset`，镜像由 `.github/workflows/sync-gitee.yml` 自动同步。npm 包名与 Go module path 写在 `spec/README.md` 顶部的状态块里。
+
+自动同步需要在 GitHub 仓库配置 Actions Secret `GITEE_TOKEN`，令牌必须对 Gitee 镜像仓库有写权限。默认账号和仓库为 `juzee_admin` / `juzee_admin/weave-asset`；如需覆盖，可设置 Repository variables `GITEE_USERNAME` / `GITEE_REPOSITORY`。
 
 ## 与 weave-editor 的关系
 
@@ -56,7 +58,7 @@
 
 ```
 weave-asset/
-├─ .github/workflows/        GitHub Actions 远程门禁
+├─ .github/workflows/        GitHub Actions 远程门禁与 Gitee 镜像同步
 ├─ docs/
 │  └─ requirements.md        ← 需求分析（why / what / 验收 / 决策 / 未决项）
 ├─ spec/                     ← 契约（真相源 · how）
@@ -81,7 +83,7 @@ weave-asset/
 **S2** 选择器面板 ✅（npm 0.5.0 ＋ 真浏览器验收）· **S3** weave-editor 加 `pickAsset` prop ✅（另一个仓）·
 **S4** cms-kny 接入 **⬜ 唯一未完成项**。
 
-S5–S23 每一轮做了什么、拿什么证据验收，见 `docs/requirements.md` §10 的账本 —— 那里是唯一权威列表，这里不再抄一份。
+S5–S24 每一轮做了什么、拿什么证据验收，见 `docs/requirements.md` §10 的账本 —— 那里是唯一权威列表，这里不再抄一份。
 
 ## 样本从哪来
 

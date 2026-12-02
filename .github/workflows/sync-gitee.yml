@@ -1,0 +1,36 @@
+name: Sync Gitee Mirror
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-mirror
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Mirror / Gitee
+    if: github.repository == 'olol-wang/weave-asset'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sync main and tags
+        env:
+          GITEE_USERNAME: ${{ vars.GITEE_USERNAME || 'juzee_admin' }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPOSITORY: ${{ vars.GITEE_REPOSITORY || 'juzee_admin/weave-asset' }}
+          GITEE_REF_TYPE: ${{ github.ref_type }}
+          GITEE_REF_NAME: ${{ github.ref_name }}
+        run: bash scripts/sync-gitee.sh

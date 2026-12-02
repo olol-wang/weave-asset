@@ -13,7 +13,8 @@
 - **公开主仓**：`https://github.com/olol-wang/weave-asset`，Issues / PR / Releases / GitHub Actions 以这里为准。
 - **国内镜像**：`https://gitee.com/juzee_admin/weave-asset`，只做同步镜像，不承接新的 issue / PR。
 - Go module path 是 `github.com/olol-wang/weave-asset/server`；改 module path 属发布接口变更，先按 spec 版本策略处理。
-- 推送顺序：先 `git push origin main`，成功后再 `git push gitee main`；不要先推镜像造成主仓落后。
+- Gitee 由 `.github/workflows/sync-gitee.yml` 在 `main` 与 `v*` tag 推送后自动同步；日常只推 GitHub，不再手工双推。
+- 自动同步要求仓库 Secret `GITEE_TOKEN`；可选 Repository variables `GITEE_USERNAME` / `GITEE_REPOSITORY` 覆盖默认账号与仓库。失败后可在 Actions 的 `Sync Gitee Mirror` 中手动重跑。
 
 ## 先读什么
 
