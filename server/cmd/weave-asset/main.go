@@ -45,10 +45,10 @@ import (
 	"syscall"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/auth"
-	"gitee.com/juzee_admin/weave-asset/server/httpapi"
-	"gitee.com/juzee_admin/weave-asset/server/media"
-	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/auth"
+	"github.com/olol-wang/weave-asset/server/httpapi"
+	"github.com/olol-wang/weave-asset/server/media"
+	"github.com/olol-wang/weave-asset/server/storage"
 )
 
 // config 是服务配置。

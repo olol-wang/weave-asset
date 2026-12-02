@@ -20,12 +20,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"gitee.com/juzee_admin/weave-asset/server/derive"
-	"gitee.com/juzee_admin/weave-asset/server/errs"
-	"gitee.com/juzee_admin/weave-asset/server/model"
-	"gitee.com/juzee_admin/weave-asset/server/pathscope"
-	"gitee.com/juzee_admin/weave-asset/server/storage"
-	"gitee.com/juzee_admin/weave-asset/server/store"
+	"github.com/olol-wang/weave-asset/server/derive"
+	"github.com/olol-wang/weave-asset/server/errs"
+	"github.com/olol-wang/weave-asset/server/model"
+	"github.com/olol-wang/weave-asset/server/pathscope"
+	"github.com/olol-wang/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/store"
 )
 
 // DefaultMaxBytes 是默认体积上限（R6：图片 / 文档 / 音频 20 MiB）。

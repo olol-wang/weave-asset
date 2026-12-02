@@ -1,14 +1,16 @@
 # weave-asset 契约包（spec）
 
-> **状态：v0.10.1** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
-> npm 包名 `@juzee/weave-asset-picker`、仓库 `gitee.com/juzee_admin/weave-asset`（只影响发布命令，不影响规则）。
+> **状态：v0.10.1** —— 工作名 `weave-asset`；Go module path 已定（`github.com/olol-wang/weave-asset/server`），
+> npm 包名 `@juzee/weave-asset-picker`、公开主仓 `github.com/olol-wang/weave-asset`、
+> Gitee 镜像 `gitee.com/juzee_admin/weave-asset`（只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
 
 > **v0.10.1 变更（patch：OpenAPI schema 修正）**：`GET /assets` 与 `GET /folders` 的 `kind` 查询参数
 > 从**单值 `enum`** 改为**可表达逗号多值的 `pattern`**。服务端行为一个字都没变，修正的是标准 OpenAPI
 > 生成器会把 `video,audio` 误判成非法值的问题。55 条向量、37 条变异、错误码与端点形状全部不变。
 >
-> 同批只改工程门禁：契约样本固定 LF、增加版本同步检查与 Gitee Go 远程 CI。
+> 同批只改工程门禁：契约样本固定 LF、增加版本同步检查，并把公开主仓迁到 GitHub、
+> 接入 GitHub Actions；Gitee 保留为国内镜像。
 
 > **v0.10.0 变更（R10 收窄 ＋ 五条部署期检查）**：规则语义没有变，只是把 R10 的**适用范围**说清。
 >
@@ -241,7 +243,7 @@
 
 | # | 未决 | 现状 | 影响 |
 | --- | --- | --- | --- |
-| 1 | 仓库名 / 路径 / npm 包名 / Go module path | ✅ **全部已定**：仓库 `gitee.com/juzee_admin/weave-asset`、npm 包 `@juzee/weave-asset-picker`、Go module path `gitee.com/juzee_admin/weave-asset/server` | 只影响发布，不影响规则 |
+| 1 | 仓库名 / 路径 / npm 包名 / Go module path | ✅ **全部已定**：公开主仓 `github.com/olol-wang/weave-asset`、Gitee 镜像 `gitee.com/juzee_admin/weave-asset`、npm 包 `@juzee/weave-asset-picker`、Go module path `github.com/olol-wang/weave-asset/server` | 只影响发布，不影响规则 |
 | 2 | 派生图生成时机 | ✅ **已定**：默认 **`async`**（v0.2.0 改；理由见 `derivatives.md` §4） | 2C2G 机器上上传不再被三档派生图拖住 |
 | 3 | 存储选型 | ✅ **已定**：v1 单活三驱动（`local` / `oss` / `obs`），媒体走 302 由桶发字节；`storage.Driver` 五个方法不变，直取地址是可选能力（ADR-0007） | 影响部署形态（阿里 OSS vs 华为 OBS；换驱动要先搬存量） |
 | 4 | 对象存储是否需要「不可变 key」 | ✅ R1 已定：ULID 命名 ⇒ 天然不可变 | — |

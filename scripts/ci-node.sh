@@ -9,8 +9,10 @@ node scripts/check-openapi-kind.mjs
 node scripts/check-supply-chain.mjs --skip-live-go
 
 if [[ "${WA_CI:-0}" == "1" ]]; then
-  corepack enable
-  corepack prepare pnpm@11.25.0 --activate
+  if ! command -v pnpm >/dev/null 2>&1; then
+    corepack enable
+    corepack prepare pnpm@11.25.0 --activate
+  fi
   pnpm --version
   pnpm -C web install --frozen-lockfile
 else

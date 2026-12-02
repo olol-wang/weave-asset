@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/httpapi"
-	"gitee.com/juzee_admin/weave-asset/server/media"
-	"gitee.com/juzee_admin/weave-asset/server/storage"
-	obsstorage "gitee.com/juzee_admin/weave-asset/server/storage/obs"
-	ossstorage "gitee.com/juzee_admin/weave-asset/server/storage/oss"
-	"gitee.com/juzee_admin/weave-asset/server/store"
+	"github.com/olol-wang/weave-asset/server/httpapi"
+	"github.com/olol-wang/weave-asset/server/media"
+	"github.com/olol-wang/weave-asset/server/storage"
+	obsstorage "github.com/olol-wang/weave-asset/server/storage/obs"
+	ossstorage "github.com/olol-wang/weave-asset/server/storage/oss"
+	"github.com/olol-wang/weave-asset/server/store"
 )
 
 // build 组装服务（开库、建存储驱动、造服务）。

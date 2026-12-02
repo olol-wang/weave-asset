@@ -25,8 +25,8 @@ import (
 
 	sdkobs "github.com/huaweicloud/huaweicloud-sdk-go-obs/obs"
 
-	"gitee.com/juzee_admin/weave-asset/server/media"
-	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/media"
+	"github.com/olol-wang/weave-asset/server/storage"
 )
 
 // Config 是 OBS 驱动的配置（字段集合与阿里 OSS 完全相同，见 storage.ObjectConfig）。

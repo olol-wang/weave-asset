@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/derive"
-	"gitee.com/juzee_admin/weave-asset/server/media"
-	"gitee.com/juzee_admin/weave-asset/server/model"
-	"gitee.com/juzee_admin/weave-asset/server/storage"
-	"gitee.com/juzee_admin/weave-asset/server/store"
+	"github.com/olol-wang/weave-asset/server/derive"
+	"github.com/olol-wang/weave-asset/server/media"
+	"github.com/olol-wang/weave-asset/server/model"
+	"github.com/olol-wang/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/store"
 )
 
 // openFixture 开一套干净的库 + 存储根（同一个 t 里可以造两个 Service 共用它们）。

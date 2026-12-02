@@ -16,8 +16,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"gitee.com/juzee_admin/weave-asset/server/auth"
-	"gitee.com/juzee_admin/weave-asset/server/errs"
+	"github.com/olol-wang/weave-asset/server/auth"
+	"github.com/olol-wang/weave-asset/server/errs"
 )
 
 var secret = []byte("verify-test-secret")

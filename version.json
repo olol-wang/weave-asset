@@ -1,5 +1,10 @@
 {
   "version": "0.10.1",
   "npmLatest": "0.10.0",
-  "npmLatestPublishedAt": "2026-11-28"
+  "npmLatestPublishedAt": "2026-11-28",
+  "repository": {
+    "github": "https://github.com/olol-wang/weave-asset",
+    "giteeMirror": "https://gitee.com/juzee_admin/weave-asset",
+    "goModule": "github.com/olol-wang/weave-asset/server"
+  }
 }

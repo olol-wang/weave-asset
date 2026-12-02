@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/httpapi"
+	"github.com/olol-wang/weave-asset/server/httpapi"
 )
 
 // accessLogSink 收集访问日志。httptest 的 handler 在别的 goroutine 里回调 ⇒ 必须加锁。

@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/storage"
 )
 
 // Harness 是一个被测驱动的实例，外加它**可选**的两项能力观察点。

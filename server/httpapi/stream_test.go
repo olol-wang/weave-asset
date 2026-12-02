@@ -19,11 +19,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"gitee.com/juzee_admin/weave-asset/server/auth"
-	"gitee.com/juzee_admin/weave-asset/server/httpapi"
-	"gitee.com/juzee_admin/weave-asset/server/media"
-	"gitee.com/juzee_admin/weave-asset/server/storage"
-	"gitee.com/juzee_admin/weave-asset/server/store"
+	"github.com/olol-wang/weave-asset/server/auth"
+	"github.com/olol-wang/weave-asset/server/httpapi"
+	"github.com/olol-wang/weave-asset/server/media"
+	"github.com/olol-wang/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/store"
 )
 
 // countingDriver 包一层 Driver，只统计 Open 之后被真正 Read 走的字节数。

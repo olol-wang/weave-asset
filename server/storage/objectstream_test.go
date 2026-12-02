@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/storage"
 )
 
 // fakeBody 记录它被谁关掉。

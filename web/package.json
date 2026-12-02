@@ -5,6 +5,15 @@
   "type": "module",
   "packageManager": "pnpm@11.25.0",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/olol-wang/weave-asset.git",
+    "directory": "web"
+  },
+  "homepage": "https://github.com/olol-wang/weave-asset#readme",
+  "bugs": {
+    "url": "https://github.com/olol-wang/weave-asset/issues"
+  },
   "files": [
     "dist"
   ],

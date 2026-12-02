@@ -8,6 +8,13 @@
 
 ⚠️ **版本状态：当前 v0.10.1，npm latest 0.10.0（0.10.1 未发布）。** 面板与服务**都已实现**；当前产品缺口是「cms-kny 未接入」（面板↔编辑器的联调已在 weave-editor 的 `/asset-picker` 演示页跑通，含视频/音频与主题跟随；见 `docs/requirements.md` §10 / §12）。
 
+## 仓库与镜像
+
+- **公开主仓**：`https://github.com/olol-wang/weave-asset`，Issues / PR / Releases / GitHub Actions 以这里为准。
+- **国内镜像**：`https://gitee.com/juzee_admin/weave-asset`，只做同步镜像，不承接新的 issue / PR。
+- Go module path 是 `github.com/olol-wang/weave-asset/server`；改 module path 属发布接口变更，先按 spec 版本策略处理。
+- 推送顺序：先 `git push origin main`，成功后再 `git push gitee main`；不要先推镜像造成主仓落后。
+
 ## 先读什么
 
 | 你要做的事 | 先读 |
@@ -43,14 +50,14 @@
 | `node scripts/run-with-env.mjs [envfile] -- <cmd>` | 把项目级 `.env`（默认仓库根 `.env`）注入一条命令，**只打印键名、不打印值**；生产用 compose 自动读 `deploy/.env`，本机跑 doctor / 真桶测试用它 |
 | `pnpm -C web typecheck` / `build` / `test` | 面板自检（先构建再测试；`test` 期望 203 passed ｜ 1 skipped） |
 | `WA_INTEGRATION_BASE=… WA_INTEGRATION_SECRET=… pnpm -C web test -- test/integration.spec.ts` | 面板 ↔ 真 Go 服务的联调（不设变量则**跳过**，不假装通过） |
-| `node scripts/check-version-sync.mjs` | 校验 `version.json`、spec/OpenAPI、npm package 与根文档的当前版本、npm `latest` 一致 |
+| `node scripts/check-version-sync.mjs` | 校验 `version.json`、GitHub/Gitee 仓库路径、Go module path、spec/OpenAPI、npm package 与根文档状态 |
 | `node scripts/check-openapi-kind.mjs` | 守住 `/assets` 与 `/folders` 的 `kind` 必须使用逗号多值 `pattern`，不得退回单值 `enum` |
 | `git config core.hooksPath .githooks` | **启用推送门禁**（每个 clone 做一次；`core.hooksPath` 是本地配置、不入库） |
 | `node scripts/pre-push.mjs` | 手动跑**推送门禁**：静态 3 条（版本同步 / OpenAPI schema / 供应链）＋ 面板 3 条（typecheck / build / test）＋ Go 3 条（build / vet / test）；`git push --no-verify` 可绕过 |
 | `node scripts/check-release.mjs` | 手动跑**全量门禁**：再加契约向量 55 ＋ 反向控制 37（分钟级）。**改 spec / 动规则开关 / 发版前**必跑 |
 | `node scripts/check-supply-chain.mjs` | 单独跑**供应链版本下限**（Go 工具链 ／ Dockerfile 的 golang patch ／ 面板 devDeps；纯本地解析、毫秒级）。CVE 修复落在这类「代码测试照不到」的地方 ⇒ 它进了 pre-push |
-| `bash scripts/ci-node.sh` | Linux CI 的 Node 侧：版本/OpenAPI/供应链检查、build、test、package dry-run；`WA_CI=1` 时额外执行 frozen install |
-| `bash scripts/ci-go.sh` | Linux CI 的 Go 侧：verify、build/vet/test、契约/变异、`doctor`；`WA_CI=1` 时额外执行样本重生成零差异 |
+| `bash scripts/ci-node.sh` | GitHub Actions 的 Node 侧：版本/仓库路径/OpenAPI/供应链检查、build、test、package dry-run；`WA_CI=1` 时额外执行 frozen install |
+| `bash scripts/ci-go.sh` | GitHub Actions 的 Go 侧：verify、build/vet/test、契约/变异、`doctor`；`WA_CI=1` 时额外执行样本重生成零差异 |
 | `go -C server run golang.org/x/vuln/cmd/govulncheck@latest ./...` | **已知漏洞扫描**（要联网查 vuln DB ⇒ 不进自动门禁，否则数据库一更新就随机变红）；**发版前手动跑** |
 | `docker run --rm -v "${PWD}:/repo:ro" -w /repo/server -e CGO_ENABLED=1 -e GOPROXY=https://goproxy.cn,direct -v wa-race-mod:/go/pkg/mod golang:1.27.4 go test -race ./...` | **数据竞争检查**（`-race` 需要 CGO，本机无 gcc ⇒ 用容器）。⚠️ 必须挂**整个仓库**，`httpapi` 的测试要读 `../../spec/testdata`；不进 pre-push（首次拉镜像 ＋ 编译，分钟级） |
 

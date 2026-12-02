@@ -20,11 +20,11 @@ import (
 	"sort"
 	"strings"
 
-	"gitee.com/juzee_admin/weave-asset/server/errs"
-	"gitee.com/juzee_admin/weave-asset/server/media"
-	"gitee.com/juzee_admin/weave-asset/server/model"
-	"gitee.com/juzee_admin/weave-asset/server/storage"
-	"gitee.com/juzee_admin/weave-asset/server/store"
+	"github.com/olol-wang/weave-asset/server/errs"
+	"github.com/olol-wang/weave-asset/server/media"
+	"github.com/olol-wang/weave-asset/server/model"
+	"github.com/olol-wang/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/store"
 )
 
 func main() {

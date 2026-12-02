@@ -11,7 +11,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"gitee.com/juzee_admin/weave-asset/server/errs"
+	"github.com/olol-wang/weave-asset/server/errs"
 )
 
 const (

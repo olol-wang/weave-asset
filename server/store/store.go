@@ -7,7 +7,7 @@ import (
 	"context"
 	"errors"
 
-	"gitee.com/juzee_admin/weave-asset/server/model"
+	"github.com/olol-wang/weave-asset/server/model"
 )
 
 // ErrNotFound 表示资产不存在。

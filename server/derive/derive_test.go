@@ -19,7 +19,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"gitee.com/juzee_admin/weave-asset/server/derive"
+	"github.com/olol-wang/weave-asset/server/derive"
 )
 
 // pngChunk 造一个 PNG 数据块。

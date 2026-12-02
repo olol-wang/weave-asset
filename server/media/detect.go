@@ -5,9 +5,9 @@ import (
 	"image"
 	"strings"
 
-	"gitee.com/juzee_admin/weave-asset/server/derive"
-	"gitee.com/juzee_admin/weave-asset/server/errs"
-	"gitee.com/juzee_admin/weave-asset/server/model"
+	"github.com/olol-wang/weave-asset/server/derive"
+	"github.com/olol-wang/weave-asset/server/errs"
+	"github.com/olol-wang/weave-asset/server/model"
 )
 
 // maxPixels 是解码前的像素数上限。

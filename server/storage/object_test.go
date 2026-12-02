@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/storage"
 )
 
 // TestCleanKey 守「相对路径 → 对象 key」这条共享校验。

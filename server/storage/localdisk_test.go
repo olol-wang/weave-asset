@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"gitee.com/juzee_admin/weave-asset/server/storage"
-	"gitee.com/juzee_admin/weave-asset/server/storage/drivertest"
+	"github.com/olol-wang/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/storage/drivertest"
 )
 
 func newDisk(t *testing.T) *storage.LocalDisk {

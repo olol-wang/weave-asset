@@ -3,7 +3,7 @@ package auth_test
 import (
 	"testing"
 
-	"gitee.com/juzee_admin/weave-asset/server/auth"
+	"github.com/olol-wang/weave-asset/server/auth"
 )
 
 // Scope 是「目录前缀」这条规则唯一的判定点；这里测的是它的**interface**，

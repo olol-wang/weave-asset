@@ -11,6 +11,8 @@
 >
 > **版本状态**：当前 `v0.10.1`，npm `latest` 为 `0.10.0`（0.10.1 未发布）。
 >
+> **仓库状态**：GitHub `olol-wang/weave-asset` 为公开主仓，Gitee `juzee_admin/weave-asset` 为国内镜像。
+>
 > **当前状态**：`spec/` **v0.10.1**（契约向量 55 用例全绿 ＋ 37 变异反向控制）· Go 参考实现 `server/` 已跑通并**在阿里云 ECS 真机部署**（⚠️ 那台上仍是旧二进制，0.5.0 / 0.6.x 与库迁移都还没上线）· 选择器面板 `web/` 当前代码为 **0.10.1（未发布）**，npm `latest` 是 `@juzee/weave-asset-picker@0.10.0` · weave-editor **联调已跑通**（`/asset-picker` 演示页：图片入口只列图片、媒体入口只列视频/音频，主题跟随编辑器）· cms-kny 接入未开始。
 
 ## 为什么是「库」而不是「某个项目的功能」
@@ -31,11 +33,11 @@
 
 | 你是… | 怎么用 |
 | --- | --- |
-| Go 项目 | `go get gitee.com/juzee_admin/weave-asset/server` |
+| Go 项目 | `go get github.com/olol-wang/weave-asset/server` |
 | Vue 项目 | `npm i @juzee/weave-asset-picker`（面板与内核、与后端都解耦） |
 | 其它语言 | 读 `spec/openapi.yaml` 实现，**并用 `spec/testdata/cases.json` 自证一致** |
 
-账号与路径**已定**：`gitee.com/juzee_admin/weave-asset`（npm 包名与 Go module path 写在 `spec/README.md` 顶部的状态块里）。
+公开主仓是 `https://github.com/olol-wang/weave-asset`，Gitee 镜像为 `https://gitee.com/juzee_admin/weave-asset`。npm 包名与 Go module path 写在 `spec/README.md` 顶部的状态块里。
 
 ## 与 weave-editor 的关系
 
@@ -54,6 +56,7 @@
 
 ```
 weave-asset/
+├─ .github/workflows/        GitHub Actions 远程门禁
 ├─ docs/
 │  └─ requirements.md        ← 需求分析（why / what / 验收 / 决策 / 未决项）
 ├─ spec/                     ← 契约（真相源 · how）
@@ -78,7 +81,7 @@ weave-asset/
 **S2** 选择器面板 ✅（npm 0.5.0 ＋ 真浏览器验收）· **S3** weave-editor 加 `pickAsset` prop ✅（另一个仓）·
 **S4** cms-kny 接入 **⬜ 唯一未完成项**。
 
-S5–S22 每一轮做了什么、拿什么证据验收，见 `docs/requirements.md` §10 的账本 —— 那里是唯一权威列表，这里不再抄一份。
+S5–S23 每一轮做了什么、拿什么证据验收，见 `docs/requirements.md` §10 的账本 —— 那里是唯一权威列表，这里不再抄一份。
 
 ## 样本从哪来
 

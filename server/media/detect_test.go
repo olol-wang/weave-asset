@@ -15,8 +15,8 @@ import (
 	"hash/crc32"
 	"testing"
 
-	"gitee.com/juzee_admin/weave-asset/server/errs"
-	"gitee.com/juzee_admin/weave-asset/server/model"
+	"github.com/olol-wang/weave-asset/server/errs"
+	"github.com/olol-wang/weave-asset/server/model"
 )
 
 // pngChunk 造一个 PNG 数据块（长度 + 类型 + 数据 + CRC）。

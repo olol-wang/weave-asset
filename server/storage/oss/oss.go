@@ -26,8 +26,8 @@ import (
 
 	sdkoss "github.com/aliyun/aliyun-oss-go-sdk/oss"
 
-	"gitee.com/juzee_admin/weave-asset/server/media"
-	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/media"
+	"github.com/olol-wang/weave-asset/server/storage"
 )
 
 // Config 是 OSS 驱动的配置（字段集合与华为 OBS 完全相同，见 storage.ObjectConfig）。

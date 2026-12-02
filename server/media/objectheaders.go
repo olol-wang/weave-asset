@@ -3,7 +3,7 @@ package media
 import (
 	"path"
 
-	"gitee.com/juzee_admin/weave-asset/server/model"
+	"github.com/olol-wang/weave-asset/server/model"
 )
 
 // ContentTypeFor 按文件名 / 相对路径的扩展名给出 `Content-Type`。

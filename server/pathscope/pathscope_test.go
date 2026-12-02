@@ -3,7 +3,7 @@ package pathscope_test
 import (
 	"testing"
 
-	"gitee.com/juzee_admin/weave-asset/server/pathscope"
+	"github.com/olol-wang/weave-asset/server/pathscope"
 )
 
 // 这几条是 C1 的**规则边界**：以前三份实现里有两份在这里判错。

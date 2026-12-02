@@ -13,7 +13,7 @@ import (
 
 	sdkoss "github.com/aliyun/aliyun-oss-go-sdk/oss"
 
-	"gitee.com/juzee_admin/weave-asset/server/storage/drivertest"
+	"github.com/olol-wang/weave-asset/server/storage/drivertest"
 )
 
 const testBucket = "test-bucket"

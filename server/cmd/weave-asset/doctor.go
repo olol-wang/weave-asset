@@ -13,12 +13,12 @@ import (
 	"strconv"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/auth"
-	"gitee.com/juzee_admin/weave-asset/server/httpapi"
-	"gitee.com/juzee_admin/weave-asset/server/media"
-	"gitee.com/juzee_admin/weave-asset/server/model"
-	"gitee.com/juzee_admin/weave-asset/server/storage"
-	"gitee.com/juzee_admin/weave-asset/server/store"
+	"github.com/olol-wang/weave-asset/server/auth"
+	"github.com/olol-wang/weave-asset/server/httpapi"
+	"github.com/olol-wang/weave-asset/server/media"
+	"github.com/olol-wang/weave-asset/server/model"
+	"github.com/olol-wang/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/store"
 )
 
 // runDoctor 跑部署期检查：本地盘三条 R10 ＋ **这台机器配置的那个驱动**（往返探针与桶侧策略）。

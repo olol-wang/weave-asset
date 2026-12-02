@@ -1,4 +1,4 @@
-module gitee.com/juzee_admin/weave-asset/server
+module github.com/olol-wang/weave-asset/server
 
 go 1.26.0
 

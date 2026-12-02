@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/httpapi"
-	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/httpapi"
+	"github.com/olol-wang/weave-asset/server/storage"
 )
 
 // redirectDriver 给驱动补上「可直取地址」这项**可选能力**，模拟对象存储驱动。

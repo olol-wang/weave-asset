@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/storage"
+	"github.com/olol-wang/weave-asset/server/storage"
 )
 
 // TestCheckNoScriptExecRejectsFakeGreen 是 F-26 的回归探针。

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"gitee.com/juzee_admin/weave-asset/server/errs"
-	"gitee.com/juzee_admin/weave-asset/server/model"
+	"github.com/olol-wang/weave-asset/server/errs"
+	"github.com/olol-wang/weave-asset/server/model"
 
 	_ "modernc.org/sqlite"
 )

@@ -11,9 +11,9 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"gitee.com/juzee_admin/weave-asset/server/errs"
-	"gitee.com/juzee_admin/weave-asset/server/model"
-	"gitee.com/juzee_admin/weave-asset/server/store"
+	"github.com/olol-wang/weave-asset/server/errs"
+	"github.com/olol-wang/weave-asset/server/model"
+	"github.com/olol-wang/weave-asset/server/store"
 )
 
 // legacyDDL 是 v0.4.0（spec 0.5.0 之前）的建表语句：**没有** folder 列，也没有 folders 表。

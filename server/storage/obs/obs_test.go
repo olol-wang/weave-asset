@@ -13,7 +13,7 @@ import (
 
 	sdkobs "github.com/huaweicloud/huaweicloud-sdk-go-obs/obs"
 
-	"gitee.com/juzee_admin/weave-asset/server/storage/drivertest"
+	"github.com/olol-wang/weave-asset/server/storage/drivertest"
 )
 
 const testBucket = "test-bucket"

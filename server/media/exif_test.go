@@ -16,8 +16,8 @@ import (
 	"os"
 	"testing"
 
-	"gitee.com/juzee_admin/weave-asset/server/derive"
-	"gitee.com/juzee_admin/weave-asset/server/media"
+	"github.com/olol-wang/weave-asset/server/derive"
+	"github.com/olol-wang/weave-asset/server/media"
 )
 
 func TestStripWebPEXIFBeyondDeclaredRIFFEnd(t *testing.T) {

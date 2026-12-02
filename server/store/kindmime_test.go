@@ -9,7 +9,7 @@ package store
 import (
 	"testing"
 
-	"gitee.com/juzee_admin/weave-asset/server/model"
+	"github.com/olol-wang/weave-asset/server/model"
 )
 
 // TestKindMimeCondsCoversAllKinds 每一个白名单类型都必须有对应的 mime 条件。

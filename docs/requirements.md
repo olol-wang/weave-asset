@@ -169,7 +169,8 @@
 | S19 | **面板 0.9.0 · 多设备密度与手感（P0 五项 ＋ 收尾两项，2026-11-23）**：① 网格 cqi 参照从含侧栏的 `.shell` 改到 `.content`（具名容器 `shell` / `gridbox`），容器 561–700 的带文字侧栏 176 → 148；② 横屏（视口高 ≤480）紧凑外壳：模态撑满 `100dvh`、顶栏强制一行、分页去掉首末页、对话框改 margin；③ 单选动作条从面包屑行移到内容区底部的 sticky `.selection-bar`（与多选共用）；④ 触控目标分级 44 / 40 / 36（动作条图标 36、≤400 主按钮 36 ＋ 间距 2）；⑤ 预览舞台加 `touch-action: manipulation`，新增单指左右滑动切图与触屏文案（`zoomHintTouch` / `previewNavHintTouch`）；⑥ **顶栏单行化**：`.search` 换行基准 180 → 120（＝ min-width，换行按基准算）、删掉 561–604 的「搜索独占一行」、计数隐藏档 605 → 561 起、紧凑档上限 720 → 799 ⇒ 容器 521–1024 两种指针各扫 259 个宽度：顶栏恒为一行、无横向溢出、内容区高度恒定（细指针 728 / 粗指针 699）；⑦ **文件夹卡内容居中**（原贴顶，127×155 的卡下面空 45px → 上下各 36px） | ✅ 完成 · **列数不再「越宽越少」**：320→1440 扫描 2/3/3/4/4/4/4/4/4/4/5/7（原 560→5、600→4、640→3、768→3）；**横屏内容区** 844×390 **105 → 223**、667×375 **92.5 → 208.5**（触屏 177 / 162），顶栏 3→1 行；**选中不再跳动**：390 / 320 / 1024 选中前后 `.content` 的 top 与高度位移 **0**（原 390 实测 −62px）；触屏实测导航 48×44、上传 94×44、模态按钮 44、眼睛 / 删除 / 分页 36，动作条在 320 宽下六键一行 53px；预览滑动实测 1/15 → 2/15、纵滑不动、触屏文案正确（Playwright `hasTouch` 上下文，`pointer: coarse` 为真）。面板 **202 passed ｜ 1 skipped** ＋ typecheck / build / pre-push 全绿。**遗留**：640 附近瓦片随侧栏出现从 ~110 收到 ~88（列数不掉；52 → 148 的侧栏切换本身要 96px，属取舍不是缺陷）、加载骨架 / 弹层动效 / 手机分类条标签 / 滚动条按指针区分 / 计数回分页等 P1–P2 未动；**只改面板，无 spec / API 变更** |
 | S20 | **版本口径对齐（2026-11-23）**：spec 从 0.8.1 跟到 **0.9.0**，契约零改动 | ✅ 完成 · `spec/README.md` §5 写着「**单仓单版本**：spec / 面板 / 服务共用一个版本号」，但面板的 **0.8.2**（窄屏选中动作条遮挡修复）与 **0.9.0**（多设备密度与手感）两个**纯 UI** 版本只升了 `web/package.json`，spec 停在 0.8.1 ⇒ 策略被绕了两次。处理方式：**不在 §5 开例外，而是让 spec 跟上** —— 状态行改 v0.9.0 ＋ 一条「契约零改动」记录（R1–R17 / 错误码表 / 55 用例 / 派生图口径与 v0.8.1 **逐字相同**）＋ §5 补一句「纯面板（或纯服务内部）改动也升共用版本号，spec 随后跟上；共用版本号**只增不减**」。`0.8.2` 不单独在 spec 里出现（无契约改动，已并入本版记录）。顺带修四处过期：`spec/openapi.yaml` 的 `info.version`（一直停在 **0.8.0** —— v0.8.1 改了 `PATCH` 描述却漏升）、`web/README.md` 发布前检查第 3 条「面板版本 **0.8.1**（与 spec 同步）」、根 `README.md` 的状态行（还漏列 0.8.2 / 0.9.0 未发布）与 `AGENTS.md` 的版本号。**代码零改动**：`server/` 与 `web/src/` 一个字没动 ⇒ 门禁数字不变（面板 202 passed ｜ 1 skipped、契约 55 ＋ 变异 37） |
 | S21 | **全仓质量清理（`/simplify` 产出的 `refactor/quality-cleanup`，2026-11-23）**：重复的文案、分派与请求控制收口 | ✅ 完成 · 外部工具产出的分支（3 个提交、25 文件 ＋729/−602）经复核后**快进合并**，全量门禁绿（面板 **202 passed ｜ 1 skipped**、契约 55/55、变异 37 全证伪；IIFE 155.75 → **155.15 kB**）。行为面只有三处，都已核实：① **WebP 越界 EXIF 截断**是**恢复基线行为**（`091f5a6` 的旧实现按声明长度重建、尾随字节本来就被丢弃；分支中段的 exif 重写把它弄丢了），第 3 个提交补回并加 `exif_test.go` 回归测试 ⇒ 与 R7 不冲突、**不需要改 spec**；② `messages` 改成**按引用缓存**（宿主原地改同一个对象不再生效，README 已写明这条用法收窄）；③ Go 公开面收紧 —— 删 `storage.Driver.Exists` 与 `LocalDisk.Root()`，0.9.0 未发布、无外部消费者，代价为零。测试没有被放宽：`web/test/*` 一字未改，Go 侧只把公共搭建抽成 `newTestService` ＋ 新增 `TestMediaContentType`（钉住 png/mp4/webm/mp3/wav/ogg 的 Content-Type 与 pdf 强制下载） |
-| S22 | **P0 发布工程收口（2026-12-02）**：样本行尾、OpenAPI 多值 schema、远程 CI、版本同步 | ✅ 完成 · spec 升 **v0.10.1（patch）**：`kind` 从单值 `enum` 改成逗号多值 `pattern`，API 行为不变。新增 `version.json` 与 `check-version-sync.mjs`，根文档/OpenAPI/cases/package 共用版本可机器校验；新增 Gitee Go `.workflow` 与 Linux CI 脚本。`.gitattributes` 显式固定所有已用样本类型，干净 Windows clone 下 `gen` 不再产生行尾 diff |
+| S22 | **P0 发布工程收口（2026-12-02）**：样本行尾、OpenAPI 多值 schema、远程 CI、版本同步 | ✅ 完成 · spec 升 **v0.10.1（patch）**：`kind` 从单值 `enum` 改成逗号多值 `pattern`，API 行为不变。新增 `version.json` 与 `check-version-sync.mjs`，根文档/OpenAPI/cases/package 共用版本可机器校验；补 Linux CI 脚本与 Gitee Go 配置（Gitee Go 未开通，随后由 S23 的 GitHub Actions 取代）。`.gitattributes` 显式固定所有已用样本类型，干净 Windows clone 下 `gen` 不再产生行尾 diff |
+| S23 | **公开主仓迁 GitHub（2026-12-02）**：module path、Actions、远端拓扑 | ✅ 完成 · 公开主仓改为 `github.com/olol-wang/weave-asset`，Go module path 改为 `github.com/olol-wang/weave-asset/server`；Gitee 保留为国内镜像。新增 `.github/workflows/ci.yml`，Node / Go 两个 job 复用 `ci-node.sh` / `ci-go.sh`，push main、PR main 与 `v*` tag 自动触发；删除未开通的 Gitee Go 工作流 |
 
 ## 11. 风险与已知弱点
 
@@ -196,7 +197,7 @@
 | D7 | 服务**不管理用户**，只验签 + scope + 目录前缀 | 服务不该知道站点角色 |
 | D8 | **引用检查属宿主**，服务不提供 `/references`、不接受 `force` | 引用是宿主的内容领域知识 |
 | D9 | 面板**框架无关**（非纯 Vue 组件） | 否则 .NET/Java 项目全都用不了 |
-| D10 | **公开仓**（`gitee.com/juzee_admin/weave-asset`） | 公开才能 `go get` 零凭据 + npm 直接装 |
+| D10 | **公开主仓 GitHub**（`github.com/olol-wang/weave-asset`），Gitee 仅镜像 | 公开才能 `go get` 零凭据 + npm 直接装；GitHub Actions 承接远程 CI |
 | D11 | 单仓单版本（spec / 面板 / 服务） | 避免「服务 0.2 对 spec 0.1」 |
 | D12 | cms-kny **不迁存量**，新旧 URL 混排 | media 表还有 `legacy_wp_id`（ETL 幂等）、5 处引用检查 |
 | D13 | 契约测试向量**每条规则配一条只能命中它的探针**（带 `decider`） | 否则探针恒假，规则从未被证伪 |
@@ -218,7 +219,7 @@
 
 | # | 未决 | 结论 | 影响 |
 | --- | --- | --- | --- |
-| U1 | npm 包名（`@juzee/weave-asset-picker`？）、Go module path | ✅ Go module path = `gitee.com/juzee_admin/weave-asset/server`；npm 包名 = **`@juzee/weave-asset-picker`**。当前代码 `0.10.1`；npm `latest` 为 `0.10.0`，0.10.1 未发布 | 只影响发布命令 |
+| U1 | npm 包名（`@juzee/weave-asset-picker`？）、Go module path | ✅ 公开主仓 = `github.com/olol-wang/weave-asset`；Gitee 镜像 = `gitee.com/juzee_admin/weave-asset`；Go module path = `github.com/olol-wang/weave-asset/server`；npm 包名 = **`@juzee/weave-asset-picker`**。当前代码 `0.10.1`；npm `latest` 为 `0.10.0`，0.10.1 未发布 | 只影响发布命令 |
 | U2 | 派生图默认 `sync` 还是 `async` | ✅ **`async`**（N6：2C2G 机器上传不能卡）⇒ spec 升 v0.2.0 改默认值 | 影响上传延迟与实现复杂度 |
 | U3 | 存储选型：localdisk / S3 / 阿里云 OSS | ✅ 先 **localdisk**，Store / Driver 两个接口留 S3 口子；对象存储 = 换驱动 ＋ 302 托管（ADR-0007），直传仍留 v2；三驱动单活，换驱动靠手工搬（D24） | 影响部署形态 |
 | U4 | 面板形态：Web Component（自定义元素）还是 iframe + postMessage | ✅ **Web Component（lit 3）** —— 天然满足 A3/A4；⚠️ iframe 路线与 N3「面板不持凭据」冲突 | 影响非 Vue 项目的接法 |

@@ -17,7 +17,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"gitee.com/juzee_admin/weave-asset/server/auth"
+	"github.com/olol-wang/weave-asset/server/auth"
 )
 
 // ttlBuffer 是并发安全的日志落点。

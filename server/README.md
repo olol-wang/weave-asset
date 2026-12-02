@@ -4,7 +4,7 @@
 既可以 `go get` 当库用，也可以独立跑成服务。
 
 ```bash
-go get gitee.com/juzee_admin/weave-asset/server
+go get github.com/olol-wang/weave-asset/server
 ```
 
 ## 目录

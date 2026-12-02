@@ -13,7 +13,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"gitee.com/juzee_admin/weave-asset/server/auth"
+	"github.com/olol-wang/weave-asset/server/auth"
 )
 
 // signPrefixed 签一个目录声明令牌；两个参数都给也可以（用于验证优先级）。

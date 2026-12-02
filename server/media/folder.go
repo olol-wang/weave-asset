@@ -4,7 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"gitee.com/juzee_admin/weave-asset/server/errs"
+	"github.com/olol-wang/weave-asset/server/errs"
 )
 
 // 契约常量（R13）—— 不是部署配置，改它们等于改契约（属 major）。

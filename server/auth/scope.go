@@ -4,7 +4,7 @@
 package auth
 
 import (
-	"gitee.com/juzee_admin/weave-asset/server/pathscope"
+	"github.com/olol-wang/weave-asset/server/pathscope"
 )
 
 // Scope 是令牌里 `folder` 声明的**唯一判定点**（auth.md §6.1）。
