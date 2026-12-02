@@ -9,7 +9,9 @@
 > `dc-bucket-referer` 防盗链，＋ `dc-bucket-audit` 自检兜底）；API、错误码、URL 形态与 55 条向量一条没改。
 > ⚠️ 两个 SDK 都没有 `go.mod` ⇒ 发版前必须单独跑 `govulncheck ./...`。
 >
-> **当前状态**：`spec/` **v0.10.0**（契约向量 55 用例全绿 ＋ 37 变异反向控制）· Go 参考实现 `server/` 已跑通并**在阿里云 ECS 真机部署**（⚠️ 那台上仍是旧二进制，0.5.0 / 0.6.x 与库迁移都还没上线）· 选择器面板 `web/` **已发布 npm**（`latest` 是 `@juzee/weave-asset-picker@0.5.0`；0.6.0 / 0.6.1 / 0.7.0 / 0.8.0 / 0.8.1 / 0.8.2 / 0.9.0 / 0.10.0 代码就绪、未发布）· weave-editor **联调已跑通**（`/asset-picker` 演示页：图片入口只列图片、媒体入口只列视频/音频，主题跟随编辑器）· cms-kny 接入未开始。
+> **版本状态**：当前 `v0.10.1`，npm `latest` 为 `0.10.0`（0.10.1 未发布）。
+>
+> **当前状态**：`spec/` **v0.10.1**（契约向量 55 用例全绿 ＋ 37 变异反向控制）· Go 参考实现 `server/` 已跑通并**在阿里云 ECS 真机部署**（⚠️ 那台上仍是旧二进制，0.5.0 / 0.6.x 与库迁移都还没上线）· 选择器面板 `web/` 当前代码为 **0.10.1（未发布）**，npm `latest` 是 `@juzee/weave-asset-picker@0.10.0` · weave-editor **联调已跑通**（`/asset-picker` 演示页：图片入口只列图片、媒体入口只列视频/音频，主题跟随编辑器）· cms-kny 接入未开始。
 
 ## 为什么是「库」而不是「某个项目的功能」
 
@@ -63,7 +65,7 @@ weave-asset/
 │  ├─ openapi.yaml           OpenAPI 3.1
 │  └─ testdata/
 │     ├─ cases.json          契约测试向量（带 covers / decider）
-│     ├─ *.png|jpg|pdf|svg|doc  样本文件
+│     ├─ *.png|jpg|webp|mp4|mp3|pdf|…  样本文件
 │     └─ tools/              样本生成器 + 验证器（Go）
 ├─ web/                      选择器面板（lit 3 自定义元素）→ npm 包 @juzee/weave-asset-picker
 ├─ server/                   Go 参考实现 / 可独立跑成服务
@@ -72,11 +74,11 @@ weave-asset/
 
 ## 路线
 
-**S0** `spec/` 契约包 ✅（v0.10.0）· **S1** Go 实现 ✅（55/55 ＋ 37 变异全证伪；已上 ECS 真机·旧二进制）·
+**S0** `spec/` 契约包 ✅（v0.10.1）· **S1** Go 实现 ✅（55/55 ＋ 37 变异全证伪；已上 ECS 真机·旧二进制）·
 **S2** 选择器面板 ✅（npm 0.5.0 ＋ 真浏览器验收）· **S3** weave-editor 加 `pickAsset` prop ✅（另一个仓）·
 **S4** cms-kny 接入 **⬜ 唯一未完成项**。
 
-S5–S21 每一轮做了什么、拿什么证据验收，见 `docs/requirements.md` §10 的账本 —— 那里是唯一权威列表，这里不再抄一份。
+S5–S22 每一轮做了什么、拿什么证据验收，见 `docs/requirements.md` §10 的账本 —— 那里是唯一权威列表，这里不再抄一份。
 
 ## 样本从哪来
 

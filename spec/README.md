@@ -1,8 +1,14 @@
 # weave-asset 契约包（spec）
 
-> **状态：v0.10.0** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
+> **状态：v0.10.1** —— 工作名 `weave-asset`；Go module path 已定（`gitee.com/juzee_admin/weave-asset/server`），
 > npm 包名 `@juzee/weave-asset-picker`、仓库 `gitee.com/juzee_admin/weave-asset`（只影响发布命令，不影响规则）。
 > 本目录是**契约的真相源**：任何语言的实现都照它写，并靠它自证一致。
+
+> **v0.10.1 变更（patch：OpenAPI schema 修正）**：`GET /assets` 与 `GET /folders` 的 `kind` 查询参数
+> 从**单值 `enum`** 改为**可表达逗号多值的 `pattern`**。服务端行为一个字都没变，修正的是标准 OpenAPI
+> 生成器会把 `video,audio` 误判成非法值的问题。55 条向量、37 条变异、错误码与端点形状全部不变。
+>
+> 同批只改工程门禁：契约样本固定 LF、增加版本同步检查与 Gitee Go 远程 CI。
 
 > **v0.10.0 变更（R10 收窄 ＋ 五条部署期检查）**：规则语义没有变，只是把 R10 的**适用范围**说清。
 >

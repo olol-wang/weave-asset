@@ -8,7 +8,8 @@
  *   于是「修过」会在某次无关提交里悄悄失效，下一次审计又发现同一条。
  *
  * 口径：
- *   · 纯本地文件解析 ＋ 一次 `go env GOVERSION` 探针，**不联网**。
+ *   · 纯本地文件解析；默认另跑一次 `go env GOVERSION` 探针，Node-only CI 可传
+ *     `--skip-live-go` 把实际 Go 版本检查留给 Go 阶段。**不联网**。
  *     不查 vuln DB 是故意的：数据库一更新就随机变红，人会开始习惯 --no-verify。
  *   · 每个下限都挂一条 advisory id —— 改数字先改依据，别凭感觉。
  *   · 只断言「不低于安全版本」，不钉死具体版本（升级永远被鼓励）。
@@ -24,6 +25,7 @@ import { join } from 'node:path'
 import { repoRoot } from './gate.mjs'
 
 const ROOT = repoRoot()
+const skipLiveGo = process.argv.includes('--skip-live-go')
 
 /** 安全下限表：每行 = 一处落点 ＋ 一条已公告的 advisory。 */
 const FLOORS = {
@@ -144,21 +146,25 @@ if (imageTag == null) {
 }
 
 // ── 3. 本机实际生效的工具链（GOTOOLCHAIN=auto 时会按 go.mod 自动切） ────────
-const probe = spawnSync('go -C server env GOVERSION', { encoding: 'utf8', shell: true, cwd: ROOT })
-if (probe.status !== 0) {
-  bad(
-    '本机 Go 工具链（go env GOVERSION）',
-    null,
-    `跑不通 —— 装 Go ≥ ${FLOORS.go.min} 并把 toolchain 行对齐（stdout/stderr: ${String(probe.stderr || probe.stdout).trim().split('\n')[0]}）`,
-  )
+if (skipLiveGo) {
+  lines.push('   · 跳过本机 Go 探针（--skip-live-go；由 Go CI 阶段执行）')
 } else {
-  const goversion = /go(\d+\.\d+\.\d+)/.exec(String(probe.stdout))
-  check(
-    '本机 Go 工具链（go env GOVERSION）',
-    goversion?.[1] ?? null,
-    FLOORS.go,
-    '升级本机 Go，或让 GOTOOLCHAIN=auto 按 go.mod 取',
-  )
+  const probe = spawnSync('go -C server env GOVERSION', { encoding: 'utf8', shell: true, cwd: ROOT })
+  if (probe.status !== 0) {
+    bad(
+      '本机 Go 工具链（go env GOVERSION）',
+      null,
+      `跑不通 —— 装 Go ≥ ${FLOORS.go.min} 并把 toolchain 行对齐（stdout/stderr: ${String(probe.stderr || probe.stdout).trim().split('\n')[0]}）`,
+    )
+  } else {
+    const goversion = /go(\d+\.\d+\.\d+)/.exec(String(probe.stdout))
+    check(
+      '本机 Go 工具链（go env GOVERSION）',
+      goversion?.[1] ?? null,
+      FLOORS.go,
+      '升级本机 Go，或让 GOTOOLCHAIN=auto 按 go.mod 取',
+    )
+  }
 }
 
 // ── 4. 面板 devDeps：声明下限 ───────────────────────────────────────────────

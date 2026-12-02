@@ -12,11 +12,11 @@
  *     它要联网查 vuln DB，进自动门禁会随数据库更新随机变红）。
  */
 import { preflight, runSteps } from './gate.mjs'
-import { CONTRACT_STEPS, GO_STEPS, PANEL_STEPS, SUPPLY_CHAIN_STEPS } from './steps.mjs'
+import { CONTRACT_STEPS, GO_STEPS, PANEL_STEPS, STATIC_STEPS } from './steps.mjs'
 
 preflight()
 
 runSteps(
-  [...SUPPLY_CHAIN_STEPS, ...PANEL_STEPS, ...GO_STEPS, ...CONTRACT_STEPS],
-  '全量门禁通过（供应链一条 ＋ 面板三条 ＋ Go 三条 ＋ 契约 55 ／ 变异 37）',
+  [...STATIC_STEPS, ...PANEL_STEPS, ...GO_STEPS, ...CONTRACT_STEPS],
+  '全量门禁通过（静态三条 ＋ 面板三条 ＋ Go 三条 ＋ 契约 55 ／ 变异 37）',
 )

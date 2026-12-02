@@ -1,5 +1,5 @@
 {
-  "spec_version": "0.10.0",
+  "spec_version": "0.10.1",
   "isolation": "each-case",
   "note": [
     "每个用例必须在**干净环境**（空库 + 空存储）里独立跑 —— 否则 total 之类的断言会互相污染。",

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: weave-asset API
-  version: 0.10.0
+  version: 0.10.1
   summary: 资产库（素材库）服务契约 —— 语言无关
   description: |
     **这份 OpenAPI 是契约，不是实现文档。**
@@ -43,12 +43,12 @@ paths:
             不传 = 不限（R3）。
 
             **可多值**：逗号分隔，多值之间是「或」（`kind=video,audio` ＝ 媒体）。
-            每个分量必须取自下面 enum 中的一个值；任一分量不认识 ⇒ `invalid_request`
+            每个分量必须取自下面 pattern 中的合法值；任一分量不认识 ⇒ `invalid_request`
             （**不静默忽略** —— 静默会把「写错一个字母」变成「返回全部」）。
-            ⚠️ `enum` 描述的是**单个分量**的合法取值，不是整串的枚举。
+            ⚠️ `pattern` 描述的是**整串**：单个值或逗号分隔的多值。
           schema:
             type: string
-            enum: [image, video, audio, document, other]
+            pattern: '^(image|video|audio|document|other)(,(image|video|audio|document|other))*$'
             example: video,audio
         - name: folder
           in: query
@@ -327,7 +327,7 @@ paths:
           description: 与 `/assets` 的 `kind` 同口径（可多值、或关系）；给了它就按**子树**匹配数过滤
           schema:
             type: string
-            enum: [image, video, audio, document, other]
+            pattern: '^(image|video|audio|document|other)(,(image|video|audio|document|other))*$'
             example: video,audio
         - name: limit
           in: query
